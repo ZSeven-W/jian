@@ -158,7 +158,7 @@ pub trait PlatformHost {
     /// an editable field is focused.
     fn text_input_client(&mut self) -> Option<&mut dyn TextInputClient>;
 
-    /// Publish an [`accesskit::TreeUpdate`] to the platform accessibility tree
+    /// Publish a [`TreeUpdate`] to the platform accessibility tree
     /// (UIAccessibility on iOS, AccessibilityNodeProvider on Android,
     /// `ArkUI_AccessibilityProvider` on HarmonyOS NEXT, or `SpatialAriaMirror`
     /// on Web).

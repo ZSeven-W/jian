@@ -1,4 +1,4 @@
-//! `OpDslView` — embeds `jian_core::Runtime` as a first-class `jian-ui` [`Render`] view
+//! `OpDslView` — embeds `jian_core::Runtime` as a first-class `jian-ui` [`crate::Render`] view
 //! (spec §5.2 & §5.4).
 //!
 //! # Single Reactive Boundary Invariant (§5.4)
@@ -27,7 +27,7 @@ use crate::focus::FocusHandle;
 use crate::op_dsl_paint::paint_op_scene_commands;
 use crate::window::{EmbeddedA11ySubtree, HitboxBehavior, MouseButton, Window};
 
-/// Standard `jian-ui` [`Render`] view wrapping a live `.op` [`jian_core::Runtime`].
+/// Standard `jian-ui` [`crate::Render`] view wrapping a live `.op` [`jian_core::Runtime`].
 pub struct OpDslView {
     runtime: Runtime,
     focus_handle: FocusHandle,

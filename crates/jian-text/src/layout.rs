@@ -10,7 +10,7 @@ use std::ops::Range;
 use jian_core::layout::measure::{FontStyleKind, StyledRun};
 use parley::{
     Alignment, AlignmentOptions, FontFamily, FontStyle, FontWeight, Layout, LayoutContext,
-    LineHeight, PositionedLayoutItem, StyleProperty, WhiteSpaceCollapse,
+    LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty, WhiteSpaceCollapse,
 };
 
 use crate::font_stack::{concrete_family_candidates, parse_font_family_stack, FontFamilyItem};
@@ -216,10 +216,12 @@ impl TextShaper {
         );
 
         // Preserve authored whitespace and explicit newlines identically to
-        // Skia Paragraph.
+        // Skia Paragraph, and break overflowing unbreakable words by grapheme
+        // cluster (`overflow-wrap: break-word`) when a finite wrap budget is set.
         builder.push_default(StyleProperty::WhiteSpaceCollapse(
             WhiteSpaceCollapse::Preserve,
         ));
+        builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
         builder.push_default(StyleProperty::FontSize(default_size));
         builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
             Cow::Borrowed(default_fallback_family()),

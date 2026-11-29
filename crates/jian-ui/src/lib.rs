@@ -12,7 +12,7 @@
 //!   `defer_draw` / [`Deferred`] Portal priority), [`FocusHandle`] (`Tab`/`Shift-Tab`
 //!   & modal focus trap), declarative [`actions!`] + [`KeyBinding`] / [`KeyContext`]
 //!   hierarchical dispatch, and [`jian_a11y`] `accesskit::TreeUpdate` emission.
-//! - **Fluent Style DSL**: [`div`], [`h_flex`], [`v_flex`], [`text`], [`deferred`],
+//! - **Fluent Style DSL**: [`div()`], [`h_flex`], [`v_flex`], [`text`], [`deferred`],
 //!   and the [`Styled`] builder trait.
 //! - **Embedded `.op` Runtime**: [`OpDslView`] wraps [`jian_core::Runtime`] as a
 //!   standard [`Render`] view with a strict one-way reactive boundary (`.op`

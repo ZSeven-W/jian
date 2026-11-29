@@ -339,3 +339,27 @@ fn runtime_font_registration_from_real_font_bytes_and_ohos_dir() {
     let removed = remove_imported_font(&blob.family).expect("remove should succeed");
     assert!(removed);
 }
+
+#[test]
+fn overflow_wrap_breaks_unbreakable_tokens_within_budget() {
+    let measure = JianMeasure::new();
+    let url = [run(
+        "https://openpencil.design/components/typography/overflow-wrap-check",
+        400,
+        16.0,
+    )];
+    let wrapped = measure.measure(&MeasureRequest {
+        runs: &url,
+        line_height: 1.4,
+        max_width: Some(120.0),
+    });
+    assert!(
+        wrapped.line_count >= 3,
+        "unbreakable URL should wrap across >=3 lines within 120px budget, got {wrapped:?}"
+    );
+    assert!(
+        wrapped.width <= 120.5,
+        "overflow-wrapped line width should stay within 120px budget, got {:.2}",
+        wrapped.width
+    );
+}

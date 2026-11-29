@@ -32,6 +32,7 @@ impl GpuContext {
     }
 
     /// Asynchronously initialize a headless `GpuContext` (works on native and `wasm32`).
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub async fn new_headless_async(config: GpuConfig) -> Result<Self, GpuError> {
         let (instance, adapter, device, queue, capabilities) =
             create_device_stack(&config, None).await?;
@@ -128,6 +129,7 @@ impl GpuContext {
     }
 
     /// Async device recovery after `DeviceLost`.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub async fn recover_async(&mut self) -> Result<u64, GpuError> {
         let (instance, adapter, device, queue, capabilities) =
             create_device_stack(&self.config, None).await?;

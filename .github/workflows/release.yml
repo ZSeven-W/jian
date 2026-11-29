@@ -49,9 +49,7 @@ jobs:
             archive: tar.gz
           # Build aarch64 Linux on a native arm runner — matches
           # `.github/workflows/ci.yml::test`'s `ubuntu-24.04-arm`.
-          # Cross-compiling on an x86_64 host would need multi-arch
-          # libfontconfig / libfreetype dev packages, and skia-safe
-          # has historically not played well with that setup.
+          # Native arm avoids maintaining multi-arch fontconfig sysroots.
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
             archive: tar.gz
@@ -63,9 +61,7 @@ jobs:
             archive: zip
     steps:
       # Windows long-path support — must run before checkout. Mirrors
-      # `.github/workflows/ci.yml::test`. skia-bindings extracts a
-      # harfbuzz vendor tree with very long file names; without this
-      # the Windows release build fails inside `cargo build`.
+      # `.github/workflows/ci.yml::test`.
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -73,19 +69,17 @@ jobs:
           New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" `
             -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
       - uses: actions/checkout@v4
-      # Linux native libs that skia-safe links against. Same install
-      # the CI workflow does, kept in lock-step so a release build
-      # never fails over a missing dev-package while CI is green.
+      # Linux native libs required for system font discovery (fontique).
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+          sudo apt-get install -y pkg-config libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
       - name: cargo build --release
-        run: cargo build --release -p jian --target ${{ matrix.target }}
+        run: cargo build --release --locked -p jian --target ${{ matrix.target }}
 
       - name: resolve version
         id: ver

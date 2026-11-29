@@ -5,6 +5,8 @@
 //! churn so 500+ node scenes render in a single upload with zero steady-state
 //! GPU allocations.
 
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
 use std::num::NonZeroU64;
 use std::sync::Arc;
 

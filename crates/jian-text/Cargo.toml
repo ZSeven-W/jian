@@ -17,9 +17,11 @@ rasterizer = ["dep:zeno"]
 # Enable embedded PNG emoji decoding (`sbix` / `CBDT`). Enabled automatically
 # on non-wasm32 targets below; opt-in on wasm32 to save ~44 KiB gzip.
 bitmap-png = ["dep:png"]
-# Enable ICU dictionary-based line breaking for Thai/Lao/Khmer/Burmese.
-# Enabled automatically on non-wasm32 targets below; opt-in on wasm32 to
-# keep the web bundle within §4.5.3 size budgets.
+# Enable ICU dictionary-based line breaking for Thai/Lao/Khmer/Burmese (~3.67 MiB
+# `.rodata` from `icu_segmenter_data`). Enabled automatically on desktop/iOS/Android
+# below; opt-in on `wasm32` (uses browser `Intl.Segmenter`) and `ohos` (keeps
+# `libopenpencil.so` strictly under the 28 MiB budget; UAX #14 CJK & Latin line
+# breaking remain active without dictionary tables).
 complex-scripts = ["parley/complex-scripts"]
 # Opt-in browser `Intl.Segmenter` bridge on `wasm32` (spec §4.5.3 / §6.3) so Web
 # hosts can offload Thai/Lao/Khmer/Myanmar/CJK dictionary segmentation to the
@@ -38,14 +40,12 @@ unicode-segmentation = "1.13"
 
 # System font discovery + complex-script dictionaries on native platforms
 # (macOS, Windows, Linux, iOS, Android). Excluded on wasm32 (no host fonts,
-# small bundle budget) and on OHOS (uses our pure-Rust /system/fonts scanner
-# instead of libfontconfig).
+# uses browser `Intl.Segmenter`) and on OHOS (uses our pure-Rust /system/fonts
+# scanner instead of libfontconfig, and keeps `complex-scripts` opt-in so
+# `libopenpencil.so` stays under 28 MiB).
 [target.'cfg(not(any(target_arch = "wasm32", target_env = "ohos")))'.dependencies]
 parley   = { version = "0.13", default-features = false, features = ["std", "system", "complex-scripts"] }
 fontique = { version = "0.13", default-features = false, features = ["std", "system"] }
-
-[target.'cfg(target_env = "ohos")'.dependencies]
-parley = { version = "0.13", default-features = false, features = ["std", "complex-scripts"] }
 
 # Embedded PNG emoji strikes (`sbix` on macOS/iOS, `CBDT` on Android/OHOS/Linux)
 # are enabled automatically on all non-wasm32 targets.

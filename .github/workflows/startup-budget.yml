@@ -57,8 +57,7 @@ jobs:
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
-      # Windows: long-path support for skia-bindings vendor extraction
-      # (matches the corresponding step in `ci.yml`).
+      # Windows: enable long-path support (matches `ci.yml`).
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -68,12 +67,6 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      # Linux: skia-safe links system fontconfig + freetype.
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -82,12 +75,12 @@ jobs:
           key: startup-perf-${{ matrix.target }}
 
       # Build the CLI in release for representative timings. `--no-default-features`
-      # keeps the binary off the `player` / `dev` paths (winit + softbuffer +
+      # keeps the binary off the `player` / `dev` paths (winit + wgpu +
       # notify) — `perf startup` is purely the StartupDriver path and doesn't
       # need a window. Reduces build time and avoids platform-specific
       # display-server flakes.
       - name: Build jian CLI (release, headless)
-        run: cargo build --release --no-default-features -p jian --target ${{ matrix.target }}
+        run: cargo build --release --locked --no-default-features -p jian --target ${{ matrix.target }}
 
       # Run perf startup against the bundled counter template. 20 runs is
       # enough for the nearest-rank p95 (`ceil(0.95 * 20) - 1 = 18`) without

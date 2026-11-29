@@ -78,7 +78,7 @@ impl OhosA11yBridge {
         self.preferences = preferences;
     }
 
-    /// Apply an [`accesskit::TreeUpdate`] into the materialized ArkUI element
+    /// Apply a [`TreeUpdate`] into the materialized ArkUI element
     /// tree and enqueue non-blocking focus / page-state async events.
     pub fn apply_tree_update(&mut self, update: &TreeUpdate) {
         self.provider.apply_tree_update(update);

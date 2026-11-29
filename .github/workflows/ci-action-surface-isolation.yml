@@ -112,7 +112,7 @@ jobs:
           BANNED=("jian-asp" "pen-mcp")
           # `cargo tree` doesn't accept `--release`; the dep graph is
           # the same across profiles, only --features matters here.
-          tree=$(cargo tree -p ${{ matrix.host.crate }} \
+          tree=$(cargo tree --locked -p ${{ matrix.host.crate }} \
                             --no-default-features \
                             --features ${{ matrix.host.features }} \
                             --prefix none)
@@ -170,7 +170,7 @@ jobs:
       - name: assert no banned crates reachable from ${{ matrix.host.crate }} (${{ matrix.host.features }})
         run: |
           set -euo pipefail
-          cargo metadata --format-version=1 \
+          cargo metadata --locked --format-version=1 \
                          --no-default-features \
                          --features ${{ matrix.host.features }} \
                          --manifest-path ${{ matrix.host.manifest }} \
@@ -224,16 +224,15 @@ jobs:
     # Hits are never tolerated.
     steps:
       - uses: actions/checkout@v4
-      # skia-safe links system fontconfig + freetype on Linux; install
-      # them so the release build produces a real binary for `strings`.
-      # (Mirrors the apt step in `ci.yml`'s `test` matrix.)
+      # fontique links system fontconfig on Linux; install it so the
+      # release build produces a real binary for `strings`.
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+          sudo apt-get install -y pkg-config libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: build release binary
-        run: cargo build -p jian --release --no-default-features --features player,mcp
+        run: cargo build --locked -p jian --release --no-default-features --features player,mcp
       - name: scan for banned symbols
         run: |
           set -euo pipefail
