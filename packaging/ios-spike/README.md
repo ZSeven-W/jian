@@ -1,8 +1,8 @@
 # Jian iOS Metal spike
 
 This static library is the smallest C-callable consumer of Jian's borrowed
-`CAMetalLayer` API. It creates one persistent Skia/Metal renderer and draws a
-white frame with a centered red `DrawOp::Rect`.
+`CAMetalLayer` API. It creates one persistent pure-Rust `wgpu`/Metal renderer
+and draws a white frame with a centered red rectangle.
 
 ## Build
 
@@ -20,16 +20,8 @@ The artifacts are:
 - Header: `packaging/ios-spike/include/jian_ios_spike.h`
 
 Use the archive matching the Xcode destination. The crate's `[lib]` uses
-`crate-type = ["staticlib"]`; no dynamic Rust library is required.
-
-This sandbox cannot resolve GitHub during a fresh release-profile build. The
-matching prebuilt archives from the pinned checks are already cached, so the
-exact offline commands used in this checkout are:
-
-```sh
-SKIA_BINARIES_URL='file:///Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios/debug/build/skia-bindings-0e75f33230027c8b/out/.cache/skia-binaries-{key}.tar.gz' cargo build -p jian-ios-spike --target aarch64-apple-ios --release
-SKIA_BINARIES_URL='file:///Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios-sim/debug/build/skia-bindings-e30b2d66de29a275/out/.cache/skia-binaries-{key}.tar.gz' cargo build -p jian-ios-spike --target aarch64-apple-ios-sim --release
-```
+`crate-type = ["staticlib"]`; no dynamic Rust library or prebuilt Skia archive
+is required.
 
 ## Bare Xcode app settings
 

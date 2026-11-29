@@ -4,6 +4,8 @@
 //! host-testable handle table; the JNI bindings, callback trampolines, and
 //! window ownership are Android-only modules (M4 plan Task 5).
 
+#![allow(clippy::missing_const_for_thread_local)]
+
 pub mod engine_thread;
 pub mod marshal;
 pub mod registry;

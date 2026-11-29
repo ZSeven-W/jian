@@ -1,0 +1,19 @@
+[package]
+name        = "jian-gpu"
+version     = { workspace = true }
+edition     = { workspace = true }
+license     = { workspace = true }
+repository  = { workspace = true }
+authors     = { workspace = true }
+description = "Pure-Rust wgpu GPU context, swapchain surface slot, offscreen target, and texture pools for Jian."
+
+[dependencies]
+thiserror         = { workspace = true }
+raw-window-handle = "0.6"
+wgpu              = "29"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "29", features = ["webgpu", "webgl"] }

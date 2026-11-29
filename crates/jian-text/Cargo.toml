@@ -1,0 +1,55 @@
+[package]
+name         = "jian-text"
+version      = { workspace = true }
+edition      = { workspace = true }
+rust-version = "1.88"
+license      = { workspace = true }
+repository   = { workspace = true }
+authors      = { workspace = true }
+description  = "Pure-Rust typography, shaping, measurement, text geometry, and glyph rasterization for Jian"
+
+[features]
+default = ["rasterizer"]
+# Pure-Rust outline + COLR/CPAL + bitmap glyph rasterizer (`skrifa 0.49` + `zeno`).
+# Disable via `--no-default-features` for layout/measurement-only hosts
+# (e.g. `op-pen-loader` or web hosts uploading glyphs from Canvas2D).
+rasterizer = ["dep:zeno"]
+# Enable embedded PNG emoji decoding (`sbix` / `CBDT`). Enabled automatically
+# on non-wasm32 targets below; opt-in on wasm32 to save ~44 KiB gzip.
+bitmap-png = ["dep:png"]
+# Enable ICU dictionary-based line breaking for Thai/Lao/Khmer/Burmese.
+# Enabled automatically on non-wasm32 targets below; opt-in on wasm32 to
+# keep the web bundle within §4.5.3 size budgets.
+complex-scripts = ["parley/complex-scripts"]
+
+[dependencies]
+jian-core            = { path = "../jian-core" }
+thiserror            = { workspace = true }
+parley               = { version = "0.13", default-features = false, features = ["std"] }
+fontique             = { version = "0.13", default-features = false, features = ["std"] }
+skrifa               = { version = "0.49", default-features = false, features = ["std"] }
+zeno                 = { version = "0.3", default-features = false, features = ["std", "eval"], optional = true }
+png                  = { version = "0.18", default-features = false, optional = true }
+unicode-segmentation = "1.13"
+
+# System font discovery + complex-script dictionaries on native platforms
+# (macOS, Windows, Linux, iOS, Android). Excluded on wasm32 (no host fonts,
+# small bundle budget) and on OHOS (uses our pure-Rust /system/fonts scanner
+# instead of libfontconfig).
+[target.'cfg(not(any(target_arch = "wasm32", target_env = "ohos")))'.dependencies]
+parley   = { version = "0.13", default-features = false, features = ["std", "system", "complex-scripts"] }
+fontique = { version = "0.13", default-features = false, features = ["std", "system"] }
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+parley = { version = "0.13", default-features = false, features = ["std", "complex-scripts"] }
+
+# Embedded PNG emoji strikes (`sbix` on macOS/iOS, `CBDT` on Android/OHOS/Linux)
+# are enabled automatically on all non-wasm32 targets.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png = { version = "0.18", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+jian-ops-schema = { path = "../jian-ops-schema" }
+serde           = { workspace = true, features = ["derive"] }
+serde_json      = { workspace = true }
+tempfile        = "3"

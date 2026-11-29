@@ -6,21 +6,23 @@ rust-version = { workspace = true }
 license      = { workspace = true }
 repository   = { workspace = true }
 authors      = { workspace = true }
-description  = "Interactive gallery for jian-widgets across desktop and mobile targets"
+description  = "7-platform interactive Gallery 2.0 showcase for jian-ui, jian-kit, and embedded OpDslView"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:softbuffer", "dep:winit"]
-metal   = ["jian-skia/metal", "skia-safe/metal"]
-gl      = ["jian-skia/gl", "skia-safe/gl"]
-d3d     = ["jian-skia/d3d", "skia-safe/d3d"]
+desktop = ["dep:winit"]
 
 [dependencies]
+jian-a11y       = { path = "../jian-a11y" }
 jian-core       = { path = "../jian-core" }
+jian-gpu        = { path = "../jian-gpu" }
+jian-kit        = { path = "../jian-kit" }
 jian-ops-schema = { path = "../jian-ops-schema" }
-jian-skia       = { path = "../jian-skia" }
+jian-render     = { path = "../jian-render" }
+jian-ui         = { path = "../jian-ui" }
 jian-widgets    = { path = "../jian-widgets" }
 serde_json      = { workspace = true }
-skia-safe       = "0.97.0"
-softbuffer      = { version = "0.4", optional = true }
-winit           = { version = "0.30", optional = true }
+thiserror       = { workspace = true }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_env = "ohos", target_os = "android", target_os = "ios")))'.dependencies]
+winit = { version = "0.30", optional = true }

@@ -65,7 +65,6 @@ pub(crate) struct ImeState {
     deferred_text_change: bool,
     explicit_text_change: bool,
     pub(crate) state_buffer: String,
-    #[cfg(feature = "textlayout")]
     pub(crate) geometry_snapshot: Option<EditableTextSnapshot>,
 }
 
@@ -76,7 +75,6 @@ impl ImeState {
             deferred_text_change: false,
             explicit_text_change: false,
             state_buffer: String::new(),
-            #[cfg(feature = "textlayout")]
             geometry_snapshot: None,
         }
     }

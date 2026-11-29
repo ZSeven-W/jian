@@ -11,13 +11,13 @@ description = "Android JNI marshalling layer for the jian engine (spec §6.7)"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default    = []
-gl         = ["jian-engine-ffi/gl"]
-textlayout = ["jian-engine-ffi/textlayout"]
-debug-hooks = ["jian-engine-ffi/debug-hooks"]
+default      = ["wgpu-backend", "textlayout"]
+wgpu-backend = ["jian-engine-ffi/wgpu-backend"]
+textlayout   = ["jian-engine-ffi/textlayout"]
+debug-hooks  = ["jian-engine-ffi/debug-hooks"]
 
 [dependencies]
-jian-engine-ffi = { path = "../jian-engine-ffi" }
+jian-engine-ffi = { path = "../jian-engine-ffi", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni        = "0.21"

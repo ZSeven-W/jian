@@ -35,6 +35,9 @@ struct LoadedSource {
 }
 
 pub fn run(args: PlayerArgs) -> Result<ExitCode> {
+    if args.ui_shell {
+        return crate::commands::ui_shell::run(&args);
+    }
     // Plan 8 §T8 Windows leg: when a second `jian.exe` instance
     // is launched (file double-click, `jian://...` URL handler,
     // or `--asp` re-attach), Windows spawns a fresh process by

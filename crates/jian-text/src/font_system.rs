@@ -1,0 +1,337 @@
+//! Cross-platform pure-Rust font discovery and management (`FontSystem`).
+//!
+//! Wraps `fontique::Collection` + `fontique::SourceCache` behind an
+//! anti-corruption layer so no `fontique` or `parley` types leak into the
+//! public API of `jian-text`.
+//!
+//! Platform coverage:
+//! - macOS / iOS / Windows / Linux / Android: native `fontique` system discovery
+//! - HarmonyOS (`target_env = "ohos"`): pure-Rust `/system/fonts` scanner
+//!   prioritizing `HarmonyOS_Sans*`, `NotoSans*`, and `HMOSColorEmoji`
+//! - Web (`wasm32`): zero system fonts; relies on runtime/bundled font bytes
+
+use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::sync::Arc;
+
+#[cfg(not(target_arch = "wasm32"))]
+use fontique::GenericFamily;
+use fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache};
+use jian_core::layout::measure::FontStyleKind;
+use parley::FontContext;
+
+use crate::error::{TextError, TextResult};
+use crate::font_registry::{
+    content_hash, font_generation, parse_font_meta, snapshot_registered_blobs,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ohos_fonts::{scan_ohos_font_dir, OhosFontCategory};
+
+/// Opaque handle to a resolved font face's backing bytes and collection index.
+///
+/// Passed from [`crate::ShapedGlyphRun`] to [`crate::GlyphRasterizer`] without
+/// exposing any third-party font crate types in `jian-text`'s public API.
+#[derive(Clone)]
+pub struct FontFaceRef {
+    pub(crate) inner: parley::FontData,
+}
+
+impl FontFaceRef {
+    pub(crate) fn from_parley(font: parley::FontData) -> Self {
+        Self { inner: font }
+    }
+
+    /// Stable process-local identifier for the backing font blob.
+    pub fn blob_id(&self) -> u64 {
+        self.inner.data.id()
+    }
+
+    /// Face index inside a font collection (0 for standalone TTF/OTF files).
+    pub fn face_index(&self) -> u32 {
+        self.inner.index
+    }
+
+    /// Raw sfnt/collection bytes for this font face.
+    pub fn bytes(&self) -> &[u8] {
+        self.inner.data.as_ref()
+    }
+}
+
+impl std::fmt::Debug for FontFaceRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontFaceRef")
+            .field("blob_id", &self.blob_id())
+            .field("face_index", &self.face_index())
+            .field("byte_len", &self.bytes().len())
+            .finish()
+    }
+}
+
+/// Summary of one font face registered into a [`FontSystem`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FontFaceInfo {
+    pub family: String,
+    pub weight: u16,
+    pub style: FontStyleKind,
+    pub is_variable: bool,
+}
+
+/// Pure-Rust font database and fallback resolver.
+pub struct FontSystem {
+    context: FontContext,
+    system_fonts_enabled: bool,
+    synced_generation: u64,
+    local_generation: u64,
+    registered_hashes: HashSet<u64>,
+    instance_blobs: Vec<(Vec<u8>, Option<String>)>,
+}
+
+impl FontSystem {
+    /// Create a new `FontSystem` with platform system fonts enabled and all
+    /// currently registered bundled/imported fonts loaded.
+    pub fn new() -> Self {
+        Self::with_options(true)
+    }
+
+    /// Create a deterministic `FontSystem` without system font discovery.
+    ///
+    /// Suitable for WebAssembly hosts and golden layout tests where only
+    /// explicitly registered bundled/imported fonts may participate.
+    pub fn bundled_only() -> Self {
+        Self::with_options(false)
+    }
+
+    /// Create a `FontSystem` initialized from an HarmonyOS-style font directory
+    /// instead of the host OS font manager.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_ohos_font_dir(dir: &Path) -> TextResult<Self> {
+        let mut system = Self::bundled_only();
+        system.load_ohos_font_dir(dir)?;
+        Ok(system)
+    }
+
+    fn with_options(system_fonts: bool) -> Self {
+        let mut system = Self {
+            context: build_font_context(system_fonts),
+            system_fonts_enabled: system_fonts,
+            synced_generation: 0,
+            local_generation: 0,
+            registered_hashes: HashSet::new(),
+            instance_blobs: Vec::new(),
+        };
+
+        #[cfg(target_env = "ohos")]
+        if system_fonts {
+            let _ = system.load_ohos_font_dir(Path::new(crate::ohos_fonts::OHOS_SYSTEM_FONT_DIR));
+        }
+
+        system.sync_global_registry();
+        system
+    }
+
+    /// Scan an OHOS-style font directory (`HarmonyOS_Sans*`, `NotoSans*`,
+    /// `HMOSColorEmoji`, and remaining OpenType fonts) and register them into
+    /// this `FontSystem`, configuring OHOS generic family fallbacks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_ohos_font_dir(&mut self, dir: &Path) -> TextResult<usize> {
+        let scanned = scan_ohos_font_dir(dir)?;
+        let mut count = 0usize;
+        let mut sans_families = Vec::new();
+        let mut emoji_families = Vec::new();
+
+        for font in scanned {
+            let hash = content_hash(&font.bytes);
+            if !self.registered_hashes.insert(hash) {
+                continue;
+            }
+            let blob = Blob::new(Arc::new(font.bytes));
+            let registered = self.context.collection.register_fonts(blob, None);
+            for (family_id, faces) in registered {
+                count += faces.len();
+                match font.category {
+                    OhosFontCategory::HarmonyOsSans | OhosFontCategory::NotoSans => {
+                        if !sans_families.contains(&family_id) {
+                            sans_families.push(family_id);
+                        }
+                    }
+                    OhosFontCategory::HmosColorEmoji => {
+                        if !emoji_families.contains(&family_id) {
+                            emoji_families.push(family_id);
+                        }
+                    }
+                    OhosFontCategory::Other => {}
+                }
+            }
+        }
+
+        if !sans_families.is_empty() {
+            self.context
+                .collection
+                .append_generic_families(GenericFamily::SansSerif, sans_families.iter().copied());
+            self.context
+                .collection
+                .append_generic_families(GenericFamily::SystemUi, sans_families.iter().copied());
+            self.context
+                .collection
+                .append_generic_families(GenericFamily::UiSansSerif, sans_families.iter().copied());
+        }
+        if !emoji_families.is_empty() {
+            self.context
+                .collection
+                .append_generic_families(GenericFamily::Emoji, emoji_families.iter().copied());
+        }
+
+        if count > 0 {
+            self.local_generation = self.local_generation.saturating_add(1);
+        }
+        Ok(count)
+    }
+
+    /// Register raw `.ttf` / `.otf` / `.ttc` font bytes into this `FontSystem`.
+    pub fn register_font_bytes(&mut self, bytes: Vec<u8>) -> TextResult<Vec<FontFaceInfo>> {
+        self.register_font_bytes_with_family(bytes, None)
+    }
+
+    /// Register raw font bytes with an optional family-name override.
+    pub fn register_font_bytes_with_family(
+        &mut self,
+        bytes: Vec<u8>,
+        family_override: Option<&str>,
+    ) -> TextResult<Vec<FontFaceInfo>> {
+        let meta = parse_font_meta(&bytes)?;
+        let hash = meta.hash;
+
+        self.instance_blobs
+            .push((bytes.clone(), family_override.map(str::to_string)));
+        let faces = self.register_blob_inner(Arc::new(bytes), hash, family_override);
+        if faces.is_empty() {
+            return Err(TextError::InvalidFontData(
+                "fontique registered zero faces from font bytes".into(),
+            ));
+        }
+        self.local_generation = self.local_generation.saturating_add(1);
+        Ok(faces)
+    }
+
+    /// Synchronize any newly imported or bundled fonts from the process-global
+    /// registry into this `FontSystem`.
+    pub fn sync_global_registry(&mut self) {
+        let current = font_generation();
+        if current == self.synced_generation && self.synced_generation != 0 {
+            return;
+        }
+        let (gen, blobs) = snapshot_registered_blobs();
+        if gen == self.synced_generation && blobs.is_empty() {
+            return;
+        }
+
+        // If an imported font was removed or replaced, rebuild the collection
+        // cleanly so stale overrides do not linger.
+        if self.synced_generation != 0 {
+            self.context = build_font_context(self.system_fonts_enabled);
+            self.registered_hashes.clear();
+            #[cfg(target_env = "ohos")]
+            if self.system_fonts_enabled {
+                let _ = self.load_ohos_font_dir(Path::new(crate::ohos_fonts::OHOS_SYSTEM_FONT_DIR));
+            }
+            let local_blobs = self.instance_blobs.clone();
+            for (bytes, family_override) in local_blobs {
+                let hash = content_hash(&bytes);
+                let _ = self.register_blob_inner(Arc::new(bytes), hash, family_override.as_deref());
+            }
+        }
+
+        for blob in blobs {
+            let _ = self.register_blob_inner(blob.bytes, blob.hash, None);
+        }
+        self.synced_generation = gen;
+    }
+
+    fn register_blob_inner(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        hash: u64,
+        family_override: Option<&str>,
+    ) -> Vec<FontFaceInfo> {
+        let _ = self.registered_hashes.insert(hash);
+        let blob = Blob::new(bytes);
+        let info_override = family_override.map(|family_name| FontInfoOverride {
+            family_name: Some(family_name),
+            ..Default::default()
+        });
+        let registered = self.context.collection.register_fonts(blob, info_override);
+
+        let mut infos = Vec::new();
+        for (family_id, faces) in registered {
+            let family = self
+                .context
+                .collection
+                .family_name(family_id)
+                .unwrap_or_default()
+                .to_string();
+            for face in faces {
+                let style = match face.style() {
+                    fontique::FontStyle::Normal => FontStyleKind::Normal,
+                    _ => FontStyleKind::Italic,
+                };
+                infos.push(FontFaceInfo {
+                    family: family.clone(),
+                    weight: face.weight().value().round().clamp(1.0, 1000.0) as u16,
+                    style,
+                    is_variable: !face.axes().is_empty(),
+                });
+            }
+        }
+        infos
+    }
+
+    /// Effective generation combining process-global and instance-local font
+    /// mutations.
+    pub fn font_generation(&self) -> u64 {
+        font_generation().saturating_add(self.local_generation)
+    }
+
+    /// List all font family names currently known to this `FontSystem`.
+    pub fn family_names(&mut self) -> Vec<String> {
+        self.sync_global_registry();
+        self.context
+            .collection
+            .family_names()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Return `true` if `family` is available in this `FontSystem`.
+    pub fn has_family(&mut self, family: &str) -> bool {
+        self.sync_global_registry();
+        self.context.collection.family_id(family).is_some()
+    }
+
+    /// Whether system font discovery is enabled for this instance.
+    pub fn system_fonts_enabled(&self) -> bool {
+        self.system_fonts_enabled
+    }
+
+    pub(crate) fn context_mut(&mut self) -> &mut FontContext {
+        self.sync_global_registry();
+        &mut self.context
+    }
+}
+
+impl Default for FontSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn build_font_context(system_fonts: bool) -> FontContext {
+    let collection = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts,
+    });
+    FontContext {
+        collection,
+        source_cache: SourceCache::default(),
+    }
+}

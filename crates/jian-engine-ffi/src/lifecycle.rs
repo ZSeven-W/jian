@@ -1,30 +1,29 @@
+//! Engine lifecycle state machine for `jian-engine-ffi` backed by pure-Rust
+//! `wgpu` (`jian-gpu` + `jian-render`) and `jian-text`.
+
 use crate::capabilities::CapabilityBridge;
 #[cfg(debug_assertions)]
 use crate::desc::JianTestCallClass;
 use crate::desc::{Callbacks, CreateOptions, JianPointerPhase};
 use crate::diagnostics;
 use crate::error::{FfiError, FfiResult};
+use crate::handle::{layout_error, scale_pair};
 use crate::ime::{ImeState, JianImeControlOp};
-use crate::render::{paint_commands, prepare_commands};
 use crate::storage::DirectoryStorage;
 use crate::viewport::JianInsets;
-// JianRect is only used by the debug-only `node_rect` test helper below.
 #[cfg(debug_assertions)]
 use crate::viewport::JianRect;
+use crate::wgpu_engine::WgpuFfiEngine;
 use crate::JianStatus;
 use jian_core::action::services::Router;
 use jian_core::geometry::point;
 use jian_core::gesture::{PointerEvent, PointerPhase};
 use jian_core::runtime::{FrameDirective, Runtime};
 use jian_core::screens::{reconcile_screens_with_layout, ScreenRouter, ScreenTable};
-use jian_skia::{SkiaBackend, SkiaSurface};
-use std::cell::{Cell, RefCell, UnsafeCell};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
-use std::thread::ThreadId;
 
-const MAX_PHYSICAL_AXIS: u32 = 16_384;
-const MAX_PHYSICAL_AREA: u64 = 33_554_432;
+pub use crate::handle::JianEngine;
+pub(crate) use crate::handle::{call_engine, destroy_engine, validate_viewport};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RenderMode {
@@ -42,8 +41,7 @@ struct Navigation {
 pub(crate) struct Lifecycle {
     pub(crate) runtime: Runtime,
     navigation: Option<Navigation>,
-    backend: SkiaBackend,
-    image_registry: jian_skia::InstanceImageRegistry,
+    wgpu_engine: Option<WgpuFfiEngine>,
     // Bumped whenever the GPU surface/context is (re)attached: registered
     // textures from a previous context must re-register (desktop-identical).
     backend_generation: u64,
@@ -57,14 +55,8 @@ pub(crate) struct Lifecycle {
     keyboard: f32,
     pub(crate) callbacks: Callbacks,
     pub(crate) ime: ImeState,
-    pub(crate) capabilities: std::rc::Rc<CapabilityBridge>,
-    #[cfg(feature = "textlayout")]
-    pub(crate) text_geometry: std::rc::Rc<jian_skia::SkiaTextGeometry>,
-    cpu_surface: Option<SkiaSurface>,
-    #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-    metal_surface: Option<jian_skia::surface::metal::MetalSurface>,
-    #[cfg(all(feature = "gl", target_os = "android"))]
-    egl_surface: Option<jian_skia::surface::egl_android::EglSurface>,
+    pub(crate) capabilities: Rc<CapabilityBridge>,
+    pub(crate) text_geometry: Rc<jian_text::JianTextGeometry>,
     /// Debug fault seams (M4 plan Task 3 Step 1b): armed by the
     /// `jian_test_force_*` entry points, consumed by the next attach/frame.
     #[cfg(all(feature = "debug-hooks", debug_assertions))]
@@ -86,25 +78,11 @@ impl Lifecycle {
         runtime.platform = capabilities.clone();
         runtime.image_resolver = capabilities.clone();
         if let Some(storage_dir) = options.storage_dir.as_ref() {
-            runtime.storage = std::rc::Rc::new(DirectoryStorage::new(storage_dir));
+            runtime.storage = Rc::new(DirectoryStorage::new(storage_dir));
         }
         if let Some(asset_base) = options.asset_base.as_ref() {
             runtime.set_image_document_dir(asset_base);
         }
-        // For a responsive document, establish the real viewport before the
-        // initial mount so `load_str` selects the breakpoint variant for this
-        // creation width rather than the runtime's default 800x600. Hosts such
-        // as the iOS Player create directly at their logical size and may issue
-        // no follow-up resize, which would otherwise strand a mis-selected
-        // variant. Selecting the correct variant up front keeps the normal mount
-        // path (layout-binding materialization + image admission), avoiding the
-        // partial rebuild a post-mount variant swap would perform.
-        //
-        // Non-responsive documents are deliberately left untouched: their layout
-        // viewport must stay at the default so later occlusion-driven relayouts
-        // behave byte-for-byte as before (`build_layout` never writes the
-        // viewport field for them). We gate on the document's own `responsive`
-        // flag, matching `PenDocument::is_responsive`.
         let responsive = serde_json::from_str::<serde_json::Value>(&options.document)
             .ok()
             .and_then(|value| value.get("responsive").and_then(serde_json::Value::as_bool))
@@ -142,17 +120,12 @@ impl Lifecycle {
             .state
             .set_viewport_occlusion(0.0, 0.0, 0.0, 0.0, 0.0);
         runtime.scheduler.flush();
-        #[cfg(feature = "textlayout")]
-        {
-            let measure = std::rc::Rc::new(jian_skia::SkiaMeasure::new());
-            runtime
-                .build_layout_with(measure, (options.width, options.height))
-                .map_err(layout_error)?;
-        }
-        #[cfg(not(feature = "textlayout"))]
+
+        let measure = Rc::new(jian_text::JianMeasure::new());
         runtime
-            .build_layout((options.width, options.height))
+            .build_layout_with(measure, (options.width, options.height))
             .map_err(layout_error)?;
+
         runtime
             .state
             .set_viewport(options.width, options.height, options.dpr);
@@ -166,18 +139,13 @@ impl Lifecycle {
             );
         }
 
-        #[cfg(feature = "textlayout")]
-        let text_geometry = {
-            let geometry = std::rc::Rc::new(jian_skia::SkiaTextGeometry::new());
-            runtime.install_text_geometry(geometry.clone());
-            geometry
-        };
+        let text_geometry = Rc::new(jian_text::JianTextGeometry::new());
+        runtime.install_text_geometry(text_geometry.clone());
 
         let mut lifecycle = Self {
             runtime,
             navigation,
-            backend: SkiaBackend::new(),
-            image_registry: jian_skia::InstanceImageRegistry::default(),
+            wgpu_engine: None,
             backend_generation: 0,
             mode: RenderMode::Unselected,
             suspended: false,
@@ -190,13 +158,7 @@ impl Lifecycle {
             callbacks: options.callbacks,
             ime: ImeState::new(),
             capabilities,
-            #[cfg(feature = "textlayout")]
             text_geometry,
-            cpu_surface: None,
-            #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-            metal_surface: None,
-            #[cfg(all(feature = "gl", target_os = "android"))]
-            egl_surface: None,
             #[cfg(all(feature = "debug-hooks", debug_assertions))]
             force_attach_failure: false,
             #[cfg(all(feature = "debug-hooks", debug_assertions))]
@@ -211,11 +173,7 @@ impl Lifecycle {
 
     /// Spec §6.5: the registering engine relayouts IMMEDIATELY after a
     /// successful `jian_register_font`; while suspended the relayout defers to
-    /// resume exactly like a suspended resize. Failure keeps the previous
-    /// layout on screen (§4.10) and is reported through the layout-error
-    /// channel. Only compiled with `textlayout`: its sole call site
-    /// (`jian_register_font`) is gated on that feature.
-    #[cfg(feature = "textlayout")]
+    /// resume exactly like a suspended resize.
     pub(crate) fn note_font_registered(&mut self) {
         if self.suspended {
             self.runtime.set_text_geometry_ready(false);
@@ -312,7 +270,9 @@ impl Lifecycle {
                 return Err(layout_error(error));
             }
         }
-        self.cpu_surface = None;
+        if let Some(wgpu) = self.wgpu_engine.as_mut() {
+            wgpu.resize(self.physical, self.dpr);
+        }
         self.notify(None);
         Ok(())
     }
@@ -413,6 +373,13 @@ impl Lifecycle {
         self.keyboard = self.keyboard.min(self.logical.1);
     }
 
+    fn ensure_wgpu_engine(&mut self) -> FfiResult<&mut WgpuFfiEngine> {
+        if self.wgpu_engine.is_none() {
+            self.wgpu_engine = Some(WgpuFfiEngine::new()?);
+        }
+        Ok(self.wgpu_engine.as_mut().expect("wgpu engine initialized"))
+    }
+
     pub(crate) unsafe fn attach_surface(&mut self, handle: *mut std::ffi::c_void) -> FfiResult<()> {
         if self.mode != RenderMode::Unselected {
             return Err(FfiError::invalid("render mode is already selected"));
@@ -420,40 +387,17 @@ impl Lifecycle {
         #[cfg(all(feature = "debug-hooks", debug_assertions))]
         if self.force_attach_failure {
             self.force_attach_failure = false;
-            // The fault fires AFTER the acquisition point: construct, then
-            // drop every GPU object before returning, so the caller's
-            // immediate-release path is exercised for real.
-            #[cfg(all(feature = "gl", target_os = "android"))]
-            {
-                let surface = unsafe { create_egl_surface(handle) }?;
-                drop(surface);
-            }
             return Err(FfiError::new(
                 JianStatus::GpuError,
                 "debug-hooks: forced attach failure",
             ));
         }
-        #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-        {
-            let surface = unsafe { create_metal_surface(handle) }?;
-            self.metal_surface = Some(surface);
-        }
-        #[cfg(all(feature = "gl", target_os = "android"))]
-        {
-            let surface = unsafe { create_egl_surface(handle) }?;
-            self.egl_surface = Some(surface);
-        }
-        #[cfg(not(any(
-            all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-            all(feature = "gl", target_os = "android")
-        )))]
-        unsafe {
-            create_metal_surface(handle)?;
-        }
+        let physical = self.physical;
+        let dpr = self.dpr;
+        let engine = self.ensure_wgpu_engine()?;
+        unsafe { engine.attach_surface(handle, physical, dpr) }?;
+
         self.mode = RenderMode::Gpu;
-        // Fresh GPU context: drop the backend (and its decoded-image cache)
-        // and bump the generation so textures re-register — desktop-identical.
-        self.backend = SkiaBackend::new();
         self.backend_generation = self.backend_generation.wrapping_add(1);
         self.suspended = false;
         self.runtime.mark_dirty();
@@ -465,16 +409,8 @@ impl Lifecycle {
         if self.mode == RenderMode::Unselected || self.suspended {
             return;
         }
-        #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-        {
-            self.metal_surface = None;
-        }
-        // Synchronous EGL teardown: `surfaceDestroyed` requires every GPU
-        // object bound to the window to be gone before this call returns so
-        // the caller may `ANativeWindow_release` immediately.
-        #[cfg(all(feature = "gl", target_os = "android"))]
-        {
-            self.egl_surface = None;
+        if let Some(wgpu) = self.wgpu_engine.as_mut() {
+            wgpu.detach_surface();
         }
         self.suspended = true;
         self.pending_relayout = true;
@@ -510,60 +446,31 @@ impl Lifecycle {
                 }
                 let handle = surface
                     .ok_or_else(|| FfiError::invalid("GPU resume requires a surface descriptor"))?;
-                #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-                {
-                    let metal = unsafe { create_metal_surface(handle) }?;
-                    self.metal_surface = Some(metal);
-                }
-                #[cfg(all(feature = "gl", target_os = "android"))]
-                {
-                    let surface = unsafe { create_egl_surface(handle) }?;
-                    self.egl_surface = Some(surface);
-                }
-                #[cfg(not(any(
-                    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-                    all(feature = "gl", target_os = "android")
-                )))]
-                unsafe {
-                    create_metal_surface(handle)?;
-                }
-                // Debug seam: the forced failure fires AFTER acquisition on
-                // the resume path too — the constructed surface is dropped
-                // before the error returns (§6.2 error-arm ordering), so the
-                // caller's immediate window release is exercised for real.
+                let physical = self.physical;
+                let dpr = self.dpr;
+                let engine = self.ensure_wgpu_engine()?;
+                unsafe { engine.attach_surface(handle, physical, dpr) }?;
+
                 #[cfg(all(feature = "debug-hooks", debug_assertions))]
                 if self.force_attach_failure {
                     self.force_attach_failure = false;
-                    #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-                    {
-                        self.metal_surface = None;
-                    }
-                    #[cfg(all(feature = "gl", target_os = "android"))]
-                    {
-                        self.egl_surface = None;
+                    if let Some(wgpu) = self.wgpu_engine.as_mut() {
+                        wgpu.detach_surface();
                     }
                     return Err(FfiError::new(
                         JianStatus::GpuError,
                         "debug-hooks: forced resume failure",
                     ));
                 }
-                // New context on resume: fresh backend + generation bump
-                // force texture re-registration (desktop-identical).
-                self.backend = SkiaBackend::new();
                 self.backend_generation = self.backend_generation.wrapping_add(1);
             }
         }
         if self.pending_relayout {
             if let Err(error) = self.runtime.relayout() {
-                // Error-arm ordering (§6.2): drop every GPU object bound to
-                // the window BEFORE returning, so the caller can release it.
-                #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
                 if self.mode == RenderMode::Gpu {
-                    self.metal_surface = None;
-                }
-                #[cfg(all(feature = "gl", target_os = "android"))]
-                if self.mode == RenderMode::Gpu {
-                    self.egl_surface = None;
+                    if let Some(wgpu) = self.wgpu_engine.as_mut() {
+                        wgpu.detach_surface();
+                    }
                 }
                 return Err(layout_error(error));
             }
@@ -582,110 +489,35 @@ impl Lifecycle {
         if self.mode != RenderMode::Gpu {
             return Err(FfiError::invalid("GPU mode has not been attached"));
         }
-        self.frame_gpu_selected(now_ms)
-    }
-
-    #[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-    fn frame_gpu_selected(&mut self, now_ms: u64) -> FfiResult<()> {
-        let directive = self.pump_frame(now_ms);
-        let commands = prepare_commands(
-            &mut self.runtime,
-            &mut self.backend,
-            &mut self.image_registry,
-            self.backend_generation,
-        );
-        let presented = {
-            let mut surface = self
-                .metal_surface
-                .take()
-                .ok_or_else(|| FfiError::new(JianStatus::GpuError, "GPU surface is unavailable"))?;
-            let result = surface.draw_frame(|frame| {
-                paint_commands(
-                    &mut self.backend,
-                    &mut self.image_registry,
-                    frame,
-                    commands,
-                    self.dpr,
-                )
-            });
-            self.metal_surface = Some(surface);
-            result.map_err(|message| FfiError::new(JianStatus::GpuError, message))?
-        };
-        if presented {
-            self.runtime.frame_presented();
-        }
-        self.notify(Some(directive));
-        Ok(())
-    }
-
-    #[cfg(all(feature = "gl", target_os = "android"))]
-    fn frame_gpu_selected(&mut self, now_ms: u64) -> FfiResult<()> {
         let mut directive = self.pump_frame(now_ms);
-        let commands = prepare_commands(
-            &mut self.runtime,
-            &mut self.backend,
-            &mut self.image_registry,
-            self.backend_generation,
-        );
-        let mut surface = self
-            .egl_surface
-            .take()
-            .ok_or_else(|| FfiError::new(JianStatus::GpuError, "GPU surface is unavailable"))?;
-        #[allow(unused_mut)]
-        let mut result = surface.draw_frame(|frame| {
-            paint_commands(
-                &mut self.backend,
-                &mut self.image_registry,
-                frame,
-                commands,
-                self.dpr,
-            )
-        });
-        // Debug seam: the forced loss is injected as a RESULT so the
-        // production classification/teardown arms below are what handle it.
         #[cfg(all(feature = "debug-hooks", debug_assertions))]
         if self.force_context_loss {
             self.force_context_loss = false;
-            result = Err(jian_skia::surface::egl_android::EglFrameError::ContextLost(
-                "debug-hooks: forced context loss".into(),
+            if let Some(wgpu) = self.wgpu_engine.as_mut() {
+                wgpu.detach_surface();
+            }
+            return Err(FfiError::new(
+                JianStatus::GpuError,
+                "debug-hooks: forced context loss",
             ));
         }
+        let mut engine = self
+            .wgpu_engine
+            .take()
+            .ok_or_else(|| FfiError::new(JianStatus::GpuError, "wgpu engine unavailable"))?;
+        let result = engine.render_gpu_frame(&mut self.runtime, self.backend_generation, self.dpr);
+        self.wgpu_engine = Some(engine);
         match result {
-            Ok(true) => {
-                self.egl_surface = Some(surface);
-                self.runtime.frame_presented();
-            }
+            Ok(true) => self.runtime.frame_presented(),
             Ok(false) => {
-                // Unpaintable-but-live: dirty stays set, and the retry wake
-                // is FOLDED into this frame's single end-of-frame directive
-                // (a separate synthetic callback would be cancelled by it).
-                self.egl_surface = Some(surface);
                 let retry = now_ms.saturating_add(16);
                 directive.next_wake_ms =
                     Some(directive.next_wake_ms.map_or(retry, |wake| wake.min(retry)));
             }
-            Err(error) => {
-                // Defunct object (ContextLost) or fatal: the surface is
-                // dropped HERE so no EGL object outlives the caller's right
-                // to release the window; the shell recovers via
-                // suspend -> resume. The variant name rides in the text.
-                drop(surface);
-                return Err(FfiError::new(JianStatus::GpuError, error.to_string()));
-            }
+            Err(err) => return Err(err),
         }
         self.notify(Some(directive));
         Ok(())
-    }
-
-    #[cfg(not(any(
-        all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-        all(feature = "gl", target_os = "android")
-    )))]
-    fn frame_gpu_selected(&mut self, _now_ms: u64) -> FfiResult<()> {
-        Err(FfiError::new(
-            JianStatus::GpuError,
-            "no GPU backend is available in this build",
-        ))
     }
 
     pub(crate) unsafe fn frame_cpu(
@@ -721,43 +553,27 @@ impl Lifecycle {
             .checked_mul(height as usize)
             .ok_or_else(|| FfiError::invalid("CPU readback size overflowed"))?;
 
-        let mut surface = match self.cpu_surface.take() {
-            Some(surface)
-                if surface.width() == width as i32 && surface.height() == height as i32 =>
-            {
-                surface
-            }
-            _ => SkiaSurface::try_new_raster(width as i32, height as i32).ok_or_else(|| {
-                FfiError::new(JianStatus::OutOfMemory, "CPU raster allocation failed")
-            })?,
-        };
         let directive = self.pump_frame(now_ms);
-        let commands = prepare_commands(
+        let _ = self.ensure_wgpu_engine()?;
+        let mut engine = self
+            .wgpu_engine
+            .take()
+            .ok_or_else(|| FfiError::new(JianStatus::GpuError, "wgpu engine unavailable"))?;
+        let result = engine.render_cpu_frame(
             &mut self.runtime,
-            &mut self.backend,
-            &mut self.image_registry,
             self.backend_generation,
-        );
-        paint_commands(
-            &mut self.backend,
-            &mut self.image_registry,
-            &mut surface,
-            commands,
+            (width, height),
             self.dpr,
         );
-
-        let mut pixels = Vec::new();
-        pixels.try_reserve_exact(contiguous_len).map_err(|_| {
-            FfiError::new(JianStatus::OutOfMemory, "CPU readback allocation failed")
-        })?;
-        pixels.resize(contiguous_len, 0);
-        if !surface.read_rgba8(&mut pixels) {
-            self.cpu_surface = Some(surface);
+        self.wgpu_engine = Some(engine);
+        let pixels = result?;
+        if pixels.len() != contiguous_len {
             return Err(FfiError::new(
                 JianStatus::GpuError,
-                "Skia CPU readback failed",
+                "wgpu offscreen readback size mismatch",
             ));
         }
+
         let output = unsafe { std::slice::from_raw_parts_mut(buffer, required) };
         for (source, destination) in pixels
             .chunks_exact(row_bytes)
@@ -766,7 +582,6 @@ impl Lifecycle {
             destination[..row_bytes].copy_from_slice(source);
         }
         self.runtime.frame_presented();
-        self.cpu_surface = Some(surface);
         if self.mode == RenderMode::Unselected {
             self.mode = RenderMode::Cpu;
         }
@@ -869,8 +684,6 @@ impl Lifecycle {
             .as_ref()
             .is_some_and(|nav| nav.router.current().path != nav.mounted_path)
         {
-            // An input deadline or an async action may navigate during pump.
-            // Mount before presenting, even when that was the last pending task.
             self.reconcile_navigation();
             self.runtime.pump(now_ms)
         } else {
@@ -913,163 +726,5 @@ impl Lifecycle {
         };
         let next = directive.and_then(|value| value.next_wake_ms);
         unsafe { callback(self.callbacks.user_data, next.is_some(), next.unwrap_or(0)) };
-    }
-}
-
-fn layout_error(error: jian_core::error::CoreError) -> FfiError {
-    FfiError::new(JianStatus::LayoutError, format!("layout failed: {error}"))
-}
-
-pub(crate) fn validate_viewport(width: f32, height: f32, dpr: f32) -> FfiResult<(u32, u32)> {
-    if !width.is_finite() || width <= 0.0 {
-        return Err(FfiError::invalid("width must be finite and positive"));
-    }
-    if !height.is_finite() || height <= 0.0 {
-        return Err(FfiError::invalid("height must be finite and positive"));
-    }
-    if !dpr.is_finite() || dpr <= 0.0 || dpr > 16.0 {
-        return Err(FfiError::invalid("dpr must be finite and in (0, 16]"));
-    }
-    let physical_width = (f64::from(width) * f64::from(dpr)).round();
-    let physical_height = (f64::from(height) * f64::from(dpr)).round();
-    if !(1.0..=f64::from(MAX_PHYSICAL_AXIS)).contains(&physical_width)
-        || !(1.0..=f64::from(MAX_PHYSICAL_AXIS)).contains(&physical_height)
-    {
-        return Err(FfiError::invalid("physical dimensions are out of range"));
-    }
-    let width = physical_width as u32;
-    let height = physical_height as u32;
-    let area = u64::from(width)
-        .checked_mul(u64::from(height))
-        .ok_or_else(|| FfiError::invalid("physical area overflowed"))?;
-    if area > MAX_PHYSICAL_AREA {
-        return Err(FfiError::invalid("physical area exceeds the limit"));
-    }
-    Ok((width, height))
-}
-
-fn scale_pair(first: &mut f32, second: &mut f32, extent: f32) {
-    let sum = *first + *second;
-    if sum > extent && sum > 0.0 {
-        let factor = extent / sum;
-        *first *= factor;
-        *second *= factor;
-    }
-}
-
-#[cfg(all(feature = "metal", any(target_os = "macos", target_os = "ios")))]
-unsafe fn create_metal_surface(
-    handle: *mut std::ffi::c_void,
-) -> FfiResult<jian_skia::surface::metal::MetalSurface> {
-    unsafe { jian_skia::surface::metal::MetalSurface::from_ca_metal_layer(handle) }
-        .map_err(|message| FfiError::new(JianStatus::GpuError, message))
-}
-
-#[cfg(not(any(
-    all(feature = "metal", any(target_os = "macos", target_os = "ios")),
-    all(feature = "gl", target_os = "android")
-)))]
-unsafe fn create_metal_surface(_handle: *mut std::ffi::c_void) -> FfiResult<()> {
-    Err(FfiError::new(
-        JianStatus::GpuError,
-        "no GPU backend is available in this build",
-    ))
-}
-
-#[cfg(all(feature = "gl", target_os = "android"))]
-unsafe fn create_egl_surface(
-    handle: *mut std::ffi::c_void,
-) -> FfiResult<jian_skia::surface::egl_android::EglSurface> {
-    unsafe { jian_skia::surface::egl_android::EglSurface::from_native_window(handle) }
-        .map_err(|message| FfiError::new(JianStatus::GpuError, message))
-}
-
-pub struct JianEngine {
-    owner: ThreadId,
-    in_call: Cell<bool>,
-    poisoned: Cell<bool>,
-    last_error: RefCell<String>,
-    lifecycle: UnsafeCell<Lifecycle>,
-}
-
-impl JianEngine {
-    pub(crate) fn new(lifecycle: Lifecycle) -> Self {
-        Self {
-            owner: std::thread::current().id(),
-            in_call: Cell::new(false),
-            poisoned: Cell::new(false),
-            last_error: RefCell::new(String::new()),
-            lifecycle: UnsafeCell::new(lifecycle),
-        }
-    }
-
-    pub(crate) fn error(&self) -> String {
-        self.last_error.borrow().clone()
-    }
-}
-
-pub(crate) unsafe fn call_engine(
-    pointer: *mut JianEngine,
-    call: impl FnOnce(&mut Lifecycle) -> FfiResult<()>,
-) -> JianStatus {
-    if pointer.is_null() {
-        return JianStatus::InvalidArg;
-    }
-    let engine = unsafe { &*pointer };
-    if engine.owner != std::thread::current().id() || engine.in_call.get() {
-        return JianStatus::WrongThread;
-    }
-    if engine.poisoned.get() {
-        return JianStatus::Poisoned;
-    }
-    engine.in_call.set(true);
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let lifecycle = unsafe { &mut *engine.lifecycle.get() };
-        let ime_observation = lifecycle.begin_ime_observation();
-        let result = call(lifecycle);
-        lifecycle.finish_ime_observation(ime_observation);
-        let capabilities = lifecycle.capabilities.clone();
-        capabilities.emit_callbacks(lifecycle);
-        if let Err(error) = &result {
-            lifecycle.emit_call_error(error);
-        }
-        lifecycle.emit_runtime_diagnostics();
-        result
-    }));
-    engine.in_call.set(false);
-    match outcome {
-        Ok(Ok(())) => JianStatus::Ok,
-        Ok(Err(error)) => {
-            *engine.last_error.borrow_mut() = error.message;
-            error.status
-        }
-        Err(_) => {
-            engine.poisoned.set(true);
-            *engine.last_error.borrow_mut() = "panic crossed the Jian ABI boundary".to_owned();
-            JianStatus::Poisoned
-        }
-    }
-}
-
-pub(crate) unsafe fn destroy_engine(pointer: *mut JianEngine) -> JianStatus {
-    if pointer.is_null() {
-        return JianStatus::InvalidArg;
-    }
-    let engine = unsafe { &*pointer };
-    if engine.owner != std::thread::current().id() || engine.in_call.get() {
-        return JianStatus::WrongThread;
-    }
-    engine.in_call.set(true);
-    let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
-        let lifecycle = &mut *engine.lifecycle.get();
-        lifecycle.runtime.cancel_all_tasks();
-        lifecycle.capabilities.cancel_all();
-        let capabilities = lifecycle.capabilities.clone();
-        capabilities.emit_callbacks(lifecycle);
-        drop(Box::from_raw(pointer));
-    }));
-    match outcome {
-        Ok(()) => JianStatus::Ok,
-        Err(_) => JianStatus::Poisoned,
     }
 }

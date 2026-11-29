@@ -1,3 +1,5 @@
+#![allow(clippy::missing_const_for_thread_local)]
+
 use crate::JianStatus;
 use std::cell::RefCell;
 use std::ptr;

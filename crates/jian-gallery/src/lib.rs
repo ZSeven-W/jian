@@ -1,17 +1,43 @@
-//! Interactive gallery for `jian-widgets`.
+//! Interactive Gallery 2.0 for `jian-ui`, all 25 `jian-kit` components,
+//! `jian-widgets`, and live embedded `OpDslView`, backed by pure-Rust
+//! `jian-gpu` + `jian-render` + `jian-text`.
 
 pub mod app;
-#[cfg(all(feature = "desktop", not(target_os = "android")))]
+#[cfg(all(
+    feature = "desktop",
+    not(any(
+        target_arch = "wasm32",
+        target_env = "ohos",
+        target_os = "android",
+        target_os = "ios"
+    ))
+))]
 pub mod desktop;
-pub mod skia_painter;
+pub mod gallery_shell;
+pub mod op_demo;
+pub mod tab_controls;
+pub mod tab_forms;
+pub mod tab_overlays;
+pub mod tab_workspace;
 pub mod touch;
+pub mod web;
 
 pub use app::{GalleryApp, GalleryHit, GalleryLayout};
+pub use gallery_shell::{Gallery2App, GalleryTab, GALLERY_DENSITIES, GALLERY_THEME_MODES};
+pub use jian_kit::{
+    Density as GalleryDensity, Theme as GalleryTheme, ThemeMode as GalleryThemeMode,
+};
+pub use op_demo::{build_gallery_op_view, GALLERY_OP_DEMO_V1, GALLERY_OP_DEMO_V2};
 pub use touch::{GalleryGesture, TouchArena, TouchInput, TouchPhase};
+pub use web::WebGalleryHost;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    use jian_gpu::{GpuConfig, GpuContext, OffscreenTarget};
+    #[cfg(not(target_arch = "wasm32"))]
+    use jian_render::{GpuRenderer, PainterSceneAdapter};
     use jian_widgets::{Color, Density, Painter, Point2D, Rect, TextLayout};
     use std::time::{Duration, Instant};
 
@@ -167,17 +193,24 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn skia_widget_painter_renders_gallery_to_nonblank_surface() {
+    fn wgpu_widget_painter_renders_gallery_to_nonblank_surface() {
         let mut app = GalleryApp::new();
-        let mut surface = jian_skia::SkiaSurface::new_raster(320, 240);
-        {
-            let mut painter = crate::skia_painter::SkiaWidgetPainter::new(&mut surface, 1.0);
-            app.paint(&mut painter, Rect::xywh(0.0, 0.0, 320.0, 240.0), 0);
-        }
+        let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless wgpu");
+        let target = OffscreenTarget::new(&ctx, 320, 240).expect("offscreen target");
+        let mut renderer = GpuRenderer::new(&ctx);
 
-        let mut rgba = vec![0; 320 * 240 * 4];
-        assert!(surface.read_rgba8(&mut rgba));
+        let mut painter = PainterSceneAdapter::new(320, 240, 1.0);
+        painter.begin_frame();
+        app.paint(&mut painter, Rect::xywh(0.0, 0.0, 320.0, 240.0), 0);
+        painter.end_frame();
+        let scene = painter.take_scene();
+
+        renderer
+            .render_to_offscreen(&ctx, &target, &scene)
+            .expect("render gallery via wgpu");
+        let rgba = target.readback_rgba8(&ctx).expect("readback rgba8");
         assert!(rgba
             .chunks_exact(4)
             .any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0));

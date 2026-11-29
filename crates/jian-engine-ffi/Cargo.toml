@@ -12,17 +12,22 @@ description  = "Stable C ABI for embedding the Jian engine"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
-default = []
-metal = ["jian-skia/metal"]
-gl          = ["jian-skia/gl"]
+default = ["wgpu-backend", "textlayout"]
+# Pure-Rust wgpu + jian-render + jian-text backend (always compiled in; feature
+# retained as a compatibility marker for downstream embedders).
+wgpu-backend = []
+# Shaped text layout & geometry via `jian-text` (always compiled in; retained
+# for compatibility with existing embedder feature flags and test gates).
+textlayout = []
 # Debug fault seams (M4 plan Task 3 Step 1b); only meaningful with
 # debug_assertions — the seams themselves are cfg-gated on both.
 debug-hooks = []
-textlayout = ["jian-skia/textlayout"]
 
 [dependencies]
 jian-core = { path = "../jian-core" }
-jian-skia = { path = "../jian-skia" }
+jian-gpu = { path = "../jian-gpu" }
+jian-render = { path = "../jian-render" }
+jian-text = { path = "../jian-text" }
 async-trait = "0.1"
 futures = "0.3"
 serde_json = { workspace = true }

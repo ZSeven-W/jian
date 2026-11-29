@@ -1,0 +1,756 @@
+//! `GpuRenderer` — spine coordinating Tier-1 instanced WGSL pipelines and Tier-2
+//! MSAA/Stencil/Mesh/CustomShader/RenderPassGraph execution.
+
+use std::collections::HashMap;
+
+use jian_gpu::{
+    assert_non_srgb_format, wgpu, GpuContext, OffscreenTarget, PanTileCache, TransientTexture,
+    TransientTexturePool,
+};
+
+use crate::atlas::GlyphAndIconAtlas;
+use crate::custom_shader::CustomShaderCache;
+use crate::error::RenderError;
+use crate::flush::PendingDraw;
+use crate::frame_buffers::{
+    create_1x1_transparent, create_linear_sampler, CachedFrameBindGroups, FrameBufferArena,
+};
+use crate::gradient_atlas::GradientRampAtlas;
+use crate::image_cache::GpuImageCache;
+use crate::path_cache::PathMeshCache;
+use crate::pipelines::{LineInstance, PipelineSet, ShadowInstance, SpriteInstance};
+use crate::renderer_layers::{
+    compute_layer_bbox, fixed_function_blit_mode, DirtyState, ScratchBatch,
+};
+use crate::renderer_prep::push_sdf_quad_cmd;
+use crate::scene::{RenderScene, SceneOp};
+use crate::tables::{ClipScopeTable, TransformTable};
+use crate::types::{
+    Affine2D, BlendMode, Color4, CornerRadii, FillRule, MaskMode, PathSeg, RectF, ShadowKind,
+    SpriteFormat, StrokeCap,
+};
+
+#[derive(Clone)]
+pub(crate) struct StencilClipEntry {
+    pub segments: Vec<PathSeg>,
+    pub fill_rule: FillRule,
+    pub transform: Affine2D,
+}
+
+#[derive(Clone)]
+struct SavedState {
+    transform: Affine2D,
+    analytic_clip: Option<(Affine2D, RectF, CornerRadii)>,
+    stencil_depth: usize,
+}
+
+pub(crate) enum ActiveLayerKind {
+    Composite {
+        opacity: f32,
+        blend_mode: BlendMode,
+    },
+    /// Top-level composite layer batched into the shared root-sized `ScratchBatch`.
+    ScratchComposite {
+        layer_rect: (u32, u32, u32, u32),
+        opacity: f32,
+        blend_mode: BlendMode,
+        scratch_dirty: DirtyState,
+    },
+    Blur {
+        sigma: f32,
+    },
+    BackdropBlur,
+    MaskSource {
+        mode: MaskMode,
+    },
+}
+
+pub(crate) struct ActiveLayer {
+    pub kind: ActiveLayerKind,
+    pub texture: TransientTexture,
+    /// Root-space pixel bounding box `(x, y, width, height)` of this layer.
+    pub bbox: (u32, u32, u32, u32),
+    /// Whether this layer's transient texture still needs a `LoadOp::Clear`.
+    pub needs_clear: bool,
+    pub saved_transform: Affine2D,
+    pub saved_stencil_stack: Vec<StencilClipEntry>,
+    pub saved_analytic_clip: Option<(Affine2D, RectF, CornerRadii)>,
+    pub saved_pending: Vec<PendingDraw>,
+    pub saved_dirty: DirtyState,
+}
+
+/// Unified pure-Rust GPU renderer executing [`RenderScene`] onto offscreen or
+/// swapchain targets.
+pub struct GpuRenderer {
+    device_epoch: u64,
+    pub(crate) pipelines: HashMap<(wgpu::TextureFormat, u32), PipelineSet>,
+    pub(crate) transform_table: TransformTable,
+    pub(crate) clip_table: ClipScopeTable,
+    pub(crate) gradient_atlas: GradientRampAtlas,
+    pub(crate) glyph_atlas: GlyphAndIconAtlas,
+    pub(crate) image_cache: GpuImageCache,
+    pub(crate) path_cache: PathMeshCache,
+    pub(crate) custom_shaders: CustomShaderCache,
+    pub(crate) transient_pool: TransientTexturePool,
+    pub(crate) tile_cache: PanTileCache,
+    pub(crate) frame_arena: FrameBufferArena,
+    pub(crate) cached_bgs: Option<CachedFrameBindGroups>,
+    pub(crate) pending_root_clear: Option<Color4>,
+    pub(crate) scratch_batch: Option<ScratchBatch>,
+    pub(crate) backdrop_snapshot: Option<TransientTexture>,
+    pub(crate) linear_sampler: wgpu::Sampler,
+    pub(crate) transparent_tex: wgpu::Texture,
+    pub(crate) transparent_view: wgpu::TextureView,
+}
+
+impl GpuRenderer {
+    /// Create a new `GpuRenderer` bound to `ctx`.
+    pub fn new(ctx: &GpuContext) -> Self {
+        let device = ctx.device();
+        let queue = ctx.queue();
+        let epoch = ctx.device_epoch();
+        let (transparent_tex, transparent_view) = create_1x1_transparent(device, queue);
+        let linear_sampler = create_linear_sampler(device);
+
+        Self {
+            device_epoch: epoch,
+            pipelines: HashMap::new(),
+            transform_table: TransformTable::new(device),
+            clip_table: ClipScopeTable::new(device),
+            gradient_atlas: GradientRampAtlas::new(
+                device,
+                ctx.capabilities().supports_rgba16f_filtering,
+            ),
+            glyph_atlas: GlyphAndIconAtlas::new(device),
+            image_cache: GpuImageCache::new(device, epoch),
+            path_cache: PathMeshCache::new(),
+            custom_shaders: CustomShaderCache::new(device),
+            transient_pool: TransientTexturePool::new(epoch),
+            tile_cache: PanTileCache::with_defaults(epoch),
+            frame_arena: FrameBufferArena::new(device),
+            cached_bgs: None,
+            pending_root_clear: None,
+            scratch_batch: None,
+            backdrop_snapshot: None,
+            linear_sampler,
+            transparent_tex,
+            transparent_view,
+        }
+    }
+
+    pub fn glyph_atlas(&self) -> &GlyphAndIconAtlas {
+        &self.glyph_atlas
+    }
+
+    pub fn glyph_atlas_mut(&mut self) -> &mut GlyphAndIconAtlas {
+        &mut self.glyph_atlas
+    }
+
+    pub fn image_cache(&self) -> &GpuImageCache {
+        &self.image_cache
+    }
+
+    pub fn image_cache_mut(&mut self) -> &mut GpuImageCache {
+        &mut self.image_cache
+    }
+
+    pub fn gradient_atlas(&self) -> &GradientRampAtlas {
+        &self.gradient_atlas
+    }
+
+    pub fn path_cache(&self) -> &PathMeshCache {
+        &self.path_cache
+    }
+
+    pub fn custom_shaders(&self) -> &CustomShaderCache {
+        &self.custom_shaders
+    }
+
+    pub fn tile_cache_mut(&mut self) -> &mut PanTileCache {
+        &mut self.tile_cache
+    }
+
+    /// Synchronize GPU resources if `ctx.device_epoch()` changed after `DeviceLost`.
+    pub fn sync_epoch(&mut self, ctx: &GpuContext) {
+        let epoch = ctx.device_epoch();
+        if epoch == self.device_epoch {
+            return;
+        }
+        let device = ctx.device();
+        let queue = ctx.queue();
+        self.pipelines.clear();
+        self.transform_table = TransformTable::new(device);
+        self.clip_table = ClipScopeTable::new(device);
+        self.gradient_atlas =
+            GradientRampAtlas::new(device, ctx.capabilities().supports_rgba16f_filtering);
+        self.glyph_atlas = GlyphAndIconAtlas::new(device);
+        self.image_cache.begin_frame(device, epoch);
+        self.path_cache.clear();
+        self.custom_shaders = CustomShaderCache::new(device);
+        self.transient_pool.begin_frame(epoch);
+        self.tile_cache.begin_frame(epoch);
+        self.frame_arena = FrameBufferArena::new(device);
+        self.cached_bgs = None;
+        self.pending_root_clear = None;
+        self.scratch_batch = None;
+        self.backdrop_snapshot = None;
+        self.linear_sampler = create_linear_sampler(device);
+        let (tex, view) = create_1x1_transparent(device, queue);
+        self.transparent_tex = tex;
+        self.transparent_view = view;
+        self.device_epoch = epoch;
+    }
+
+    /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.
+    pub fn render_to_offscreen(
+        &mut self,
+        ctx: &GpuContext,
+        target: &OffscreenTarget,
+        scene: &RenderScene,
+    ) -> Result<(), RenderError> {
+        let format = assert_non_srgb_format(target.format().to_wgpu())?;
+        self.render_to_views(
+            ctx,
+            target.color_texture(),
+            target.color_view(),
+            target.render_view(),
+            target.resolve_target(),
+            target.depth_stencil_view(),
+            (target.width(), target.height()),
+            format,
+            target.sample_count(),
+            scene,
+        )
+    }
+
+    /// Render `scene` onto an arbitrary swapchain or offscreen target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_views(
+        &mut self,
+        ctx: &GpuContext,
+        root_color_texture: &wgpu::Texture,
+        root_color_view: &wgpu::TextureView,
+        root_render_view: &wgpu::TextureView,
+        root_resolve_view: Option<&wgpu::TextureView>,
+        root_depth_stencil_view: &wgpu::TextureView,
+        viewport_size: (u32, u32),
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        scene: &RenderScene,
+    ) -> Result<(), RenderError> {
+        assert_non_srgb_format(format)?;
+        self.sync_epoch(ctx);
+        let device = ctx.device();
+        let queue = ctx.queue();
+
+        self.transient_pool.begin_frame(ctx.device_epoch());
+        self.tile_cache.begin_frame(ctx.device_epoch());
+        self.image_cache.begin_frame(device, ctx.device_epoch());
+        self.path_cache.begin_frame();
+        self.custom_shaders.begin_frame();
+        self.gradient_atlas.reset_batch(false);
+        self.transform_table.reset();
+        self.clip_table.reset();
+        self.frame_arena.begin_frame();
+        self.pending_root_clear = Some(scene.clear_color);
+
+        self.pipelines
+            .entry((format, sample_count))
+            .or_insert_with(|| PipelineSet::new(device, format, sample_count));
+
+        let (vw, vh) = (viewport_size.0.max(1), viewport_size.1.max(1));
+        let mut root_is_opaque = scene.clear_color.a >= 0.999;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("jian-render-frame"),
+        });
+
+        let mut cur_transform = Affine2D::IDENTITY;
+        let mut analytic_clip: Option<(Affine2D, RectF, CornerRadii)> = None;
+        let mut stencil_stack: Vec<StencilClipEntry> = Vec::new();
+        let mut save_stack: Vec<SavedState> = Vec::new();
+        let mut layer_stack: Vec<ActiveLayer> = Vec::new();
+        let mut pending: Vec<PendingDraw> = Vec::new();
+        let mut dirty = DirtyState::Empty;
+
+        for op in &scene.ops {
+            match op {
+                SceneOp::Save => save_stack.push(SavedState {
+                    transform: cur_transform,
+                    analytic_clip,
+                    stencil_depth: stencil_stack.len(),
+                }),
+                SceneOp::Restore => {
+                    let Some(saved) = save_stack.pop() else {
+                        continue;
+                    };
+                    while stencil_stack.len() > saved.stencil_depth {
+                        let popped = stencil_stack.pop().expect("non-empty stencil stack");
+                        let xf_id = self.transform_table.push(popped.transform);
+                        pending.push(PendingDraw::StencilMask {
+                            is_push: false,
+                            segments: popped.segments,
+                            fill_rule: popped.fill_rule,
+                            transform_id: xf_id,
+                            zoom: popped.transform.max_scale(),
+                            ref_val: (stencil_stack.len() + 1) as u32,
+                        });
+                        dirty.mark_full();
+                    }
+                    cur_transform = saved.transform;
+                    analytic_clip = saved.analytic_clip;
+                }
+                SceneOp::ConcatTransform(m) => cur_transform = cur_transform.concat(*m),
+                SceneOp::PushClip(shape) => {
+                    let prev_stencil = stencil_stack.len();
+                    self.handle_push_clip(
+                        shape,
+                        cur_transform,
+                        &mut analytic_clip,
+                        &mut stencil_stack,
+                        &mut pending,
+                    );
+                    if stencil_stack.len() != prev_stencil {
+                        dirty.mark_full();
+                    }
+                }
+                SceneOp::SdfQuad(quad) => {
+                    let inst = self.prepare_sdf_quad(
+                        ctx,
+                        &mut encoder,
+                        &mut pending,
+                        &mut layer_stack,
+                        root_render_view,
+                        root_resolve_view,
+                        root_depth_stencil_view,
+                        (vw, vh),
+                        format,
+                        sample_count,
+                        quad,
+                        cur_transform,
+                        analytic_clip,
+                        !stencil_stack.is_empty(),
+                        stencil_stack.len() as u32,
+                    )?;
+                    push_sdf_quad_cmd(&mut pending, inst);
+                    dirty.mark_full();
+                }
+                SceneOp::AnalyticShadow(shadow) => {
+                    let xf_id = self.transform_table.push(cur_transform);
+                    let clip_id = self.push_analytic_clip(analytic_clip);
+                    let inst = ShadowInstance {
+                        bounds: shadow.rect.to_array(),
+                        radii: shadow.radii.0,
+                        color: shadow.color.to_array(),
+                        params: [
+                            shadow.offset[0],
+                            shadow.offset[1],
+                            shadow.blur_sigma,
+                            shadow.spread,
+                        ],
+                        ids: [
+                            xf_id,
+                            clip_id,
+                            u32::from(shadow.kind == ShadowKind::Inner),
+                            stencil_stack.len() as u32,
+                        ],
+                    };
+                    if let Some(PendingDraw::Shadows(list)) = pending.last_mut() {
+                        if list.last().map(|s| s.ids[3]) == Some(inst.ids[3]) {
+                            list.push(inst);
+                        } else {
+                            pending.push(PendingDraw::Shadows(vec![inst]));
+                        }
+                    } else {
+                        pending.push(PendingDraw::Shadows(vec![inst]));
+                    }
+                    dirty.mark_full();
+                }
+                SceneOp::AtlasSprite(sprite) => {
+                    let entry = if let Some(hit) = self.glyph_atlas.get(sprite.format, sprite.key) {
+                        hit
+                    } else if let Some(upload) = &sprite.upload {
+                        self.glyph_atlas.insert(
+                            queue,
+                            sprite.format,
+                            sprite.key,
+                            upload.width,
+                            upload.height,
+                            &upload.pixels,
+                        )?
+                    } else {
+                        continue;
+                    };
+                    let xf_id = self.transform_table.push(cur_transform);
+                    let clip_id = self.push_analytic_clip(analytic_clip);
+                    let inst = SpriteInstance {
+                        bounds: sprite.rect.to_array(),
+                        uv_rect: entry.uv_rect,
+                        color: sprite.color.to_array(),
+                        ids: [
+                            xf_id,
+                            clip_id,
+                            u32::from(sprite.format == SpriteFormat::ColorRgba8),
+                            stencil_stack.len() as u32,
+                        ],
+                    };
+                    if let Some(PendingDraw::Sprites(list)) = pending.last_mut() {
+                        if list.last().map(|s| s.ids[3]) == Some(inst.ids[3]) {
+                            list.push(inst);
+                        } else {
+                            pending.push(PendingDraw::Sprites(vec![inst]));
+                        }
+                    } else {
+                        pending.push(PendingDraw::Sprites(vec![inst]));
+                    }
+                    dirty.mark_full();
+                }
+                SceneOp::ImageQuad(img) => {
+                    let cmd = self.prepare_image_cmd(
+                        img,
+                        cur_transform,
+                        analytic_clip,
+                        !stencil_stack.is_empty(),
+                        stencil_stack.len() as u32,
+                    );
+                    pending.push(PendingDraw::Image(Box::new(cmd)));
+                    dirty.mark_full();
+                }
+                SceneOp::CrispLine(line) => {
+                    let xf_id = self.transform_table.push(cur_transform);
+                    let clip_id = self.push_analytic_clip(analytic_clip);
+                    let inst = LineInstance {
+                        endpoints: [line.from[0], line.from[1], line.to[0], line.to[1]],
+                        color: line.color.to_array(),
+                        params: [line.width, line.dash_len, line.gap_len, line.dash_offset],
+                        ids: [
+                            xf_id,
+                            clip_id,
+                            u32::from(line.cap == StrokeCap::Round),
+                            stencil_stack.len() as u32,
+                        ],
+                    };
+                    if let Some(PendingDraw::Lines(list)) = pending.last_mut() {
+                        if list.last().map(|l| l.ids[3]) == Some(inst.ids[3]) {
+                            list.push(inst);
+                        } else {
+                            pending.push(PendingDraw::Lines(vec![inst]));
+                        }
+                    } else {
+                        pending.push(PendingDraw::Lines(vec![inst]));
+                    }
+                    dirty.mark_full();
+                }
+                SceneOp::VectorPath(path) => {
+                    self.prepare_vector_path(
+                        ctx,
+                        &mut encoder,
+                        &mut pending,
+                        &mut layer_stack,
+                        root_render_view,
+                        root_resolve_view,
+                        root_depth_stencil_view,
+                        (vw, vh),
+                        format,
+                        sample_count,
+                        path,
+                        cur_transform,
+                        analytic_clip,
+                        !stencil_stack.is_empty(),
+                        stencil_stack.len() as u32,
+                    )?;
+                    dirty.mark_full();
+                }
+                SceneOp::MeshGradient(mesh) => {
+                    if let Some(cmd) = self.prepare_mesh_cmd(
+                        mesh,
+                        cur_transform,
+                        analytic_clip,
+                        !stencil_stack.is_empty(),
+                        stencil_stack.len() as u32,
+                    ) {
+                        pending.push(PendingDraw::Mesh(Box::new(cmd)));
+                        dirty.mark_full();
+                    }
+                }
+                SceneOp::CustomShader(shader) => {
+                    self.prepare_custom_shader(
+                        shader,
+                        cur_transform,
+                        analytic_clip,
+                        !stencil_stack.is_empty(),
+                        stencil_stack.len() as u32,
+                        &mut pending,
+                    );
+                    dirty.mark_full();
+                }
+                SceneOp::PushCompositeLayer {
+                    bounds,
+                    opacity,
+                    blend_mode,
+                } => {
+                    let (parent_ox, parent_oy, parent_w, parent_h) = match layer_stack.last() {
+                        Some(p) => p.bbox,
+                        None => (0, 0, vw, vh),
+                    };
+                    let (rx, ry, bw, bh) =
+                        compute_layer_bbox(*bounds, cur_transform, (parent_w, parent_h), 2);
+                    let layer_rect = (rx, ry, bw, bh);
+
+                    // Top-level bounded composite layers batch into one shared `ScratchBatch`
+                    // so N disjoint blend layers execute in ONE GPU render pass instead of N!
+                    if layer_stack.is_empty() && bounds.is_some() {
+                        let needs_backdrop =
+                            fixed_function_blit_mode(*blend_mode, root_is_opaque).is_none();
+                        let scratch_conflict = self
+                            .scratch_batch
+                            .as_ref()
+                            .is_some_and(|s| s.dirty.overlaps(layer_rect));
+                        let backdrop_conflict = needs_backdrop
+                            && (self.pending_root_clear.is_some() || dirty.overlaps(layer_rect));
+                        if scratch_conflict || backdrop_conflict {
+                            self.flush_current(
+                                ctx,
+                                &mut encoder,
+                                &mut pending,
+                                &mut layer_stack,
+                                root_render_view,
+                                root_resolve_view,
+                                root_depth_stencil_view,
+                                (vw, vh),
+                                format,
+                                sample_count,
+                            )?;
+                            dirty.clear();
+                        }
+                        let mut scratch = match self.scratch_batch.take() {
+                            Some(sb) => sb,
+                            None => ScratchBatch {
+                                texture: self.transient_pool.acquire(
+                                    ctx,
+                                    vw,
+                                    vh,
+                                    sample_count,
+                                    true,
+                                )?,
+                                pending: Vec::new(),
+                                dirty: DirtyState::Empty,
+                                needs_clear: true,
+                            },
+                        };
+                        let saved_pending = std::mem::replace(&mut pending, scratch.pending);
+                        pending.push(PendingDraw::SetScissor(Some(layer_rect)));
+                        layer_stack.push(ActiveLayer {
+                            kind: ActiveLayerKind::ScratchComposite {
+                                layer_rect,
+                                opacity: *opacity,
+                                blend_mode: *blend_mode,
+                                scratch_dirty: std::mem::take(&mut scratch.dirty),
+                            },
+                            texture: scratch.texture,
+                            bbox: (0, 0, vw, vh),
+                            needs_clear: scratch.needs_clear,
+                            saved_transform: cur_transform,
+                            saved_stencil_stack: std::mem::take(&mut stencil_stack),
+                            saved_analytic_clip: analytic_clip.take(),
+                            saved_pending,
+                            saved_dirty: std::mem::take(&mut dirty),
+                        });
+                    } else {
+                        let tex = self
+                            .transient_pool
+                            .acquire(ctx, bw, bh, sample_count, true)?;
+                        let saved_transform = cur_transform;
+                        cur_transform =
+                            Affine2D::translation(-(rx as f32), -(ry as f32)).concat(cur_transform);
+                        layer_stack.push(ActiveLayer {
+                            kind: ActiveLayerKind::Composite {
+                                opacity: *opacity,
+                                blend_mode: *blend_mode,
+                            },
+                            texture: tex,
+                            bbox: (parent_ox + rx, parent_oy + ry, bw, bh),
+                            needs_clear: true,
+                            saved_transform,
+                            saved_stencil_stack: std::mem::take(&mut stencil_stack),
+                            saved_analytic_clip: analytic_clip.take(),
+                            saved_pending: std::mem::take(&mut pending),
+                            saved_dirty: std::mem::take(&mut dirty),
+                        });
+                    }
+                }
+                SceneOp::PushBlurLayer { bounds, sigma } => {
+                    let (parent_ox, parent_oy, parent_w, parent_h) = match layer_stack.last() {
+                        Some(p) => p.bbox,
+                        None => (0, 0, vw, vh),
+                    };
+                    let pad = (*sigma * 3.0).ceil().max(4.0) as u32;
+                    let (rx, ry, bw, bh) =
+                        compute_layer_bbox(*bounds, cur_transform, (parent_w, parent_h), pad);
+                    let tex = self
+                        .transient_pool
+                        .acquire(ctx, bw, bh, sample_count, true)?;
+                    let saved_transform = cur_transform;
+                    cur_transform =
+                        Affine2D::translation(-(rx as f32), -(ry as f32)).concat(cur_transform);
+                    layer_stack.push(ActiveLayer {
+                        kind: ActiveLayerKind::Blur { sigma: *sigma },
+                        texture: tex,
+                        bbox: (parent_ox + rx, parent_oy + ry, bw, bh),
+                        needs_clear: true,
+                        saved_transform,
+                        saved_stencil_stack: std::mem::take(&mut stencil_stack),
+                        saved_analytic_clip: analytic_clip.take(),
+                        saved_pending: std::mem::take(&mut pending),
+                        saved_dirty: std::mem::take(&mut dirty),
+                    });
+                }
+                SceneOp::PushBackdropBlurLayer { sigma } => {
+                    self.push_backdrop_blur_layer(
+                        ctx,
+                        &mut encoder,
+                        &mut pending,
+                        &mut dirty,
+                        &mut layer_stack,
+                        cur_transform,
+                        &mut stencil_stack,
+                        &mut analytic_clip,
+                        root_color_view,
+                        root_render_view,
+                        root_resolve_view,
+                        root_depth_stencil_view,
+                        (vw, vh),
+                        format,
+                        sample_count,
+                        *sigma,
+                    )?;
+                }
+                SceneOp::PushMaskSourceLayer { mode } => {
+                    if layer_stack.is_empty() {
+                        root_is_opaque = false;
+                    }
+                    let parent_bbox = match layer_stack.last() {
+                        Some(p) => p.bbox,
+                        None => (0, 0, vw, vh),
+                    };
+                    let tex = self.transient_pool.acquire(
+                        ctx,
+                        parent_bbox.2,
+                        parent_bbox.3,
+                        sample_count,
+                        true,
+                    )?;
+                    layer_stack.push(ActiveLayer {
+                        kind: ActiveLayerKind::MaskSource { mode: *mode },
+                        texture: tex,
+                        bbox: parent_bbox,
+                        needs_clear: true,
+                        saved_transform: cur_transform,
+                        saved_stencil_stack: std::mem::take(&mut stencil_stack),
+                        saved_analytic_clip: analytic_clip.take(),
+                        saved_pending: std::mem::take(&mut pending),
+                        saved_dirty: std::mem::take(&mut dirty),
+                    });
+                }
+                SceneOp::PopLayer => {
+                    if layer_stack.is_empty() {
+                        continue;
+                    }
+                    if matches!(
+                        layer_stack.last().map(|l| &l.kind),
+                        Some(ActiveLayerKind::ScratchComposite { .. })
+                    ) {
+                        let popped = layer_stack.pop().expect("non-empty layer_stack");
+                        let ActiveLayerKind::ScratchComposite {
+                            layer_rect,
+                            opacity,
+                            blend_mode,
+                            scratch_dirty,
+                        } = popped.kind
+                        else {
+                            unreachable!();
+                        };
+                        let scratch_pending = std::mem::replace(&mut pending, popped.saved_pending);
+                        cur_transform = popped.saved_transform;
+                        stencil_stack = popped.saved_stencil_stack;
+                        analytic_clip = popped.saved_analytic_clip;
+                        dirty = popped.saved_dirty;
+                        self.finish_scratch_composite_layer(
+                            ctx,
+                            &mut encoder,
+                            popped.texture,
+                            scratch_pending,
+                            scratch_dirty,
+                            popped.needs_clear,
+                            layer_rect,
+                            opacity,
+                            blend_mode,
+                            &mut pending,
+                            &mut dirty,
+                            root_color_texture,
+                            (vw, vh),
+                            root_is_opaque,
+                        )?;
+                        continue;
+                    }
+                    self.flush_current(
+                        ctx,
+                        &mut encoder,
+                        &mut pending,
+                        &mut layer_stack,
+                        root_render_view,
+                        root_resolve_view,
+                        root_depth_stencil_view,
+                        (vw, vh),
+                        format,
+                        sample_count,
+                    )?;
+                    let mut popped = layer_stack.pop().expect("non-empty layer_stack");
+                    cur_transform = popped.saved_transform;
+                    stencil_stack = std::mem::take(&mut popped.saved_stencil_stack);
+                    analytic_clip = popped.saved_analytic_clip.take();
+                    pending = std::mem::take(&mut popped.saved_pending);
+                    dirty = std::mem::take(&mut popped.saved_dirty);
+                    self.composite_popped_layer(
+                        ctx,
+                        &mut encoder,
+                        popped,
+                        &mut pending,
+                        &mut dirty,
+                        &mut layer_stack,
+                        root_color_texture,
+                        root_render_view,
+                        root_resolve_view,
+                        root_depth_stencil_view,
+                        (vw, vh),
+                        root_is_opaque,
+                        format,
+                        sample_count,
+                    )?;
+                }
+            }
+        }
+
+        self.flush_current(
+            ctx,
+            &mut encoder,
+            &mut pending,
+            &mut layer_stack,
+            root_render_view,
+            root_resolve_view,
+            root_depth_stencil_view,
+            (vw, vh),
+            format,
+            sample_count,
+        )?;
+        self.release_pending_blits(&mut pending);
+        self.release_scratch_and_backdrop();
+        while let Some(mut layer) = layer_stack.pop() {
+            self.release_pending_blits(&mut layer.saved_pending);
+            self.transient_pool.release(layer.texture);
+        }
+
+        queue.submit(Some(encoder.finish()));
+        self.transient_pool.end_frame();
+        Ok(())
+    }
+}

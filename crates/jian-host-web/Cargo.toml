@@ -5,14 +5,25 @@ edition = { workspace = true }
 rust-version = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
-description = "CanvasKit web host for Jian"
+description = "Pure-Rust WebGPU/WebGL2 web host for Jian"
 readme = "README.md"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["wgpu-backend"]
+# Pure-Rust WebGPU/WebGL2 + jian-render + jian-text + jian-platform backend.
+# Always compiled in; retained as a compatibility feature flag.
+wgpu-backend = []
+
 [dependencies]
 jian-core = { path = "../jian-core", default-features = false }
+jian-gpu = { path = "../jian-gpu" }
+jian-render = { path = "../jian-render" }
+jian-text = { path = "../jian-text" }
+jian-platform = { path = "../jian-platform", features = ["web-dom"] }
+thiserror = { workspace = true }
 async-trait = "0.1"
 base64 = "0.22"
 js-sys = "0.3"
@@ -21,7 +32,6 @@ serde_json = { workspace = true }
 url = "2.5"
 wasm-bindgen = "=0.2.117"
 wasm-bindgen-futures = "0.4"
-ttf-parser = "0.25"
 
 [dependencies.web-sys]
 version = "0.3"
@@ -44,6 +54,7 @@ features = [
   "HtmlCanvasElement",
   "HtmlElement",
   "HtmlInputElement",
+  "HtmlTextAreaElement",
   "InputEvent",
   "InputEventInit",
   "KeyboardEvent",
@@ -68,6 +79,7 @@ features = [
   "ReadableStreamDefaultReader",
   "ReadableStreamReadResult",
   "Storage",
+  "VisualViewport",
   "WheelEvent",
   "WheelEventInit",
   "Window",

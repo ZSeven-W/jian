@@ -9,16 +9,16 @@ authors      = { workspace = true }
 description  = "Command-line toolchain for the Jian runtime (.op files)"
 
 [features]
-# Default enables the `player` + `dev` subcommands, which pull in the
-# winit event loop + softbuffer via jian-host-desktop's `run` feature.
-# `dev` additionally pulls in `notify` for filesystem watching.
-# Disable for a headless-only build (`cargo build --no-default-features`).
+# Default enables the `player` + `dev` subcommands via pure-Rust `wgpu` +
+# `jian-text` (zero Skia, zero softbuffer). Disable for a headless-only build
+# (`cargo build --no-default-features`).
 default = ["player"]
-player  = ["dep:jian-host-desktop", "dep:notify"]
+player  = ["dep:jian-host-desktop", "jian-host-desktop/wgpu-backend", "jian-host-desktop/run", "dep:jian-ui", "dep:notify"]
+wgpu-backend = ["player"]
 # `jian dev --mcp` flag. Pulls the MCP server from
 # `jian-action-surface` + the host's mcp drain integration. Off by
 # default so the headless / no-rmcp build path stays tight.
-mcp     = ["player", "jian-host-desktop/mcp", "dep:jian-action-surface"]
+mcp     = ["dep:jian-host-desktop", "jian-host-desktop/mcp", "dep:jian-action-surface", "dep:notify"]
 # Plan 18 ASP prod mode / C4 — enables the `jian player --asp <path>`
 # flag for token-efficient agent driving against a production .op.
 # Pulls in jian-asp directly (path resolution + Unix socket /
@@ -26,9 +26,10 @@ mcp     = ["player", "jian-host-desktop/mcp", "dep:jian-action-surface"]
 # default so the released CLI binary's wire surface stays small;
 # downstream packagers building an "AI-driving" channel turn this on.
 prod-asp = [
-    "player",
+    "dep:jian-host-desktop",
     "dep:jian-asp",
     "jian-host-desktop/prod-asp",
+    "dep:notify",
     # Pull windows-sys into jian-cli's own dep graph; the Windows
     # accept-thread cancel path uses it directly. Re-using
     # jian-asp's transitive copy is not enough — Rust deps are
@@ -40,7 +41,8 @@ prod-asp = [
 [dependencies]
 jian-core        = { path = "../jian-core" }
 jian-ops-schema  = { path = "../jian-ops-schema" }
-jian-host-desktop = { path = "../jian-host-desktop", optional = true, features = ["run"] }
+jian-host-desktop = { path = "../jian-host-desktop", optional = true, default-features = false }
+jian-ui          = { path = "../jian-ui", optional = true }
 jian-action-surface = { path = "../jian-action-surface", optional = true, features = ["mcp"] }
 # Plan 18 ASP prod mode (C4): only pulled in when `prod-asp` is on.
 jian-asp         = { path = "../jian-asp", optional = true, default-features = false, features = ["prod-asp"] }
@@ -48,6 +50,7 @@ clap             = { version = "4", features = ["derive"] }
 anyhow           = "1"
 serde            = { workspace = true }
 serde_json       = { workspace = true }
+thiserror        = { workspace = true }
 zip              = { version = "2.2", default-features = false, features = ["deflate"] }
 blake3           = "1.5"
 notify           = { version = "6", optional = true }
@@ -61,6 +64,7 @@ png              = "0.17"
 
 [dev-dependencies]
 assert_cmd      = "2"
+jian-ui         = { path = "../jian-ui" }
 predicates      = "3"
 tempfile        = "3"
 

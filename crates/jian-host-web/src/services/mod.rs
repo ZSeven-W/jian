@@ -24,24 +24,6 @@ pub(super) struct BrowserCleanup {
 }
 
 impl BrowserCleanup {
-    pub(super) fn begin(&self) {
-        self.defer_depth
-            .set(self.defer_depth.get().saturating_add(1));
-    }
-
-    pub(super) fn finish(&self) {
-        let depth = self.defer_depth.get();
-        debug_assert!(depth > 0, "deferred browser cleanup was not active");
-        self.defer_depth.set(depth.saturating_sub(1));
-        if self.defer_depth.get() != 0 {
-            return;
-        }
-        let pending = std::mem::take(&mut *self.pending.borrow_mut());
-        for cleanup in pending {
-            cleanup();
-        }
-    }
-
     pub(super) fn run(&self, cleanup: impl FnOnce() + 'static) {
         if self.defer_depth.get() == 0 {
             cleanup();

@@ -3,7 +3,7 @@ use crate::error::{FfiError, FfiResult};
 use crate::lifecycle::call_engine;
 use crate::{JianEngine, JianStatus};
 
-/// Register a TTF/OTF face in Jian's process-global Skia registry.
+/// Register a TTF/OTF face in Jian's process-global `jian-text` font registry.
 ///
 /// # Safety
 /// `engine` must be live and `bytes` must cover `length` readable bytes.
@@ -16,26 +16,13 @@ pub unsafe extern "C" fn jian_register_font(
     unsafe {
         call_engine(engine, |lifecycle| {
             let owned = read_font(bytes, length)?;
-            #[cfg(feature = "textlayout")]
-            {
-                jian_skia::register_imported_font(owned)
-                    .map(|_| ())
-                    .map_err(|error| {
-                        FfiError::invalid(format!("font registration failed: {error}"))
-                    })?;
-                // §6.5 fanout: immediate relayout on the registering engine
-                // (other engines catch the generation in their next pump).
-                lifecycle.note_font_registered();
-                Ok(())
-            }
-            #[cfg(not(feature = "textlayout"))]
-            {
-                let _ = lifecycle;
-                let _ = owned;
-                Err(FfiError::invalid(
-                    "font registration requires the textlayout feature",
-                ))
-            }
+            jian_text::register_imported_font(owned)
+                .map(|_| ())
+                .map_err(|error| FfiError::invalid(format!("font registration failed: {error}")))?;
+            // §6.5 fanout: immediate relayout on the registering engine
+            // (other engines catch the generation in their next pump).
+            lifecycle.note_font_registered();
+            Ok(())
         })
     }
 }
@@ -65,10 +52,7 @@ pub unsafe extern "C" fn jian_test_font_generation(
             if generation.is_null() {
                 return Err(FfiError::invalid("font generation output is null"));
             }
-            #[cfg(feature = "textlayout")]
-            generation.write(jian_skia::font_generation());
-            #[cfg(not(feature = "textlayout"))]
-            generation.write(0);
+            generation.write(jian_text::font_generation());
             Ok(())
         })
     }

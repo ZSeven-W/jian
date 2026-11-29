@@ -1,0 +1,115 @@
+//! `jian-render` — Unified pure-Rust two-tier WGSL GPU renderer for Jian,
+//! OpenPencil, and Zode.
+//!
+//! # Architecture
+//! - **Zero Compute Shaders**: 100% compatible with WebGL2 and mobile GLES3.
+//! - **Premultiplied sRGB Gamma-space blending**: never uses `*-Srgb` views.
+//! - **Tier-1** instanced WGSL pipelines: `SdfQuad` (with `GradientRampAtlas` +
+//!   IGN dither + >512 batch flush), `AnalyticShadow` (closed-form `erf`),
+//!   `AtlasSprite` (`etagere`-packed `R8Unorm` with Gamma stem darkening +
+//!   `Rgba8Unorm`), `ImageQuad` (5 fit modes + affine UV + 7-param color
+//!   adjustments), and `CrispLine` (AA + dashed strokes).
+//! - **Tier-2** pipelines: `VectorPathBatch` (`kurbo` + `lyon`, `4x MSAA`,
+//!   8-bit nested GPU Stencil Clip stack), `MeshGradientBatch`, `CustomShaderPass`
+//!   (WGSL + built-in `turbulence` + legacy SkSL -> GLSL 450 -> `naga` static
+//!   safety guard), and `RenderPassGraph` (16 `BlendMode`s, `DstIn` Alpha &
+//!   Luminance masks, Dual-Kawase blur & `BackdropBlur`).
+//! - **Dual Adapters**: [`GpuRenderBackend`] (`jian_core::render::RenderBackend`)
+//!   and [`PainterSceneAdapter`] (`jian_widgets::Painter`).
+
+pub mod atlas;
+pub mod backend_adapter;
+pub mod command_recorder;
+pub mod custom_shader;
+pub mod error;
+mod flush;
+mod frame_buffers;
+pub mod gradient_atlas;
+pub mod image_cache;
+pub mod offscreen;
+pub mod painter_adapter;
+pub mod path_cache;
+pub mod pipeline_types;
+pub mod pipelines;
+pub mod render_pass_graph;
+pub mod renderer;
+mod renderer_layers;
+mod renderer_prep;
+pub mod scene;
+pub mod shader_guard;
+pub mod sksl_compat;
+pub mod tables;
+pub mod text_engine;
+pub mod text_fallback;
+pub mod types;
+
+pub use atlas::{AtlasEntry, GlyphAndIconAtlas};
+pub use backend_adapter::{GpuRenderBackend, GpuSurface};
+pub use command_recorder::SceneCommandRecorder;
+pub use custom_shader::CustomShaderCache;
+pub use error::RenderError;
+pub use gradient_atlas::{GradientRampAtlas, GRADIENT_RAMP_ROWS, GRADIENT_RAMP_WIDTH};
+pub use image_cache::GpuImageCache;
+#[cfg(not(target_arch = "wasm32"))]
+pub use offscreen::{render_draw_ops_rgba8, render_painter_rgba8};
+pub use offscreen::{OffscreenConfig, OffscreenFrame, OffscreenRenderError, OffscreenRenderer};
+pub use painter_adapter::PainterSceneAdapter;
+pub use path_cache::{
+    oval_segments, parse_svg_path, parse_svg_path_in_rect, parse_svg_path_scaled, polygon_segments,
+    rounded_rect_segments, PathMesh, PathMeshCache,
+};
+pub use renderer::GpuRenderer;
+pub use scene::{CachedSubtree, RenderScene, SceneOp};
+pub use shader_guard::{
+    compile_legacy_sksl_to_wgsl, validate_and_audit_module, validate_and_audit_wgsl,
+    ShaderAuditStats, MAX_CONST_LOOP_ITERATIONS, MAX_IR_EXPRESSIONS, MAX_SHADER_NODES_PER_FRAME,
+};
+pub use sksl_compat::{preprocess_sksl_to_glsl450, PreprocessedSksl, SkslUniformSlot};
+pub use text_engine::JianTextEngine;
+pub use text_fallback::{FallbackTextRasterizer, TextRasterizer};
+pub use types::{
+    Affine2D, AtlasSpritePrimitive, AtlasUpload, BlendMode, ClipShape, Color4, CornerRadii,
+    CustomShaderPrimitive, CustomShaderSource, FillRule, GradientStopF, ImageColorAdjustments,
+    ImageFitMode, ImageQuadPrimitive, LinePrimitive, LinearGradientDef, MaskMode,
+    MeshGradientPrimitive, PathSeg, QuadFill, RadialGradientDef, RectF, SdfQuadPrimitive,
+    ShaderUniformBinding, ShadowKind, ShadowPrimitive, SpriteFormat, StrokeCap, StrokeJoin,
+    StrokeStyle, VectorPathPrimitive,
+};
+
+#[cfg(test)]
+mod shader_invariant_tests {
+    use super::validate_and_audit_wgsl;
+
+    #[test]
+    fn all_bundled_wgsl_shaders_are_valid_and_contain_zero_compute_shaders() {
+        let shaders = [
+            ("sdf_quad.wgsl", include_str!("shaders/sdf_quad.wgsl")),
+            (
+                "analytic_shadow.wgsl",
+                include_str!("shaders/analytic_shadow.wgsl"),
+            ),
+            (
+                "atlas_sprite.wgsl",
+                include_str!("shaders/atlas_sprite.wgsl"),
+            ),
+            ("image_quad.wgsl", include_str!("shaders/image_quad.wgsl")),
+            ("crisp_line.wgsl", include_str!("shaders/crisp_line.wgsl")),
+            ("vector_path.wgsl", include_str!("shaders/vector_path.wgsl")),
+            (
+                "mesh_gradient.wgsl",
+                include_str!("shaders/mesh_gradient.wgsl"),
+            ),
+            ("turbulence.wgsl", include_str!("shaders/turbulence.wgsl")),
+            ("composite.wgsl", include_str!("shaders/composite.wgsl")),
+            ("kawase_blur.wgsl", include_str!("shaders/kawase_blur.wgsl")),
+        ];
+        for (name, src) in shaders {
+            assert!(
+                !src.contains("@compute"),
+                "shader {name} violates ZERO Compute Shaders invariant"
+            );
+            let res = validate_and_audit_wgsl(src);
+            assert!(res.is_ok(), "shader {name} failed naga validation: {res:?}");
+        }
+    }
+}

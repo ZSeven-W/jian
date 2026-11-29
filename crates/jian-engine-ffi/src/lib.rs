@@ -8,16 +8,17 @@ mod desc;
 mod diagnostics;
 mod error;
 mod fonts;
+mod handle;
 mod ime;
 mod input;
 mod lifecycle;
-mod render;
 mod status;
 mod storage;
 #[cfg(debug_assertions)]
 mod test_support;
 mod text;
 mod viewport;
+mod wgpu_engine;
 
 pub use desc::{
     JianCallbacks, JianCreateDesc, JianPointerPhase, JianSurfaceDesc, JianTestCallClass,

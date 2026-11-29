@@ -21,7 +21,7 @@ use std::process::ExitCode;
 /// Clap value parser for `--dpi`. Accepts a positive finite f64; rejects
 /// `0`, negative values, and `nan`/`inf` so the run loop can `unwrap_or`
 /// without revalidating downstream.
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 fn parse_positive_dpi(s: &str) -> Result<f64, String> {
     let v: f64 = s.parse().map_err(|_| format!("not a number: `{}`", s))?;
     if v.is_finite() && v > 0.0 {
@@ -65,9 +65,9 @@ fn parse_threshold_ratio(s: &str) -> Result<f64, String> {
 
 mod commands;
 mod diagnostic_render;
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 mod icon_loader;
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 mod pack_reader;
 
 #[derive(Parser, Debug)]
@@ -95,11 +95,11 @@ enum Command {
     New(NewArgs),
     /// Open a .op file in a desktop window and run its interactive
     /// pointer / scene pipeline (built with the `player` feature).
-    #[cfg(feature = "player")]
+    #[cfg(any(feature = "player", feature = "wgpu-backend"))]
     Player(PlayerArgs),
     /// Open a .op file like `player`, then watch the file and reload
     /// it on every save. Runtime state survives the reload.
-    #[cfg(feature = "player")]
+    #[cfg(any(feature = "player", feature = "wgpu-backend"))]
     Dev(DevArgs),
     /// Cold-start performance measurements. Subcommand `startup`
     /// runs the StartupDriver phase graph N times and prints a
@@ -237,7 +237,7 @@ pub struct UnpackArgs {
     pub output_dir: PathBuf,
 }
 
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 #[derive(Parser, Debug)]
 pub struct PlayerArgs {
     pub path: PathBuf,
@@ -271,6 +271,18 @@ pub struct PlayerArgs {
     /// default — flag-only, no value.
     #[arg(long = "debug-overlay")]
     pub debug_overlay: bool,
+    /// Host the `.op` / `.op.pack` document inside `jian_ui::OpDslView`
+    /// backed by `jian_ui::WgpuWindowHost` (pure-Rust `wgpu`, zero Skia)
+    /// and emit a JSON summary of layout, a11y nodes, and signal state.
+    #[arg(long = "ui-shell")]
+    pub ui_shell: bool,
+    /// Optional PNG output path when running with `--ui-shell`.
+    #[arg(long = "ui-shell-out", requires = "ui_shell")]
+    pub ui_shell_out: Option<PathBuf>,
+    /// Optional scripted tap coordinate (`X,Y`) dispatched into the
+    /// mounted `OpDslView` when running with `--ui-shell` (repeatable).
+    #[arg(long = "ui-shell-tap", requires = "ui_shell")]
+    pub ui_shell_tap: Vec<String>,
     /// Open a prod ASP (Agent Shell Protocol) listener on a
     /// local-only transport so an AI agent can drive the running
     /// app via `list_actions` + `tap` / `type` / `scroll` / `swipe`.
@@ -321,7 +333,7 @@ fn parse_asp_permission(s: &str) -> std::result::Result<AspPermissionLevel, Stri
     }
 }
 
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 #[derive(Parser, Debug)]
 pub struct DevArgs {
     pub path: PathBuf,
@@ -372,9 +384,9 @@ fn main() -> ExitCode {
         Command::Pack(args) => commands::pack::run(args),
         Command::Unpack(args) => commands::unpack::run(args),
         Command::New(args) => commands::new::run(args),
-        #[cfg(feature = "player")]
+        #[cfg(any(feature = "player", feature = "wgpu-backend"))]
         Command::Player(args) => commands::player::run(args),
-        #[cfg(feature = "player")]
+        #[cfg(any(feature = "player", feature = "wgpu-backend"))]
         Command::Dev(args) => commands::dev::run(args),
         Command::Perf(args) => match args.cmd {
             PerfCommand::Startup(a) => commands::perf::run(a),
@@ -401,7 +413,7 @@ fn main() -> ExitCode {
 mod parser_tests {
     use super::*;
 
-    #[cfg(feature = "player")]
+    #[cfg(any(feature = "player", feature = "wgpu-backend"))]
     #[test]
     fn parse_positive_dpi_accepts_typical_values() {
         assert_eq!(parse_positive_dpi("1.0").unwrap(), 1.0);
@@ -410,7 +422,7 @@ mod parser_tests {
         assert_eq!(parse_positive_dpi("0.5").unwrap(), 0.5);
     }
 
-    #[cfg(feature = "player")]
+    #[cfg(any(feature = "player", feature = "wgpu-backend"))]
     #[test]
     fn parse_positive_dpi_rejects_zero_and_negative() {
         assert!(parse_positive_dpi("0").is_err());
@@ -418,7 +430,7 @@ mod parser_tests {
         assert!(parse_positive_dpi("-1.5").is_err());
     }
 
-    #[cfg(feature = "player")]
+    #[cfg(any(feature = "player", feature = "wgpu-backend"))]
     #[test]
     fn parse_positive_dpi_rejects_non_finite() {
         assert!(parse_positive_dpi("nan").is_err());

@@ -1,0 +1,37 @@
+[package]
+name         = "jian-a11y"
+version      = { workspace = true }
+edition      = { workspace = true }
+rust-version = "1.85"
+license      = { workspace = true }
+repository   = { workspace = true }
+authors      = { workspace = true }
+description  = "Cross-platform AccessKit accessibility tree projection and platform bridges for Jian"
+
+[features]
+default = []
+# Enable native desktop AccessKit platform adapters (macOS / Windows / Unix).
+desktop = [
+    "dep:accesskit_macos",
+    "dep:accesskit_windows",
+    "dep:accesskit_unix",
+]
+# Marker features for host-specific accessibility seams (core seams always compile).
+mobile = []
+ohos   = []
+web    = []
+
+[dependencies]
+accesskit       = "0.24"
+jian-core       = { path = "../jian-core" }
+jian-ops-schema = { path = "../jian-ops-schema" }
+thiserror       = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = { version = "0.26", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+accesskit_windows = { version = "0.33", optional = true }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android", target_env = "ohos"))))'.dependencies]
+accesskit_unix = { version = "0.22", optional = true }

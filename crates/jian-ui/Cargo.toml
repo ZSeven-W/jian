@@ -1,0 +1,22 @@
+[package]
+name = "jian-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "GPUI-style pure-Rust UI framework for Jian, OpenPencil, and Zode with embedded OpDslView"
+
+[dependencies]
+bitflags = "2.6"
+jian-a11y = { path = "../jian-a11y" }
+jian-core = { path = "../jian-core" }
+jian-gpu = { path = "../jian-gpu" }
+jian-ops-schema = { path = "../jian-ops-schema" }
+jian-render = { path = "../jian-render" }
+jian-text = { path = "../jian-text" }
+jian-widgets = { path = "../jian-widgets" }
+taffy = "0.5"
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

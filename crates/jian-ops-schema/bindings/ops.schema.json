@@ -9284,7 +9284,7 @@
           }
         },
         {
-          "description": "Native SkSL shader fill (v1). Authors may provide RAW source in `sksl` or ask the loader to expand a built-in source through `preset`. The loader recognizes noise and motion-graphics presets; a recognized preset wins when both fields are present, so the authored `sksl` is ignored at render time. Unknown preset strings remain on the wire for forward compatibility and are treated by the loader as if no preset were set.\n\nRAW `sksl` remains supported and is treated as untrusted: the renderer entrypoint is `half4 main(float2 fragCoord)`. On compile failure the backend degrades to a visible solid fill (the first `color` uniform, else mid-gray) and never panics. Mirrors the sibling gradient bodies for the shared `opacity`/`blend_mode` tail.\n\nPencil-flavoured WebGL-GLSL import is an explicit follow-up, NOT v1; v1 expects SkSL (Skia's GLSL dialect) verbatim.",
+          "description": "Custom shader fill (Program I dual-track: WGSL primary, legacy SkSL retained for round-trip compatibility). Authors may provide RAW WGSL in `wgsl`, legacy SkSL in `sksl`, or ask the loader to expand a built-in source through `preset`. A recognized preset wins when combined with raw sources; when both `wgsl` and `sksl` are present without a recognized preset, `wgsl` takes precedence over legacy `sksl`. Unknown preset strings remain on the wire for forward compatibility and fall through to `wgsl` / `sksl`.\n\nRaw shader source is treated as untrusted: on compile failure the backend degrades to a visible solid fill (the first `color` uniform, else mid-gray) and never panics. Mirrors the sibling gradient bodies for the shared `opacity`/`blend_mode` tail.",
           "type": "object",
           "required": [
             "type"
@@ -9297,7 +9297,7 @@
               ]
             },
             "preset": {
-              "description": "Loader-expanded source selector. Expansion is runtime-only and is never serialized into `sksl`.",
+              "description": "Loader-expanded source selector. Expansion is runtime-only and is never serialized into `wgsl` or `sksl`.",
               "anyOf": [
                 {
                   "$ref": "#/definitions/ShaderPresetV1"
@@ -9307,8 +9307,15 @@
                 }
               ]
             },
+            "wgsl": {
+              "description": "Optional RAW WGSL fragment shader source (Program I native shader track). Preferred over legacy `sksl` when both are present.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "sksl": {
-              "description": "Optional RAW SkSL source. Entrypoint: `half4 main(float2 fragCoord)`.",
+              "description": "Optional RAW SkSL source (legacy; deprecated in favor of `wgsl` and retained so existing documents round-trip without data loss). Entrypoint: `half4 main(float2 fragCoord)`.",
               "type": [
                 "string",
                 "null"

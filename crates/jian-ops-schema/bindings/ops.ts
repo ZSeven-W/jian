@@ -55,6 +55,12 @@ disabledEvents: Array<string> | null,
  */
 interactionOrder: Array<string> | null, } & ({ [key in string]?: JsonValue });
 
+export type AudioTrack = { id: string, name: string,
+/**
+ * Embedded audio data URI. No dependency on the importing machine's path.
+ */
+source: string, durationMs: bigint, startMs: bigint, trimStartMs: bigint, volume: number, muted: boolean, trigger: MotionTrigger, clipId: string | null, narration: Narration | null, };
+
 export type AxisLock = "auto" | "horizontal" | "vertical";
 
 export type BlendMode = "normal" | "darken" | "multiply" | "screen" | "overlay" | "lighten" | "difference" | "hue" | "saturation" | "color" | "luminosity" | "soft_light" | "color_dodge" | "color_burn" | "hard_light" | "exclusion";
@@ -296,7 +302,11 @@ maskType?: MaskType | null,
  * Composite this node's complete rendered subtree with the backdrop.
  * Absence is the source-over default; pass-through groups also stay absent.
  */
-blendMode?: BlendMode | null, theme: { [key in string]?: string } | null, transition: Transition | null, animations: Array<NodeAnimation> | null, width: SizingBehavior | null, height: SizingBehavior | null, layout: LayoutMode | null, gap: NumberOrExpression | null, padding: Padding | null, justifyContent: JustifyContent | null, alignItems: AlignItems | null, clipContent: boolean | null,
+blendMode?: BlendMode | null, theme: { [key in string]?: string } | null, transition: Transition | null, animations: Array<NodeAnimation> | null,
+/**
+ * Embedded soundtracks on this container's motion timeline.
+ */
+audioTracks: Array<AudioTrack> | null, width: SizingBehavior | null, height: SizingBehavior | null, layout: LayoutMode | null, gap: NumberOrExpression | null, padding: Padding | null, justifyContent: JustifyContent | null, alignItems: AlignItems | null, clipContent: boolean | null,
 /**
  * Direct child ids that remain pinned while this container scrolls.
  */
@@ -375,7 +385,11 @@ maskType?: MaskType | null,
  * Composite this node's complete rendered subtree with the backdrop.
  * Absence is the source-over default; pass-through groups also stay absent.
  */
-blendMode?: BlendMode | null, theme: { [key in string]?: string } | null, transition: Transition | null, animations: Array<NodeAnimation> | null, width: SizingBehavior | null, height: SizingBehavior | null, layout: LayoutMode | null, gap: NumberOrExpression | null, padding: Padding | null, justifyContent: JustifyContent | null, alignItems: AlignItems | null, clipContent: boolean | null,
+blendMode?: BlendMode | null, theme: { [key in string]?: string } | null, transition: Transition | null, animations: Array<NodeAnimation> | null,
+/**
+ * Embedded soundtracks on this container's motion timeline.
+ */
+audioTracks: Array<AudioTrack> | null, width: SizingBehavior | null, height: SizingBehavior | null, layout: LayoutMode | null, gap: NumberOrExpression | null, padding: Padding | null, justifyContent: JustifyContent | null, alignItems: AlignItems | null, clipContent: boolean | null,
 /**
  * Direct child ids that remain pinned while this container scrolls.
  */
@@ -509,6 +523,8 @@ export type MotionPreference = "full" | "reduced";
  * view, or an interaction (`play_motion`) naming the animation's `id`.
  */
 export type MotionTrigger = "mount" | "inView" | "manual";
+
+export type Narration = { text: string, provider: string | null, voice: string | null, rate: number, };
 
 /**
  * Declarative per-node navigation: clicking the node pushes/replaces/pops a route.
@@ -779,7 +795,11 @@ maskType?: MaskType | null,
  * Composite this node's complete rendered subtree with the backdrop.
  * Absence is the source-over default; pass-through groups also stay absent.
  */
-blendMode?: BlendMode | null, theme: { [key in string]?: string } | null, transition: Transition | null, animations: Array<NodeAnimation> | null, width: SizingBehavior | null, height: SizingBehavior | null, layout: LayoutMode | null, gap: NumberOrExpression | null, padding: Padding | null, justifyContent: JustifyContent | null, alignItems: AlignItems | null, clipContent: boolean | null,
+blendMode?: BlendMode | null, theme: { [key in string]?: string } | null, transition: Transition | null, animations: Array<NodeAnimation> | null,
+/**
+ * Embedded soundtracks on this container's motion timeline.
+ */
+audioTracks: Array<AudioTrack> | null, width: SizingBehavior | null, height: SizingBehavior | null, layout: LayoutMode | null, gap: NumberOrExpression | null, padding: Padding | null, justifyContent: JustifyContent | null, alignItems: AlignItems | null, clipContent: boolean | null,
 /**
  * Direct child ids that remain pinned while this container scrolls.
  */
@@ -883,30 +903,35 @@ aiHidden: boolean | null,
 aiAliases: Array<string> | null, };
 
 /**
- * Native SkSL shader fill (v1). Authors may provide RAW source in `sksl`
- * or ask the loader to expand a built-in source through `preset`. The
- * loader currently recognizes only `"turbulence"`; a recognized preset
- * wins when both fields are present, so the authored `sksl` is ignored at
- * render time. Unknown preset strings remain on the wire for forward
- * compatibility and are treated by the loader as if no preset were set.
+ * Custom shader fill (Program I dual-track: WGSL primary, legacy SkSL
+ * retained for round-trip compatibility). Authors may provide RAW WGSL in
+ * `wgsl`, legacy SkSL in `sksl`, or ask the loader to expand a built-in
+ * source through `preset`. A recognized preset wins when combined with raw
+ * sources; when both `wgsl` and `sksl` are present without a recognized
+ * preset, `wgsl` takes precedence over legacy `sksl`. Unknown preset strings
+ * remain on the wire for forward compatibility and fall through to `wgsl` /
+ * `sksl`.
  *
- * RAW `sksl` remains supported and is treated as untrusted: the renderer
- * entrypoint is `half4 main(float2 fragCoord)`. On compile failure the
- * backend degrades to a visible solid fill (the first `color` uniform,
- * else mid-gray) and never panics. Mirrors the sibling gradient bodies
- * for the shared `opacity`/`blend_mode` tail.
- *
- * Pencil-flavoured WebGL-GLSL import is an explicit follow-up, NOT v1;
- * v1 expects SkSL (Skia's GLSL dialect) verbatim.
+ * Raw shader source is treated as untrusted: on compile failure the backend
+ * degrades to a visible solid fill (the first `color` uniform, else
+ * mid-gray) and never panics. Mirrors the sibling gradient bodies for the
+ * shared `opacity`/`blend_mode` tail.
  */
 export type ShaderFillBody = {
 /**
- * Loader-expanded source selector. Only `"turbulence"` is recognized
- * in v1; expansion is runtime-only and is never serialized into `sksl`.
+ * Loader-expanded source selector. Expansion is runtime-only and is
+ * never serialized into `wgsl` or `sksl`.
  */
-preset?: "turbulence" | null,
+preset?: "turbulence" | "candlesticks_3d" | "spark_burst" | "iridescent_glass" | null,
 /**
- * Optional RAW SkSL source. Entrypoint: `half4 main(float2 fragCoord)`.
+ * Optional RAW WGSL fragment shader source (Program I native shader
+ * track). Preferred over legacy `sksl` when both are present.
+ */
+wgsl?: string | null,
+/**
+ * Optional RAW SkSL source (legacy; deprecated in favor of `wgsl` and
+ * retained so existing documents round-trip without data loss).
+ * Entrypoint: `half4 main(float2 fragCoord)`.
  */
 sksl?: string | null,
 /**

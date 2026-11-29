@@ -4,7 +4,9 @@ pub mod pack;
 pub mod perf;
 pub mod unpack;
 
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 pub mod dev;
-#[cfg(feature = "player")]
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
 pub mod player;
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
+pub mod ui_shell;

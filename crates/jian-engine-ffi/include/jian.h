@@ -581,7 +581,7 @@ JianStatus jian_pointer(JianEngine *engine,
                         uint64_t now_ms);
 
 /**
- * Register a TTF/OTF face in Jian's process-global Skia registry.
+ * Register a TTF/OTF face in Jian's process-global `jian-text` font registry.
  *
  * # Safety
  * `engine` must be live and `bytes` must cover `length` readable bytes.

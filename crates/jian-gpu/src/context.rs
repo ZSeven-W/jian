@@ -1,0 +1,256 @@
+//! `GpuContext` — shared `wgpu` instance, adapter, device, queue, and
+//! `device_epoch` tracking for `DeviceLost` recovery.
+//!
+//! One `GpuContext` can drive multiple [`crate::SurfaceSlot`]s (multi-window /
+//! popup windows) as well as headless [`crate::OffscreenTarget`]s.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::backend::{AdapterCapabilities, GpuConfig, PlatformKind};
+use crate::error::GpuError;
+use crate::format::{select_sample_count, supports_rgba16f_filtering};
+
+/// Shared pure-Rust GPU context backed by `wgpu`.
+pub struct GpuContext {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    capabilities: AdapterCapabilities,
+    config: GpuConfig,
+    device_epoch: Arc<AtomicU64>,
+    device_lost: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl GpuContext {
+    /// Synchronously initialize a headless `GpuContext` on native platforms.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new_headless(config: GpuConfig) -> Result<Self, GpuError> {
+        pollster::block_on(Self::new_headless_async(config))
+    }
+
+    /// Asynchronously initialize a headless `GpuContext` (works on native and `wasm32`).
+    pub async fn new_headless_async(config: GpuConfig) -> Result<Self, GpuError> {
+        let (instance, adapter, device, queue, capabilities) =
+            create_device_stack(&config, None).await?;
+
+        let device_epoch = Arc::new(AtomicU64::new(1));
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let last_error = Arc::new(Mutex::new(None));
+
+        install_error_hooks(&device, &device_lost, &last_error);
+
+        Ok(Self {
+            instance,
+            adapter,
+            device: Arc::new(device),
+            queue: Arc::new(queue),
+            capabilities,
+            config,
+            device_epoch,
+            device_lost,
+            last_error,
+        })
+    }
+
+    /// Underlying `wgpu::Instance` (used to attach window surfaces).
+    pub fn instance(&self) -> &wgpu::Instance {
+        &self.instance
+    }
+
+    /// Underlying `wgpu::Adapter`.
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
+    }
+
+    /// Underlying `wgpu::Device`.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Arc handle to the `wgpu::Device`.
+    pub fn device_arc(&self) -> Arc<wgpu::Device> {
+        Arc::clone(&self.device)
+    }
+
+    /// Underlying `wgpu::Queue`.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Arc handle to the `wgpu::Queue`.
+    pub fn queue_arc(&self) -> Arc<wgpu::Queue> {
+        Arc::clone(&self.queue)
+    }
+
+    /// Adapter capabilities and limits summary.
+    pub fn capabilities(&self) -> &AdapterCapabilities {
+        &self.capabilities
+    }
+
+    /// Monotonically increasing epoch incremented on every [`Self::recover`].
+    ///
+    /// Caches (`TransientTexturePool`, `PanTileCache`, glyph/gradient atlases,
+    /// path mesh caches, pipeline caches) compare against this value and drop
+    /// stale GPU handles automatically when a device loss recovery occurs.
+    pub fn device_epoch(&self) -> u64 {
+        self.device_epoch.load(Ordering::Acquire)
+    }
+
+    /// Whether a `DeviceLost` or uncaptured GPU error has been reported since
+    /// creation or the last [`Self::recover`].
+    pub fn is_device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire)
+    }
+
+    /// Last uncaptured GPU error or device-lost reason, if any.
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Explicitly mark the current device as lost (for example, on Web
+    /// `webglcontextlost` or `SurfaceError::Lost` after repeated failures).
+    pub fn mark_device_lost(&self, reason: impl Into<String>) {
+        let msg = reason.into();
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = Some(msg);
+        }
+        self.device_lost.store(true, Ordering::Release);
+    }
+
+    /// Recreate the `wgpu` device and queue after a `DeviceLost` event,
+    /// bumping `device_epoch` and clearing the lost flag.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn recover(&mut self) -> Result<u64, GpuError> {
+        pollster::block_on(self.recover_async())
+    }
+
+    /// Async device recovery after `DeviceLost`.
+    pub async fn recover_async(&mut self) -> Result<u64, GpuError> {
+        let (instance, adapter, device, queue, capabilities) =
+            create_device_stack(&self.config, None).await?;
+
+        self.device_lost.store(false, Ordering::Release);
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = None;
+        }
+        install_error_hooks(&device, &self.device_lost, &self.last_error);
+
+        self.instance = instance;
+        self.adapter = adapter;
+        self.device = Arc::new(device);
+        self.queue = Arc::new(queue);
+        self.capabilities = capabilities;
+
+        let new_epoch = self.device_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(new_epoch)
+    }
+}
+
+fn install_error_hooks(
+    device: &wgpu::Device,
+    device_lost: &Arc<AtomicBool>,
+    last_error: &Arc<Mutex<Option<String>>>,
+) {
+    let lost_flag = Arc::clone(device_lost);
+    let err_slot = Arc::clone(last_error);
+    device.on_uncaptured_error(Arc::new(move |err| {
+        if let Ok(mut guard) = err_slot.lock() {
+            *guard = Some(err.to_string());
+        }
+        if matches!(
+            err,
+            wgpu::Error::Internal { .. } | wgpu::Error::OutOfMemory { .. }
+        ) {
+            lost_flag.store(true, Ordering::Release);
+        }
+    }));
+
+    let lost_flag2 = Arc::clone(device_lost);
+    let err_slot2 = Arc::clone(last_error);
+    device.set_device_lost_callback(move |reason, message| {
+        if let Ok(mut guard) = err_slot2.lock() {
+            *guard = Some(format!("{reason:?}: {message}"));
+        }
+        lost_flag2.store(true, Ordering::Release);
+    });
+}
+
+async fn create_device_stack(
+    config: &GpuConfig,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+) -> Result<
+    (
+        wgpu::Instance,
+        wgpu::Adapter,
+        wgpu::Device,
+        wgpu::Queue,
+        AdapterCapabilities,
+    ),
+    GpuError,
+> {
+    let attempts = config.adapter_attempts();
+    let mut last_backends = String::new();
+
+    for (backends, force_fallback) in attempts {
+        last_backends = format!("{backends:?} (fallback={force_fallback})");
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = backends;
+        let instance = wgpu::Instance::new(desc);
+
+        let adapter = match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: config.power_preference,
+                compatible_surface,
+                force_fallback_adapter: force_fallback,
+            })
+            .await
+        {
+            Ok(adapter) => adapter,
+            Err(_) => continue,
+        };
+
+        let adapter_limits = adapter.limits();
+        let limits =
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
+
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some(&config.label),
+                required_features: wgpu::Features::empty(),
+                required_limits: limits,
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| GpuError::RequestDevice(e.to_string()))?;
+
+        let info = adapter.get_info();
+        let msaa_sample_count = select_sample_count(
+            &adapter,
+            wgpu::TextureFormat::Rgba8Unorm,
+            config.desired_msaa_samples,
+        );
+        let rgba16f_filterable = supports_rgba16f_filtering(&adapter);
+        let supports_storage = adapter_limits.max_storage_buffers_per_shader_stage > 0;
+
+        let capabilities = AdapterCapabilities {
+            name: info.name,
+            backend: info.backend,
+            device_type: info.device_type,
+            platform: PlatformKind::current(),
+            msaa_sample_count,
+            supports_rgba16f_filtering: rgba16f_filterable,
+            supports_storage_buffers_in_fragment: supports_storage,
+            max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d,
+        };
+
+        return Ok((instance, adapter, device, queue, capabilities));
+    }
+
+    Err(GpuError::NoAdapter {
+        backends: last_backends,
+    })
+}

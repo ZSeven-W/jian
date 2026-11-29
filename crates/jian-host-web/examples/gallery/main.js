@@ -20,7 +20,6 @@ async function mount(withAssetBase) {
   handle?.dispose();
   handle = await mountJian(canvas, fixture, {
     wasmUrl: "/crates/jian-host-web/pkg/jian_host_web_bg.wasm",
-    canvasKitUrl: "/packages/jian-web/canvaskit/canvaskit.js",
     assetBase: withAssetBase ? new URL("./", location.href).href : undefined,
     onWarning: (warning) => report(`warning: ${warning.message}`),
     onError: (error) => report(`error: ${error.message}`),

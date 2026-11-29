@@ -1,0 +1,33 @@
+[package]
+name        = "jian-platform"
+version     = { workspace = true }
+edition     = { workspace = true }
+license     = { workspace = true }
+repository  = { workspace = true }
+authors     = { workspace = true }
+description = "Unified platform host, deadlock-free mobile engine thread, bidirectional UTF-16 IME, OHOS surface bridge, and Web touch/ARIA contracts for Jian."
+
+[features]
+default = []
+web-dom = ["dep:web-sys"]
+
+[[example]]
+name       = "ohos_spike_s1"
+crate-type = ["cdylib"]
+
+[dependencies]
+jian-a11y         = { path = "../jian-a11y" }
+raw-window-handle = "0.6"
+serde             = { workspace = true }
+thiserror         = { workspace = true }
+wgpu              = "29"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "29", features = ["webgpu", "webgl"] }
+web-sys = { version = "0.3", optional = true, features = [
+    "Element",
+    "HtmlCanvasElement",
+    "HtmlTextAreaElement",
+    "VisualViewport",
+    "Window",
+] }

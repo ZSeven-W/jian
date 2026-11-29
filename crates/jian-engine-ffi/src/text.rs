@@ -2,7 +2,6 @@ use crate::error::{write_bytes, FfiError, FfiResult};
 use crate::ime::no_focus;
 use crate::lifecycle::{call_engine, Lifecycle};
 use crate::{JianEngine, JianRect, JianStatus};
-#[cfg(feature = "textlayout")]
 use jian_core::render::FieldKey;
 use jian_core::render::{
     byte_to_utf16_offset, normalize_utf16_offset, utf16_len, utf16_to_byte_offset, Granularity,
@@ -81,26 +80,23 @@ pub struct JianTextRect {
 
 impl Lifecycle {
     pub(crate) fn refresh_text_geometry(&mut self) {
-        #[cfg(feature = "textlayout")]
-        {
-            let snapshot = self.runtime.focused_editable_snapshot();
-            if self.ime.geometry_snapshot == snapshot {
-                return;
-            }
-            self.text_geometry.clear();
-            if let Some(snapshot) = snapshot.as_ref() {
-                let mut field = jian_skia::SkiaTextField::new(&snapshot.text, snapshot.bounds);
-                field.text_origin = snapshot.text_origin;
-                field.max_width = snapshot.max_width;
-                field.font_family = snapshot.font_family.clone();
-                field.font_size = snapshot.font_size;
-                field.font_weight = snapshot.font_weight;
-                field.line_height = if snapshot.multiline { 1.3 } else { 0.0 };
-                self.text_geometry
-                    .set_field(FieldKey::new(snapshot.field_id.as_str()), field);
-            }
-            self.ime.geometry_snapshot = snapshot;
+        let snapshot = self.runtime.focused_editable_snapshot();
+        if self.ime.geometry_snapshot == snapshot {
+            return;
         }
+        self.text_geometry.clear();
+        if let Some(snapshot) = snapshot.as_ref() {
+            let mut field = jian_text::JianTextField::new(&snapshot.text, snapshot.bounds);
+            field.text_origin = snapshot.text_origin;
+            field.max_width = snapshot.max_width;
+            field.font_family = snapshot.font_family.clone();
+            field.font_size = snapshot.font_size;
+            field.font_weight = snapshot.font_weight;
+            field.line_height = if snapshot.multiline { 1.3 } else { 0.0 };
+            self.text_geometry
+                .set_field(FieldKey::new(snapshot.field_id.as_str()), field);
+        }
+        self.ime.geometry_snapshot = snapshot;
     }
 
     fn text_snapshot(&mut self) -> FfiResult<EditableTextSnapshot> {

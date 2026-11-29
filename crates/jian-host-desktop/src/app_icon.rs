@@ -206,7 +206,7 @@ impl AppIconLoader for NullAppIconLoader {
 /// Convert an [`AppIcon`] into a `winit::window::Icon` ready for
 /// `WindowAttributes::with_window_icon`. Only available with the
 /// `run` feature because winit is the run-loop crate's dependency.
-#[cfg(feature = "run")]
+#[cfg(any(feature = "run", feature = "wgpu-backend"))]
 pub fn to_winit_icon(icon: AppIcon) -> Result<winit::window::Icon, IconError> {
     let (w, h, rgba) = icon.into_parts();
     winit::window::Icon::from_rgba(rgba, w, h)
