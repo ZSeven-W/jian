@@ -23,11 +23,13 @@ pub mod command_recorder;
 pub mod custom_shader;
 pub mod error;
 mod flush;
+mod flush_prepare;
 mod frame_buffers;
 pub mod gradient_atlas;
 pub mod image_cache;
 pub mod offscreen;
 pub mod painter_adapter;
+pub mod path_aa_fringe;
 pub mod path_cache;
 pub mod pipeline_types;
 pub mod pipelines;
@@ -54,10 +56,12 @@ pub use image_cache::GpuImageCache;
 pub use offscreen::{render_draw_ops_rgba8, render_painter_rgba8};
 pub use offscreen::{OffscreenConfig, OffscreenFrame, OffscreenRenderError, OffscreenRenderer};
 pub use painter_adapter::PainterSceneAdapter;
+pub use path_aa_fringe::{build_aa_fringe_mesh, plain_path_vertices, AaFringePolicy};
 pub use path_cache::{
     oval_segments, parse_svg_path, parse_svg_path_in_rect, parse_svg_path_scaled, polygon_segments,
     rounded_rect_segments, PathMesh, PathMeshCache,
 };
+pub use pipeline_types::PathVertex;
 pub use renderer::GpuRenderer;
 pub use scene::{CachedSubtree, RenderScene, SceneOp};
 pub use shader_guard::{

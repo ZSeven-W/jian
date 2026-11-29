@@ -24,12 +24,17 @@ struct PathUniform {
 
 struct VertexInput {
     @location(0) pos: vec2<f32>,
+    // [normal_x, normal_y, shift_px, coverage]:
+    // 4x MSAA & stencil vertices carry [0, 0, 0, 1]; 1x AA Fringe vertices carry
+    // local outward unit normal, screen-space pixel shift (+/-0.5 * miter), and coverage.
+    @location(1) aa_data: vec4<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) local_pos: vec2<f32>,
     @location(1) screen_pos: vec2<f32>,
+    @location(2) aa_coverage: f32,
 };
 
 fn load_transform(id: u32) -> array<vec4<f32>, 2> {
@@ -82,7 +87,27 @@ fn ign(pos: vec2<f32>) -> f32 {
 @vertex
 fn vs_main(v: VertexInput) -> VertexOutput {
     let xf = load_transform(u_path.ids.x);
-    let screen_pos = apply_affine(xf, v.pos);
+    var screen_pos = apply_affine(xf, v.pos);
+    let n_local = v.aa_data.xy;
+    let shift_px = v.aa_data.z;
+    if (abs(shift_px) > 1e-5 && dot(n_local, n_local) > 1e-8) {
+        // Cofactor matrix of linear part [[a, c], [b, d]] maps local normals to
+        // perpendicular screen-space directions under rotation, scale, and skew.
+        let a = xf[0].x;
+        let b = xf[0].y;
+        let c = xf[0].z;
+        let d = xf[0].w;
+        let det = a * d - b * c;
+        let det_sign = select(-1.0, 1.0, det >= 0.0);
+        let n_screen = vec2<f32>(
+            (d * n_local.x - b * n_local.y) * det_sign,
+            (-c * n_local.x + a * n_local.y) * det_sign
+        );
+        let n_len = length(n_screen);
+        if (n_len > 1e-6) {
+            screen_pos = screen_pos + (n_screen / n_len) * shift_px;
+        }
+    }
     let ndc = vec2<f32>(
         screen_pos.x * u_viewport.inv_size.x * 2.0 - 1.0,
         1.0 - screen_pos.y * u_viewport.inv_size.y * 2.0
@@ -91,6 +116,7 @@ fn vs_main(v: VertexInput) -> VertexOutput {
     out.clip_pos = vec4<f32>(ndc, 0.0, 1.0);
     out.local_pos = v.pos;
     out.screen_pos = screen_pos;
+    out.aa_coverage = v.aa_data.w;
     return out;
 }
 
@@ -128,5 +154,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let clip_cov = eval_clip_mask(u_path.ids.y, in.screen_pos);
-    return color_premul * clip_cov;
+    let aa_cov = clamp(in.aa_coverage, 0.0, 1.0);
+    return color_premul * (clip_cov * aa_cov);
 }

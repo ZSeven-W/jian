@@ -2951,6 +2951,7 @@ dependencies = [
  "fontique",
  "jian-core",
  "jian-ops-schema",
+ "js-sys",
  "parley",
  "png 0.18.1",
  "serde",
@@ -2959,6 +2960,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "unicode-segmentation",
+ "wasm-bindgen",
  "zeno",
 ]
 

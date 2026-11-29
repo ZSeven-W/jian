@@ -12,6 +12,7 @@ pub mod font_registry;
 pub mod font_stack;
 pub mod font_system;
 pub mod geometry;
+pub mod intl_segmenter;
 pub mod layout;
 pub mod layout_freeze;
 pub mod measure;
@@ -34,6 +35,10 @@ pub use font_stack::{
 };
 pub use font_system::{FontFaceInfo, FontFaceRef, FontSystem};
 pub use geometry::{JianTextField, JianTextGeometry};
+pub use intl_segmenter::{
+    is_browser_intl_segmenter_available, requires_dictionary_segmenter, IntlSegmenterBridge,
+    LineBreakOpportunity, SegmentGranularity, SegmentResult, SegmenterSource, TextSegment,
+};
 pub use layout::{
     ParagraphSpec, PositionedGlyph, ShapedGlyphRun, ShapedLayout, ShapedLine, ShapedLineMetrics,
     TextAlign, TextShaper,

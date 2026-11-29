@@ -203,3 +203,156 @@ fn map_role_to_arkui_component(role: Role) -> &'static str {
         _ => "Column",
     }
 }
+
+/// Verified OpenHarmony NDK C-ABI declarations matching
+/// `<arkui/native_interface_accessibility.h>` and
+/// `<ace/xcomponent/native_interface_xcomponent.h>` from `libace_ndk.z.so`.
+///
+/// The opaque structs and `#[repr(C)]` callback table compile on every target
+/// so layout and pointer-size invariants can be verified in host tests; the
+/// `extern "C"` linker symbols are gated to `target_env = "ohos"`.
+#[allow(non_camel_case_types, non_snake_case)]
+pub mod ndk_abi {
+    use std::ffi::{c_char, c_int, c_void};
+
+    /// Opaque `OH_NativeXComponent` handle from `libace_ndk.z.so`.
+    #[repr(C)]
+    pub struct OH_NativeXComponent {
+        _private: [u8; 0],
+    }
+
+    /// Opaque `ArkUI_AccessibilityProvider` handle.
+    #[repr(C)]
+    pub struct ArkUI_AccessibilityProvider {
+        _private: [u8; 0],
+    }
+
+    /// Opaque `ArkUI_AccessibilityElementInfo` handle.
+    #[repr(C)]
+    pub struct ArkUI_AccessibilityElementInfo {
+        _private: [u8; 0],
+    }
+
+    /// Opaque `ArkUI_AccessibilityElementInfoList` handle.
+    #[repr(C)]
+    pub struct ArkUI_AccessibilityElementInfoList {
+        _private: [u8; 0],
+    }
+
+    /// Opaque `ArkUI_AccessibilityEventInfo` handle.
+    #[repr(C)]
+    pub struct ArkUI_AccessibilityEventInfo {
+        _private: [u8; 0],
+    }
+
+    /// Opaque `ArkUI_AccessibilityActionArguments` handle.
+    #[repr(C)]
+    pub struct ArkUI_AccessibilityActionArguments {
+        _private: [u8; 0],
+    }
+
+    /// C callback table passed to `OH_ArkUI_AccessibilityProviderRegisterCallback`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    pub struct ArkUI_AccessibilityProviderCallbacks {
+        pub find_accessibility_node_infos_by_id: Option<
+            unsafe extern "C" fn(
+                element_id: i64,
+                mode: i32,
+                request_id: i32,
+                element_list: *mut ArkUI_AccessibilityElementInfoList,
+            ) -> i32,
+        >,
+        pub find_accessibility_node_infos_by_text: Option<
+            unsafe extern "C" fn(
+                element_id: i64,
+                text: *const c_char,
+                request_id: i32,
+                element_list: *mut ArkUI_AccessibilityElementInfoList,
+            ) -> i32,
+        >,
+        pub find_focused_accessibility_node: Option<
+            unsafe extern "C" fn(
+                element_id: i64,
+                focus_type: i32,
+                request_id: i32,
+                element_info: *mut ArkUI_AccessibilityElementInfo,
+            ) -> i32,
+        >,
+        pub find_next_focus_accessibility_node: Option<
+            unsafe extern "C" fn(
+                element_id: i64,
+                direction: i32,
+                request_id: i32,
+                element_info: *mut ArkUI_AccessibilityElementInfo,
+            ) -> i32,
+        >,
+        pub execute_accessibility_action: Option<
+            unsafe extern "C" fn(
+                element_id: i64,
+                action: i32,
+                action_arguments: *mut ArkUI_AccessibilityActionArguments,
+                request_id: i32,
+            ) -> i32,
+        >,
+        pub clear_focused_focus_accessibility_node: Option<unsafe extern "C" fn() -> i32>,
+        pub get_accessibility_node_cursor_position:
+            Option<unsafe extern "C" fn(element_id: i64, request_id: i32, index: *mut i32) -> i32>,
+    }
+
+    /// Completion callback for `OH_ArkUI_SendAccessibilityAsyncEvent`.
+    pub type OhosAsyncEventCallback = Option<unsafe extern "C" fn(error_code: i32)>;
+
+    /// Success return code (`ARKUI_ACCESSIBILITY_NATIVE_RESULT_SUCCESSFUL`).
+    pub const ARKUI_A11Y_RESULT_OK: c_int = 0;
+
+    #[cfg(target_env = "ohos")]
+    #[link(name = "ace_ndk.z")]
+    unsafe extern "C" {
+        /// Retrieve the `ArkUI_AccessibilityProvider` associated with an `OH_NativeXComponent`.
+        pub fn OH_NativeXComponent_GetNativeAccessibilityProvider(
+            component: *mut OH_NativeXComponent,
+            handle: *mut *mut ArkUI_AccessibilityProvider,
+        ) -> c_int;
+
+        /// Register the 7-callback accessibility provider table with ArkUI.
+        pub fn OH_ArkUI_AccessibilityProviderRegisterCallback(
+            provider: *mut ArkUI_AccessibilityProvider,
+            callbacks: *mut ArkUI_AccessibilityProviderCallbacks,
+        ) -> c_int;
+
+        /// Asynchronously dispatch an `ArkUI_AccessibilityEventInfo` to HarmonyOS ScreenReader.
+        pub fn OH_ArkUI_SendAccessibilityAsyncEvent(
+            provider: *mut ArkUI_AccessibilityProvider,
+            event_info: *mut ArkUI_AccessibilityEventInfo,
+            callback: OhosAsyncEventCallback,
+        );
+    }
+
+    /// Convenience check validating non-null native pointers before FFI calls.
+    pub fn validate_non_null_ptr(ptr: *mut c_void) -> bool {
+        !ptr.is_null()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ndk_abi::*;
+    use std::mem::{align_of, size_of};
+
+    #[test]
+    fn ohos_ndk_callback_table_has_expected_seven_fn_pointer_layout() {
+        assert_eq!(
+            size_of::<ArkUI_AccessibilityProviderCallbacks>(),
+            7 * size_of::<usize>()
+        );
+        assert_eq!(
+            align_of::<ArkUI_AccessibilityProviderCallbacks>(),
+            align_of::<usize>()
+        );
+        let empty = ArkUI_AccessibilityProviderCallbacks::default();
+        assert!(empty.find_accessibility_node_infos_by_id.is_none());
+        assert!(empty.execute_accessibility_action.is_none());
+        assert!(!validate_non_null_ptr(std::ptr::null_mut()));
+    }
+}

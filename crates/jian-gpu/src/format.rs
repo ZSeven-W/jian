@@ -110,8 +110,10 @@ pub fn select_surface_format(
     )))
 }
 
-/// Select a supported MSAA sample count for `format` on `adapter`, preferring
-/// `desired` (typically 4) and gracefully stepping down to 1 when unsupported.
+/// Select a supported MSAA sample count for `format` (and its paired
+/// `Depth24PlusStencil8` attachment) on `adapter`, preferring `desired`
+/// (typically 4) and gracefully stepping down to 1 on WebGL2/GLES3 devices
+/// without multisample renderbuffer support.
 pub fn select_sample_count(
     adapter: &wgpu::Adapter,
     format: wgpu::TextureFormat,
@@ -120,7 +122,11 @@ pub fn select_sample_count(
     if desired <= 1 {
         return 1;
     }
-    let flags = adapter.get_texture_format_features(format).flags;
+    let color_flags = adapter.get_texture_format_features(format).flags;
+    let ds_flags = adapter
+        .get_texture_format_features(wgpu::TextureFormat::Depth24PlusStencil8)
+        .flags;
+    let flags = color_flags & ds_flags;
     if desired >= 4 && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4) {
         4
     } else if desired >= 2 && flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X2) {

@@ -545,6 +545,7 @@ impl GpuRenderer {
                     arena: &mut self.frame_arena,
                     cached_bgs: &mut self.cached_bgs,
                     pipelines,
+                    use_aa_fringe: self.aa_fringe_policy.should_use_fringe(sample_count),
                 };
                 dispatch_flush(
                     ctx,
@@ -595,6 +596,7 @@ impl GpuRenderer {
             arena: &mut self.frame_arena,
             cached_bgs: &mut self.cached_bgs,
             pipelines,
+            use_aa_fringe: self.aa_fringe_policy.should_use_fringe(sample_count),
         };
         let res = dispatch_flush(
             ctx,

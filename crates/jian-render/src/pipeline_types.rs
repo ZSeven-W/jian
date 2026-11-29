@@ -73,6 +73,16 @@ pub struct PathUniform {
     pub ids: [u32; 4],
 }
 
+/// Vertex layout for Tier-2 `VectorPathBatch` supporting both `4x MSAA` core
+/// meshes (`aa_data = [0, 0, 0, 1]`) and `1px` screen-space analytical AA Fringe
+/// meshes (`aa_data = [normal_x, normal_y, shift_px, coverage]`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct PathVertex {
+    pub pos: [f32; 2],
+    pub aa_data: [f32; 4],
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct MeshUniform {
@@ -172,9 +182,12 @@ pub fn line_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 pub fn path_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![0 => Float32x2];
+    const ATTRS: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+        0 => Float32x2,
+        1 => Float32x4,
+    ];
     wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<[f32; 2]>() as u64,
+        array_stride: std::mem::size_of::<PathVertex>() as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: ATTRS,
     }

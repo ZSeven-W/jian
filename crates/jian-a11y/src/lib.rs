@@ -11,6 +11,8 @@
 //!   (`accesskit_ios` / `accesskit_android` seam), [`ohos`] (`ArkUI_AccessibilityProvider`
 //!   seam), and [`web`] (`SpatialAriaMirror` keyed incremental DOM diff engine).
 
+pub mod android_adapter;
+pub mod canvas_projection;
 pub mod collector;
 pub mod contrast;
 pub mod desktop;
@@ -24,6 +26,17 @@ pub mod semantics;
 pub mod web;
 
 pub use accesskit;
+pub use android_adapter::{
+    AndroidA11yEvent, AndroidA11yEventType, AndroidAccessibilityAdapter, AndroidVirtualViewNode,
+    ANDROID_ACTION_ACCESSIBILITY_FOCUS, ANDROID_ACTION_CLEAR_ACCESSIBILITY_FOCUS,
+    ANDROID_ACTION_CLEAR_FOCUS, ANDROID_ACTION_CLICK, ANDROID_ACTION_COLLAPSE,
+    ANDROID_ACTION_EXPAND, ANDROID_ACTION_FOCUS, ANDROID_ACTION_SCROLL_BACKWARD,
+    ANDROID_ACTION_SCROLL_FORWARD, ANDROID_ACTION_SET_TEXT, ANDROID_HOST_VIEW_ID,
+};
+pub use canvas_projection::{
+    hit_test_canvas_semantic_node, project_canvas_scene_nodes, CanvasNodeKind,
+    CanvasProjectionConfig, CanvasSemanticNode, ProjectedCanvasTree, CANVAS_ROOT_NODE_ID,
+};
 pub use collector::{A11yCollector, A11yDiffSummary};
 pub use contrast::{
     best_high_contrast_foreground, contrast_ratio, meets_preferences_contrast, meets_wcag_aa,

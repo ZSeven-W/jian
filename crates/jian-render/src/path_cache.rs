@@ -17,6 +17,8 @@ use lyon_tessellation::{
 };
 
 use crate::error::RenderError;
+use crate::path_aa_fringe::{build_aa_fringe_mesh, plain_path_vertices};
+use crate::pipeline_types::PathVertex;
 use crate::types::{CornerRadii, FillRule, PathSeg, RectF, StrokeCap, StrokeJoin, StrokeStyle};
 
 const MAX_CACHED_MESHES: usize = 1024;
@@ -24,9 +26,14 @@ const MAX_CACHED_MESHES: usize = 1024;
 /// Tessellated 2D triangle mesh in path-local coordinates.
 #[derive(Debug, Clone)]
 pub struct PathMesh {
+    /// Raw `lyon` core vertex positions (kept for bounds/inspection).
     pub vertices: Vec<[f32; 2]>,
+    /// GPU vertex stream (`pos` + `[normal_x, normal_y, shift_px, coverage]`).
+    pub gpu_vertices: Vec<PathVertex>,
     pub indices: Vec<u32>,
     pub bounds: RectF,
+    /// Whether this cached mesh includes the `1px` analytical AA Fringe strip.
+    pub has_aa_fringe: bool,
     last_used_frame: u64,
 }
 
@@ -35,6 +42,7 @@ struct MeshCacheKey {
     path_hash: u64,
     style_hash: u64,
     zoom_bucket: i32,
+    aa_fringe: bool,
 }
 
 /// LRU cache of `lyon`-tessellated fill and stroke meshes.
@@ -86,12 +94,25 @@ impl PathMeshCache {
         (zoom.max(0.0625).log2() * 2.0).round() as i32
     }
 
-    /// Tessellate (or fetch cached) filled triangle mesh for `segments`.
+    /// Tessellate (or fetch cached) filled triangle mesh for `segments` without AA fringe.
     pub fn get_or_tessellate_fill(
         &mut self,
         segments: &[PathSeg],
         fill_rule: FillRule,
         zoom: f32,
+    ) -> Result<&PathMesh, RenderError> {
+        self.get_or_tessellate_fill_with_aa(segments, fill_rule, zoom, false)
+    }
+
+    /// Tessellate (or fetch cached) filled triangle mesh for `segments`, optionally
+    /// augmenting it with a `1px` screen-space analytical AA Fringe (`aa_fringe = true`)
+    /// for `sample_count == 1` WebGL2/GLES3 targets (spec §4.2.2).
+    pub fn get_or_tessellate_fill_with_aa(
+        &mut self,
+        segments: &[PathSeg],
+        fill_rule: FillRule,
+        zoom: f32,
+        aa_fringe: bool,
     ) -> Result<&PathMesh, RenderError> {
         let zoom_bucket = Self::zoom_bucket(zoom);
         let key = MeshCacheKey {
@@ -101,6 +122,7 @@ impl PathMeshCache {
                 FillRule::EvenOdd => 2,
             },
             zoom_bucket,
+            aa_fringe,
         };
 
         if let Some(entry) = self.entries.get_mut(&key) {
@@ -132,31 +154,51 @@ impl PathMeshCache {
             .map_err(|e| RenderError::Tessellation(format!("{e:?}")))?;
 
         let bounds = compute_vertex_bounds(&geometry.vertices);
+        let (gpu_vertices, indices) = if aa_fringe {
+            build_aa_fringe_mesh(&geometry.vertices, &geometry.indices, zoom)
+        } else {
+            (plain_path_vertices(&geometry.vertices), geometry.indices)
+        };
         self.insert_mesh(
             key,
             PathMesh {
                 vertices: geometry.vertices,
-                indices: geometry.indices,
+                gpu_vertices,
+                indices,
                 bounds,
+                has_aa_fringe: aa_fringe,
                 last_used_frame: self.frame_counter,
             },
         );
         Ok(self.entries.get(&key).expect("just inserted"))
     }
 
-    /// Tessellate (or fetch cached) stroked triangle mesh for `segments`,
-    /// honoring caps, joins, miter limit, and dashed stroke patterns.
+    /// Tessellate (or fetch cached) stroked triangle mesh for `segments` without AA fringe.
     pub fn get_or_tessellate_stroke(
         &mut self,
         segments: &[PathSeg],
         style: &StrokeStyle,
         zoom: f32,
     ) -> Result<&PathMesh, RenderError> {
+        self.get_or_tessellate_stroke_with_aa(segments, style, zoom, false)
+    }
+
+    /// Tessellate (or fetch cached) stroked triangle mesh for `segments`,
+    /// honoring caps, joins, miter limit, dashed stroke patterns, and optional
+    /// `1px` screen-space analytical AA Fringe for `sample_count == 1` targets.
+    pub fn get_or_tessellate_stroke_with_aa(
+        &mut self,
+        segments: &[PathSeg],
+        style: &StrokeStyle,
+        zoom: f32,
+        aa_fringe: bool,
+    ) -> Result<&PathMesh, RenderError> {
         let zoom_bucket = Self::zoom_bucket(zoom);
         let key = MeshCacheKey {
             path_hash: hash_segments(segments),
             style_hash: hash_stroke_style(style),
             zoom_bucket,
+            aa_fringe,
         };
 
         if let Some(entry) = self.entries.get_mut(&key) {
@@ -208,12 +250,19 @@ impl PathMeshCache {
             .map_err(|e| RenderError::Tessellation(format!("{e:?}")))?;
 
         let bounds = compute_vertex_bounds(&geometry.vertices);
+        let (gpu_vertices, indices) = if aa_fringe {
+            build_aa_fringe_mesh(&geometry.vertices, &geometry.indices, zoom)
+        } else {
+            (plain_path_vertices(&geometry.vertices), geometry.indices)
+        };
         self.insert_mesh(
             key,
             PathMesh {
                 vertices: geometry.vertices,
-                indices: geometry.indices,
+                gpu_vertices,
+                indices,
                 bounds,
+                has_aa_fringe: aa_fringe,
                 last_used_frame: self.frame_counter,
             },
         );

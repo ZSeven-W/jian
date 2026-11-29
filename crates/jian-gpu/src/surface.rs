@@ -18,7 +18,7 @@ use raw_window_handle::{
 
 use crate::context::GpuContext;
 use crate::error::GpuError;
-use crate::format::{select_surface_format, SurfaceFormat};
+use crate::format::{select_sample_count, select_surface_format, SurfaceFormat};
 
 /// Physical pixel dimensions of a window surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -307,7 +307,11 @@ impl SurfaceSlot {
         };
         surface.configure(ctx.device(), &config);
 
-        let sample_count = ctx.capabilities().msaa_sample_count;
+        let sample_count = select_sample_count(
+            ctx.adapter(),
+            view_format.to_wgpu(),
+            ctx.capabilities().msaa_sample_count,
+        );
         let (msaa_texture, msaa_view, depth_stencil_texture, depth_stencil_view) =
             create_auxiliary_attachments(
                 ctx.device(),

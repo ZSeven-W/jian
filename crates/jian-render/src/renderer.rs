@@ -17,6 +17,7 @@ use crate::frame_buffers::{
 };
 use crate::gradient_atlas::GradientRampAtlas;
 use crate::image_cache::GpuImageCache;
+use crate::path_aa_fringe::AaFringePolicy;
 use crate::path_cache::PathMeshCache;
 use crate::pipelines::{LineInstance, PipelineSet, ShadowInstance, SpriteInstance};
 use crate::renderer_layers::{
@@ -101,6 +102,7 @@ pub struct GpuRenderer {
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) transparent_tex: wgpu::Texture,
     pub(crate) transparent_view: wgpu::TextureView,
+    pub(crate) aa_fringe_policy: AaFringePolicy,
 }
 
 impl GpuRenderer {
@@ -135,7 +137,18 @@ impl GpuRenderer {
             linear_sampler,
             transparent_tex,
             transparent_view,
+            aa_fringe_policy: AaFringePolicy::AutoWhenNoMsaa,
         }
+    }
+
+    /// Return the active `1px` analytical AA Fringe fallback policy for `VectorPathBatch`.
+    pub fn aa_fringe_policy(&self) -> AaFringePolicy {
+        self.aa_fringe_policy
+    }
+
+    /// Override the `1px` analytical AA Fringe policy (default: [`AaFringePolicy::AutoWhenNoMsaa`]).
+    pub fn set_aa_fringe_policy(&mut self, policy: AaFringePolicy) {
+        self.aa_fringe_policy = policy;
     }
 
     pub fn glyph_atlas(&self) -> &GlyphAndIconAtlas {

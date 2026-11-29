@@ -145,6 +145,16 @@ impl OffscreenRenderer {
         &self.text_engine
     }
 
+    /// Return the active `1px` analytical AA Fringe policy for vector paths.
+    pub fn aa_fringe_policy(&self) -> crate::AaFringePolicy {
+        self.renderer.aa_fringe_policy()
+    }
+
+    /// Override the `1px` analytical AA Fringe policy (default: `AutoWhenNoMsaa`).
+    pub fn set_aa_fringe_policy(&mut self, policy: crate::AaFringePolicy) {
+        self.renderer.set_aa_fringe_policy(policy);
+    }
+
     /// Render a [`RenderScene`] offscreen and read back tightly-packed RGBA8 pixels.
     pub fn render_scene(
         &mut self,

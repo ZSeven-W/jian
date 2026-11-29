@@ -21,6 +21,10 @@ bitmap-png = ["dep:png"]
 # Enabled automatically on non-wasm32 targets below; opt-in on wasm32 to
 # keep the web bundle within §4.5.3 size budgets.
 complex-scripts = ["parley/complex-scripts"]
+# Opt-in browser `Intl.Segmenter` bridge on `wasm32` (spec §4.5.3 / §6.3) so Web
+# hosts can offload Thai/Lao/Khmer/Myanmar/CJK dictionary segmentation to the
+# browser without shipping ICU dictionaries.
+wasm-intl-segmenter = ["dep:js-sys", "dep:wasm-bindgen"]
 
 [dependencies]
 jian-core            = { path = "../jian-core" }
@@ -47,6 +51,10 @@ parley = { version = "0.13", default-features = false, features = ["std", "compl
 # are enabled automatically on all non-wasm32 targets.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 png = { version = "0.18", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys       = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 jian-ops-schema = { path = "../jian-ops-schema" }
