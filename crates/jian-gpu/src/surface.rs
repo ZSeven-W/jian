@@ -122,6 +122,18 @@ impl SurfaceSlot {
         self.active.as_ref().map(|a| &a.depth_stencil_view)
     }
 
+    /// Wrap an already-created `wgpu::Surface` into a configured [`SurfaceSlot`].
+    pub fn from_surface(
+        ctx: &GpuContext,
+        surface: wgpu::Surface<'static>,
+        physical_size: PhysicalSize,
+        dpr: f32,
+    ) -> Result<Self, GpuError> {
+        let mut slot = Self::new();
+        slot.configure_and_store(ctx, surface, physical_size, dpr)?;
+        Ok(slot)
+    }
+
     /// Attach a swapchain surface from raw window + display handles.
     ///
     /// # Safety
@@ -295,8 +307,13 @@ impl SurfaceSlot {
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto)
         };
 
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage,
             format: surface_format,
             width,
             height,

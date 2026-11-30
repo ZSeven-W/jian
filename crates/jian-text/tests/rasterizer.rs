@@ -157,7 +157,9 @@ fn rasterizes_rgba8unorm_color_emoji_when_color_font_available() {
         );
         let has_color = out
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[3] > 0 && (px[0] != px[1] || px[1] != px[2]));
         assert!(has_color, "expected colored RGBA pixels for palette emoji");
     }

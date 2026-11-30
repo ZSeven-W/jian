@@ -7,9 +7,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
 use crate::backend::{AdapterCapabilities, GpuConfig, PlatformKind};
 use crate::error::GpuError;
 use crate::format::{select_sample_count, supports_rgba16f_filtering};
+use crate::surface::{PhysicalSize, SurfaceSlot};
 
 /// Shared pure-Rust GPU context backed by `wgpu`.
 pub struct GpuContext {
@@ -36,14 +39,201 @@ impl GpuContext {
     pub async fn new_headless_async(config: GpuConfig) -> Result<Self, GpuError> {
         let (instance, adapter, device, queue, capabilities) =
             create_device_stack(&config, None).await?;
+        Ok(Self::from_parts(
+            instance,
+            adapter,
+            device,
+            queue,
+            capabilities,
+            config,
+        ))
+    }
 
+    /// Asynchronously initialize a `GpuContext` together with a configured
+    /// [`SurfaceSlot`] bound to raw window/display handles.
+    ///
+    /// On `wasm32`, this avoids poisoning the `<canvas>` context: it first
+    /// probes `Backends::BROWSER_WEBGPU` with `compatible_surface: None`
+    /// (leaving the `<canvas>` untouched) and only calls `create_surface_unsafe`
+    /// once a WebGPU adapter and device succeed. If WebGPU is unavailable, it
+    /// creates a fresh `Backends::GL` instance, creates the WebGL2 surface once
+    /// on the untouched `<canvas>`, and passes `compatible_surface: Some(&surface)`
+    /// to `request_adapter` (retrying `force_fallback_adapter: true` on the same
+    /// surface if allowed).
+    ///
+    /// # Safety
+    /// The caller must ensure `raw_window_handle` and `raw_display_handle`
+    /// remain valid until the returned [`SurfaceSlot`] is detached or dropped.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub async unsafe fn new_with_raw_surface_async(
+        config: GpuConfig,
+        raw_window_handle: RawWindowHandle,
+        raw_display_handle: RawDisplayHandle,
+        physical_size: PhysicalSize,
+        dpr: f32,
+    ) -> Result<(Self, SurfaceSlot), GpuError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let allowed_backends = config
+                .backends
+                .unwrap_or_else(|| PlatformKind::current().preferred_backends());
+            let fallback_flags: &[bool] = if config.force_fallback_adapter {
+                &[true]
+            } else if config.allow_software_fallback {
+                &[false, true]
+            } else {
+                &[false]
+            };
+
+            // 1. Probe WebGPU without touching the `<canvas>` so a failing
+            //    `navigator.gpu.requestAdapter()` never poisons `getContext("webgl2")`.
+            if allowed_backends.contains(wgpu::Backends::BROWSER_WEBGPU) {
+                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                desc.backends = wgpu::Backends::BROWSER_WEBGPU;
+                let webgpu_instance = wgpu::Instance::new(desc);
+
+                for &force_fallback in fallback_flags {
+                    let Ok(adapter) = webgpu_instance
+                        .request_adapter(&wgpu::RequestAdapterOptions {
+                            power_preference: config.power_preference,
+                            compatible_surface: None,
+                            force_fallback_adapter: force_fallback,
+                        })
+                        .await
+                    else {
+                        continue;
+                    };
+
+                    if let Ok((device, queue, capabilities)) =
+                        request_device_and_caps(&adapter, &config).await
+                    {
+                        let surface = unsafe {
+                            create_raw_surface(
+                                &webgpu_instance,
+                                raw_window_handle,
+                                raw_display_handle,
+                            )
+                        }?;
+                        let ctx = Self::from_parts(
+                            webgpu_instance,
+                            adapter,
+                            device,
+                            queue,
+                            capabilities,
+                            config,
+                        );
+                        let slot = SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr)?;
+                        return Ok((ctx, slot));
+                    }
+                }
+            }
+
+            // 2. Fallback to WebGL2 on the untouched `<canvas>`: `wgpu` GL
+            //    requires `compatible_surface: Some(&surface)` during adapter lookup.
+            if allowed_backends.contains(wgpu::Backends::GL) || config.backends.is_none() {
+                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                desc.backends = wgpu::Backends::GL;
+                let gl_instance = wgpu::Instance::new(desc);
+                let surface = unsafe {
+                    create_raw_surface(&gl_instance, raw_window_handle, raw_display_handle)
+                }?;
+
+                for &force_fallback in fallback_flags {
+                    let Ok(adapter) = gl_instance
+                        .request_adapter(&wgpu::RequestAdapterOptions {
+                            power_preference: config.power_preference,
+                            compatible_surface: Some(&surface),
+                            force_fallback_adapter: force_fallback,
+                        })
+                        .await
+                    else {
+                        continue;
+                    };
+
+                    let (device, queue, capabilities) =
+                        request_device_and_caps(&adapter, &config).await?;
+                    let ctx =
+                        Self::from_parts(gl_instance, adapter, device, queue, capabilities, config);
+                    let slot = SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr)?;
+                    return Ok((ctx, slot));
+                }
+            }
+
+            Err(GpuError::NoAdapter {
+                backends: format!("{allowed_backends:?}"),
+            })
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let attempts = config.adapter_attempts();
+            let mut last_backends = String::new();
+            let mut last_surface_err: Option<GpuError> = None;
+            let mut tried_adapter = false;
+
+            for (backends, force_fallback) in attempts {
+                last_backends = format!("{backends:?} (fallback={force_fallback})");
+                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                desc.backends = backends;
+                let instance = wgpu::Instance::new(desc);
+
+                let surface = match unsafe {
+                    create_raw_surface(&instance, raw_window_handle, raw_display_handle)
+                } {
+                    Ok(surface) => surface,
+                    Err(err) => {
+                        last_surface_err = Some(err);
+                        continue;
+                    }
+                };
+
+                tried_adapter = true;
+                let Ok(adapter) = instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: config.power_preference,
+                        compatible_surface: Some(&surface),
+                        force_fallback_adapter: force_fallback,
+                    })
+                    .await
+                else {
+                    continue;
+                };
+
+                let (device, queue, capabilities) =
+                    request_device_and_caps(&adapter, &config).await?;
+                let ctx = Self::from_parts(instance, adapter, device, queue, capabilities, config);
+                let slot = SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr)?;
+                return Ok((ctx, slot));
+            }
+
+            if !tried_adapter {
+                return Err(last_surface_err.unwrap_or(GpuError::NoAdapter {
+                    backends: last_backends,
+                }));
+            }
+
+            Err(GpuError::NoAdapter {
+                backends: last_backends,
+            })
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn from_parts(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        capabilities: AdapterCapabilities,
+        config: GpuConfig,
+    ) -> Self {
         let device_epoch = Arc::new(AtomicU64::new(1));
         let device_lost = Arc::new(AtomicBool::new(false));
         let last_error = Arc::new(Mutex::new(None));
 
         install_error_hooks(&device, &device_lost, &last_error);
 
-        Ok(Self {
+        Self {
             instance,
             adapter,
             device: Arc::new(device),
@@ -53,7 +243,7 @@ impl GpuContext {
             device_epoch,
             device_lost,
             last_error,
-        })
+        }
     }
 
     /// Underlying `wgpu::Instance` (used to attach window surfaces).
@@ -180,6 +370,60 @@ fn install_error_hooks(
     });
 }
 
+unsafe fn create_raw_surface(
+    instance: &wgpu::Instance,
+    raw_window_handle: RawWindowHandle,
+    raw_display_handle: RawDisplayHandle,
+) -> Result<wgpu::Surface<'static>, GpuError> {
+    let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: Some(raw_display_handle),
+        raw_window_handle,
+    };
+    unsafe { instance.create_surface_unsafe(target) }
+        .map_err(|e| GpuError::CreateSurface(e.to_string()))
+}
+
+async fn request_device_and_caps(
+    adapter: &wgpu::Adapter,
+    config: &GpuConfig,
+) -> Result<(wgpu::Device, wgpu::Queue, AdapterCapabilities), GpuError> {
+    let adapter_limits = adapter.limits();
+    let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
+
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some(&config.label),
+            required_features: wgpu::Features::empty(),
+            required_limits: limits,
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| GpuError::RequestDevice(e.to_string()))?;
+
+    let info = adapter.get_info();
+    let msaa_sample_count = select_sample_count(
+        adapter,
+        wgpu::TextureFormat::Rgba8Unorm,
+        config.desired_msaa_samples,
+    );
+    let rgba16f_filterable = supports_rgba16f_filtering(adapter);
+    let supports_storage = adapter_limits.max_storage_buffers_per_shader_stage > 0;
+
+    let capabilities = AdapterCapabilities {
+        name: info.name,
+        backend: info.backend,
+        device_type: info.device_type,
+        platform: PlatformKind::current(),
+        msaa_sample_count,
+        supports_rgba16f_filtering: rgba16f_filterable,
+        supports_storage_buffers_in_fragment: supports_storage,
+        max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d,
+    };
+
+    Ok((device, queue, capabilities))
+}
+
 async fn create_device_stack(
     config: &GpuConfig,
     compatible_surface: Option<&wgpu::Surface<'_>>,
@@ -214,41 +458,7 @@ async fn create_device_stack(
             Err(_) => continue,
         };
 
-        let adapter_limits = adapter.limits();
-        let limits =
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some(&config.label),
-                required_features: wgpu::Features::empty(),
-                required_limits: limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| GpuError::RequestDevice(e.to_string()))?;
-
-        let info = adapter.get_info();
-        let msaa_sample_count = select_sample_count(
-            &adapter,
-            wgpu::TextureFormat::Rgba8Unorm,
-            config.desired_msaa_samples,
-        );
-        let rgba16f_filterable = supports_rgba16f_filtering(&adapter);
-        let supports_storage = adapter_limits.max_storage_buffers_per_shader_stage > 0;
-
-        let capabilities = AdapterCapabilities {
-            name: info.name,
-            backend: info.backend,
-            device_type: info.device_type,
-            platform: PlatformKind::current(),
-            msaa_sample_count,
-            supports_rgba16f_filtering: rgba16f_filterable,
-            supports_storage_buffers_in_fragment: supports_storage,
-            max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d,
-        };
-
+        let (device, queue, capabilities) = request_device_and_caps(&adapter, config).await?;
         return Ok((instance, adapter, device, queue, capabilities));
     }
 

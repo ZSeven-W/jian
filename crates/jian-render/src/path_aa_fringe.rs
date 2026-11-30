@@ -114,7 +114,7 @@ pub fn build_aa_fringe_mesh(
     let mut edge_counts: HashMap<(usize, usize), u32> = HashMap::with_capacity(indices.len());
     let mut edge_normals: HashMap<(usize, usize), [f32; 2]> = HashMap::with_capacity(indices.len());
 
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let a = orig_to_canon[tri[0] as usize];
         let b = orig_to_canon[tri[1] as usize];
         let c = orig_to_canon[tri[2] as usize];

@@ -69,7 +69,7 @@ fn eval_clip_mask(clip_id: u32, screen_pos: vec2<f32>) -> f32 {
         m0.y * screen_pos.x + m0.w * screen_pos.y + m1.y
     );
     let d = sd_rounded_box(local_p - rect.xy, rect.zw, radii);
-    let aa = max(fwidth(d), 0.75);
+    let aa = max(max(length(m0.xy), length(m0.zw)), 0.75);
     return 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, d);
 }
 
@@ -154,6 +154,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let sigma = max(in.params.z, 0.0);
     let spread = in.params.w;
     let avg_radius = 0.25 * (in.radii.x + in.radii.y + in.radii.z + in.radii.w);
+    let local_aa = max(max(length(dpdx(in.local_pos)), length(dpdy(in.local_pos))), 0.75);
 
     var alpha = 0.0;
     if (in.kind == 0u) {
@@ -166,8 +167,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         // Inner shadow: clip strictly to interior of host rounded box
         let p_host = in.local_pos - half_size;
         let host_d = sd_rounded_box(p_host, half_size, in.radii);
-        let aa = max(fwidth(host_d), 0.75);
-        let inside = 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, host_d);
+        let inside = 1.0 - smoothstep(-0.5 * local_aa, 0.5 * local_aa, host_d);
         let inner_half = max(half_size - vec2<f32>(spread), vec2<f32>(0.5));
         let p_shifted = p_host - offset;
         let inner_cov = rounded_box_shadow_alpha(p_shifted, inner_half, max(avg_radius - spread, 0.0), sigma);

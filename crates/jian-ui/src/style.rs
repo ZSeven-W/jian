@@ -346,10 +346,10 @@ impl Style {
         };
 
         if let Some(cols) = self.grid_cols {
-            s.grid_template_columns = vec![taffy::prelude::fr(1.0); usize::from(cols.max(1))];
+            s.grid_template_columns = vec![taffy::prelude::fr(1.0_f32); usize::from(cols.max(1))];
         }
         if let Some(rows) = self.grid_rows {
-            s.grid_template_rows = vec![taffy::prelude::fr(1.0); usize::from(rows.max(1))];
+            s.grid_template_rows = vec![taffy::prelude::fr(1.0_f32); usize::from(rows.max(1))];
         }
         s
     }

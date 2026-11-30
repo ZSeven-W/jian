@@ -138,7 +138,7 @@ pub(crate) fn rasterize_bitmap_glyph(
         BitmapData::Png(_) => return Ok(None),
         BitmapData::Bgra(bytes) => {
             let mut data = Vec::with_capacity(bytes.len());
-            for px in bytes.chunks_exact(4) {
+            for px in bytes.as_chunks::<4>().0 {
                 data.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
             }
             (bm.width, bm.height, data, true)
@@ -306,14 +306,14 @@ fn decode_png_rgba(bytes: &[u8]) -> TextResult<(u32, u32, Vec<u8>)> {
         png::ColorType::Rgba => slice.to_vec(),
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for px in slice.chunks_exact(3) {
+            for px in slice.as_chunks::<3>().0 {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
             let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
-            for px in slice.chunks_exact(2) {
+            for px in slice.as_chunks::<2>().0 {
                 out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
             out

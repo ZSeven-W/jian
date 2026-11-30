@@ -8,9 +8,9 @@ use jian_core::render::{
 use jian_core::scene::Color as JianColor;
 use jian_gpu::{GpuConfig, GpuContext, OffscreenTarget};
 use jian_render::{
-    render_draw_ops_rgba8, render_painter_rgba8, BlendMode, Color4, CornerRadii, GpuRenderer,
-    OffscreenConfig, OffscreenRenderError, OffscreenRenderer, QuadFill, RectF, RenderScene,
-    SdfQuadPrimitive,
+    render_draw_ops_rgba8, render_painter_rgba8, BlendMode, ClipShape, Color4, CornerRadii,
+    GpuRenderer, OffscreenConfig, OffscreenRenderError, OffscreenRenderer, QuadFill, RectF,
+    RenderScene, SdfQuadPrimitive,
 };
 use jian_widgets::{Color as WColor, Painter, Rect as WRect};
 
@@ -257,4 +257,36 @@ fn fixed_function_screen_multiply_and_overlapping_shader_blends_match_w3c() {
         tm[0] > 245 && tm[3] > 245,
         "translucent multiply must preserve src over transparent: {tm:?}"
     );
+}
+
+#[test]
+fn fullscreen_opaque_rect_and_clip_have_full_alpha_at_bottom_right_corners() {
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless wgpu");
+    let mut renderer = GpuRenderer::new(&ctx);
+    let target = OffscreenTarget::new(&ctx, 160, 128).expect("offscreen 160x128");
+
+    let mut scene = RenderScene::new(Color4::TRANSPARENT);
+    scene.save();
+    scene.push_clip(ClipShape::Rect(RectF::new(0.0, 0.0, 160.0, 128.0)));
+    scene.push_sdf_quad(solid_quad(
+        RectF::new(0.0, 0.0, 160.0, 128.0),
+        Color4::new(1.0, 0.0, 0.0, 1.0),
+    ));
+    scene.restore();
+
+    renderer
+        .render_to_offscreen(&ctx, &target, &scene)
+        .expect("render fullscreen clipped rect");
+    let px = target.readback_rgba8(&ctx).expect("readback");
+
+    for (x, y) in [(159, 126), (158, 127), (159, 127), (0, 0), (80, 64)] {
+        let sample = OffscreenTarget::sample_pixel(&px, 160, x, y);
+        assert_eq!(
+            sample,
+            [255, 0, 0, 255],
+            "corner/edge pixel ({x}, {y}) must be fully opaque red without coarse-derivative AA darkening"
+        );
+    }
+    let opaque_count = px.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count();
+    assert_eq!(opaque_count, 160 * 128);
 }

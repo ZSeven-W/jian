@@ -22,7 +22,11 @@ fn star_segments(cx: f32, cy: f32, r_outer: f32, r_inner: f32, points: usize) ->
     let mut pts = Vec::with_capacity(points * 2);
     for i in 0..(points * 2) {
         let angle = (i as f32) * PI / (points as f32) - PI * 0.5;
-        let r = if i % 2 == 0 { r_outer } else { r_inner };
+        let r = if i.is_multiple_of(2) {
+            r_outer
+        } else {
+            r_inner
+        };
         pts.push([cx + angle.cos() * r, cy + angle.sin() * r]);
     }
     polygon_segments(&pts)
@@ -119,7 +123,9 @@ fn stroke_benchmark_scene() -> RenderScene {
 }
 
 fn count_antialiased_edge_pixels(rgba: &[u8], solid_colors: &[[u8; 3]]) -> usize {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| {
             let is_white = px[0] >= 252 && px[1] >= 252 && px[2] >= 252;
             let is_solid = solid_colors.iter().any(|c| {
@@ -136,7 +142,7 @@ fn rgb_rmse(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     let mut sum_sq = 0.0_f64;
     let mut count = 0usize;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         for ch in 0..3 {
             let d = f64::from(pa[ch]) - f64::from(pb[ch]);
             sum_sq += d * d;
@@ -149,12 +155,12 @@ fn rgb_rmse(a: &[u8], b: &[u8]) -> f64 {
 fn luma_ssim(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     let n = (a.len() / 4).max(1) as f64;
-    let to_luma = |px: &[u8]| -> f64 {
+    let to_luma = |px: &[u8; 4]| -> f64 {
         0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2])
     };
     let mut mean_a = 0.0;
     let mut mean_b = 0.0;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         mean_a += to_luma(pa);
         mean_b += to_luma(pb);
     }
@@ -164,7 +170,7 @@ fn luma_ssim(a: &[u8], b: &[u8]) -> f64 {
     let mut var_a = 0.0;
     let mut var_b = 0.0;
     let mut cov = 0.0;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         let da = to_luma(pa) - mean_a;
         let db = to_luma(pb) - mean_b;
         var_a += da * da;
@@ -428,14 +434,22 @@ fn aa_fringe_translucent_fill_has_zero_double_blend_seam() {
         "expected ~50% alpha in interior, got {center:?}"
     );
 
-    let max_alpha = pixels.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0);
+    let max_alpha = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[3])
+        .max()
+        .unwrap_or(0);
     assert!(
         max_alpha <= 130,
         "core/fringe overlap seam detected: max_alpha={max_alpha} (50% opacity should never exceed 130)"
     );
 
     let feathered_edge_px = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[3] >= 5 && p[3] <= 120)
         .count();
     assert!(
