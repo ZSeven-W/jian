@@ -16,6 +16,7 @@ pub mod registry;
 pub mod text_input;
 pub mod web_aria;
 pub mod web_touch;
+pub mod winit_compat;
 
 pub use engine_thread::{
     Dispatch, EngineThread, HandleRegistry, HostNotification, MobileEngineCoordinator,
@@ -47,4 +48,9 @@ pub use web_touch::{
     WebGestureOutput, WebImeProxyContract, WebPointerConfig, WebPointerStateMachine,
     CANVAS_TOUCH_CSS, IME_PROXY_MIN_FONT_SIZE_PX, LONG_PRESS_DURATION_MS,
     TOUCH_CANVAS_HANDLE_RADIUS_PX, TOUCH_MIN_HIT_TARGET_PX,
+};
+pub use winit_compat::{
+    Winit30ElementState, Winit30Force, Winit30MouseButton, Winit30PointerEvent, Winit30TouchPhase,
+    Winit31PointerEventLike, Winit31PointerPhase, Winit31PointerSource, Winit31Tilt,
+    Winit31UnifiedPointer, WinitPointerNormalizer, WINIT_MOUSE_POINTER_ID,
 };

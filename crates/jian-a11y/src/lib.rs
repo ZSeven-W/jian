@@ -11,6 +11,7 @@
 //!   (`accesskit_ios` / `accesskit_android` seam), [`ohos`] (`ArkUI_AccessibilityProvider`
 //!   seam), and [`web`] (`SpatialAriaMirror` keyed incremental DOM diff engine).
 
+pub mod android_accesskit;
 pub mod android_adapter;
 pub mod canvas_projection;
 pub mod collector;
@@ -26,12 +27,18 @@ pub mod semantics;
 pub mod web;
 
 pub use accesskit;
+pub use android_accesskit::{
+    is_accesskit_android_compiled, ACCESSKIT_ANDROID_ACCESSKIT_REQ,
+    ACCESSKIT_ANDROID_CRATE_VERSION, ACCESSKIT_ANDROID_JNI_REQ,
+};
 pub use android_adapter::{
-    AndroidA11yEvent, AndroidA11yEventType, AndroidAccessibilityAdapter, AndroidVirtualViewNode,
-    ANDROID_ACTION_ACCESSIBILITY_FOCUS, ANDROID_ACTION_CLEAR_ACCESSIBILITY_FOCUS,
-    ANDROID_ACTION_CLEAR_FOCUS, ANDROID_ACTION_CLICK, ANDROID_ACTION_COLLAPSE,
-    ANDROID_ACTION_EXPAND, ANDROID_ACTION_FOCUS, ANDROID_ACTION_SCROLL_BACKWARD,
-    ANDROID_ACTION_SCROLL_FORWARD, ANDROID_ACTION_SET_TEXT, ANDROID_HOST_VIEW_ID,
+    AndroidA11yDiffKind, AndroidA11yDiffSummary, AndroidA11yEvent, AndroidA11yEventType,
+    AndroidAccessibilityAdapter, AndroidVirtualViewNode, ANDROID_ACTION_ACCESSIBILITY_FOCUS,
+    ANDROID_ACTION_CLEAR_ACCESSIBILITY_FOCUS, ANDROID_ACTION_CLEAR_FOCUS, ANDROID_ACTION_CLICK,
+    ANDROID_ACTION_COLLAPSE, ANDROID_ACTION_EXPAND, ANDROID_ACTION_FOCUS,
+    ANDROID_ACTION_SCROLL_BACKWARD, ANDROID_ACTION_SCROLL_FORWARD, ANDROID_ACTION_SET_TEXT,
+    ANDROID_CONTENT_CHANGE_TYPE_CONTENT_DESCRIPTION, ANDROID_CONTENT_CHANGE_TYPE_SUBTREE,
+    ANDROID_CONTENT_CHANGE_TYPE_TEXT, ANDROID_HOST_VIEW_ID,
 };
 pub use canvas_projection::{
     hit_test_canvas_semantic_node, project_canvas_scene_nodes, CanvasNodeKind,
