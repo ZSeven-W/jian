@@ -38,13 +38,24 @@ pub struct PainterSceneAdapter {
 
 impl PainterSceneAdapter {
     pub fn new(width: u32, height: u32, dpi_scale: f32) -> Self {
+        Self::with_shared_text_engine(width, height, dpi_scale, Arc::new(JianTextEngine::new()))
+    }
+
+    /// Construct a [`PainterSceneAdapter`] reusing an already-initialized
+    /// [`JianTextEngine`] without triggering a fresh system `FontSystem::new()` scan.
+    pub fn with_shared_text_engine(
+        width: u32,
+        height: u32,
+        dpi_scale: f32,
+        text_engine: Arc<JianTextEngine>,
+    ) -> Self {
         Self {
             scene: RenderScene::new(Color4::TRANSPARENT),
             width: width.max(1),
             height: height.max(1),
             dpi_scale: dpi_scale.max(0.25),
             stack: Vec::new(),
-            text_engine: Arc::new(JianTextEngine::new()),
+            text_engine,
             custom_rasterizer: None,
             baseline_text_origin: false,
         }

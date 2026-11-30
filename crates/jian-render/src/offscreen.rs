@@ -217,8 +217,12 @@ impl OffscreenRenderer {
     where
         F: FnOnce(&mut PainterSceneAdapter),
     {
-        let mut adapter = PainterSceneAdapter::new(config.width, config.height, config.dpr)
-            .with_text_engine(Arc::clone(&self.text_engine));
+        let mut adapter = PainterSceneAdapter::with_shared_text_engine(
+            config.width,
+            config.height,
+            config.dpr,
+            Arc::clone(&self.text_engine),
+        );
         adapter.set_clear_color(jian_widgets::Color {
             r: config.clear_color.r,
             g: config.clear_color.g,

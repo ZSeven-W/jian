@@ -550,3 +550,13 @@ fn svg_icons_at_different_positions_reuse_path_mesh_cache() {
         "second translated fill icon missing: {second_fill:?}"
     );
 }
+
+#[test]
+fn painter_adapter_with_shared_text_engine_reuses_exact_arc() {
+    use jian_render::{JianTextEngine, PainterSceneAdapter};
+    use std::sync::Arc;
+
+    let shared = Arc::new(JianTextEngine::bundled_only());
+    let adapter = PainterSceneAdapter::with_shared_text_engine(128, 64, 2.0, Arc::clone(&shared));
+    assert!(Arc::ptr_eq(&shared, adapter.text_engine()));
+}
