@@ -11,6 +11,7 @@ use std::rc::Rc;
 const MAX_CACHE_ENTRIES: usize = 4096;
 
 #[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
 extern "C" {
     fn jian_wx_measure_text(
         text_ptr: *const u8,

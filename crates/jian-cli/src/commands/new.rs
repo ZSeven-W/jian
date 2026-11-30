@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 const TPL_COUNTER: &str = include_str!("../templates/counter.op");
 const TPL_FORM: &str = include_str!("../templates/form.op");
-const TPL_WECHAT: &str = include_str!("../templates/wechat.op");
+const TPL_WECHAT: &str = include_str!("../templates/wechat.op.tpl");
 
 pub fn run(args: NewArgs) -> Result<ExitCode> {
     let template_src = match args.template.as_str() {
