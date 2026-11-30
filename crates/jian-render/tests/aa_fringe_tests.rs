@@ -18,6 +18,14 @@ use jian_render::{
     StrokeCap, StrokeJoin, StrokeStyle, VectorPathPrimitive,
 };
 
+// Serialize headless wgpu device creation/teardown within this test binary so
+// Linux software Vulkan (Mesa Lavapipe) never races concurrent VkDevices.
+static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
+    GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn star_segments(cx: f32, cy: f32, r_outer: f32, r_inner: f32, points: usize) -> Vec<PathSeg> {
     let mut pts = Vec::with_capacity(points * 2);
     for i in 0..(points * 2) {
@@ -292,6 +300,7 @@ fn aa_fringe_policy_and_mesh_invariants() {
 
 #[test]
 fn aa_fringe_1x_improves_rotated_diagonal_and_curved_fills_over_unfeathered_1x() {
+    let _guard = lock_gpu();
     let mut offscreen = OffscreenRenderer::new_headless().expect("headless renderer");
     assert_eq!(offscreen.aa_fringe_policy(), AaFringePolicy::AutoWhenNoMsaa);
     let scene = fill_benchmark_scene();
@@ -350,6 +359,7 @@ fn aa_fringe_1x_improves_rotated_diagonal_and_curved_fills_over_unfeathered_1x()
 
 #[test]
 fn aa_fringe_1x_improves_diagonal_and_curved_strokes_over_unfeathered_1x() {
+    let _guard = lock_gpu();
     let mut offscreen = OffscreenRenderer::new_headless().expect("headless renderer");
     let scene = stroke_benchmark_scene();
 
@@ -406,6 +416,7 @@ fn aa_fringe_1x_improves_diagonal_and_curved_strokes_over_unfeathered_1x() {
 
 #[test]
 fn aa_fringe_translucent_fill_has_zero_double_blend_seam() {
+    let _guard = lock_gpu();
     let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless wgpu");
     let target = OffscreenTarget::with_sample_count(&ctx, 128, 128, 1).expect("1x target");
     assert_eq!(target.sample_count(), 1);

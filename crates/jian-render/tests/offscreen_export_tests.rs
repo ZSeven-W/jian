@@ -14,6 +14,14 @@ use jian_render::{
 };
 use jian_widgets::{Color as WColor, Painter, Rect as WRect};
 
+// Serialize headless wgpu device creation/teardown within this test binary so
+// Linux software Vulkan (Mesa Lavapipe) never races concurrent VkDevices.
+static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
+    GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn solid_quad(rect: RectF, color: Color4) -> SdfQuadPrimitive {
     SdfQuadPrimitive {
         rect,
@@ -27,6 +35,7 @@ fn solid_quad(rect: RectF, color: Color4) -> SdfQuadPrimitive {
 
 #[test]
 fn offscreen_renderer_painter_and_dpr_scaling() {
+    let _guard = lock_gpu();
     let mut renderer = OffscreenRenderer::new_headless().expect("init OffscreenRenderer");
 
     // 1x render
@@ -80,6 +89,7 @@ fn offscreen_renderer_painter_and_dpr_scaling() {
 
 #[test]
 fn offscreen_renderer_draw_ops_and_validation() {
+    let _guard = lock_gpu();
     let ops = vec![
         DrawOp::Rect {
             rect: rect(8.0, 8.0, 64.0, 44.0),
@@ -141,6 +151,7 @@ fn offscreen_renderer_draw_ops_and_validation() {
 
 #[test]
 fn fixed_function_screen_multiply_and_overlapping_shader_blends_match_w3c() {
+    let _guard = lock_gpu();
     let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless ctx");
     let mut renderer = GpuRenderer::new(&ctx);
     let target = OffscreenTarget::new(&ctx, 200, 120).expect("target");
@@ -261,6 +272,7 @@ fn fixed_function_screen_multiply_and_overlapping_shader_blends_match_w3c() {
 
 #[test]
 fn fullscreen_opaque_rect_and_clip_have_full_alpha_at_bottom_right_corners() {
+    let _guard = lock_gpu();
     let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless wgpu");
     let mut renderer = GpuRenderer::new(&ctx);
     let target = OffscreenTarget::new(&ctx, 160, 128).expect("offscreen 160x128");
@@ -483,6 +495,7 @@ fn text_engine_shape_and_measure_caches_hit_warm_and_invalidate_on_font_register
 
 #[test]
 fn svg_icons_at_different_positions_reuse_path_mesh_cache() {
+    let _guard = lock_gpu();
     use jian_render::PainterSceneAdapter;
     use jian_widgets::Point2D;
 
