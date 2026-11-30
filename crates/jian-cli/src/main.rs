@@ -197,10 +197,27 @@ pub struct CheckArgs {
     pub quiet: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PackTarget {
+    /// Standard `.op.pack` zip bundle.
+    Pack,
+    /// WeChat Mini Program (`WXWebAssembly` + `<canvas type="2d">`) directory bundle.
+    Wechat,
+}
+
 #[derive(Parser, Debug)]
 pub struct PackArgs {
     pub input: PathBuf,
     pub output: PathBuf,
+    /// Target bundle format: `pack` (default `.op.pack`) or `wechat` (Mini Program directory).
+    #[arg(long, value_enum, default_value_t = PackTarget::Pack)]
+    pub target: PackTarget,
+    /// Optional path to `jian_host_wechat.wasm.br` (or `.wasm`) for `--target wechat`.
+    #[arg(long)]
+    pub wasm: Option<PathBuf>,
+    /// Optional WeChat Mini Program AppID written to `project.config.json` (default: `touristappid`).
+    #[arg(long)]
+    pub appid: Option<String>,
     /// Bundle every font file under `<input>/../assets/fonts/` into the
     /// archive at `assets/fonts/<original-filename>`. Recognised
     /// extensions: .ttf / .otf / .woff / .woff2. Missing directory is a
@@ -369,7 +386,7 @@ pub struct DevArgs {
 pub struct NewArgs {
     /// Project name — also used as the app id and directory name.
     pub name: String,
-    /// Which embedded template to scaffold from. Default: `counter`.
+    /// Which embedded template to scaffold from (`counter`, `form`, or `wechat`). Default: `counter`.
     #[arg(long, default_value = "counter")]
     pub template: String,
     /// Directory to create the project in. Default: `./<name>`.

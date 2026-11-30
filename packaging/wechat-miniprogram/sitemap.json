@@ -1,0 +1,9 @@
+{
+  "desc": "Default sitemap configuration for Jian Mini Program",
+  "rules": [
+    {
+      "action": "allow",
+      "page": "*"
+    }
+  ]
+}

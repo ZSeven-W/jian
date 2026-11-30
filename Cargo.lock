@@ -2872,6 +2872,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jian-host-wechat"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64",
+ "futures",
+ "jian-core",
+ "jian-ops-schema",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "jian-ios-spike"
 version = "0.0.1"
 dependencies = [

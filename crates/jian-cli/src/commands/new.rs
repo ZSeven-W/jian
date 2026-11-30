@@ -1,4 +1,4 @@
-//! `jian new NAME [--template counter|form] [--path DIR]` — scaffold
+//! `jian new NAME [--template counter|form|wechat] [--path DIR]` — scaffold
 //! a fresh Jian project by writing an embedded template to disk with
 //! `{{APP_NAME}}` / `{{APP_ID}}` placeholders substituted.
 
@@ -10,14 +10,16 @@ use std::process::ExitCode;
 
 const TPL_COUNTER: &str = include_str!("../templates/counter.op");
 const TPL_FORM: &str = include_str!("../templates/form.op");
+const TPL_WECHAT: &str = include_str!("../templates/wechat.op");
 
 pub fn run(args: NewArgs) -> Result<ExitCode> {
     let template_src = match args.template.as_str() {
         "counter" => TPL_COUNTER,
         "form" => TPL_FORM,
+        "wechat" => TPL_WECHAT,
         other => {
             return Err(anyhow!(
-                "unknown template `{}` (available: counter, form)",
+                "unknown template `{}` (available: counter, form, wechat)",
                 other
             ));
         }

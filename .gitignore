@@ -4,3 +4,6 @@
 Cargo.lock.bak
 .vscode/
 .idea/
+packages/*/node_modules
+packages/*/dist
+packages/*/package-lock.json

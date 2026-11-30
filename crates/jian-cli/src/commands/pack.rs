@@ -80,6 +80,9 @@ const FONT_EXTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "svg"];
 
 pub fn run(args: PackArgs) -> Result<ExitCode> {
+    if args.target == crate::PackTarget::Wechat {
+        return super::pack_wechat::run(args);
+    }
     let src = std::fs::read_to_string(&args.input)
         .with_context(|| format!("read {}", args.input.display()))?;
     let mut loaded = jian_ops_schema::load_str(&src)

@@ -1,0 +1,9 @@
+<view class="page-root">
+  <jian-view
+    op-source="{{opDoc}}"
+    wasm-path="/wasm/jian_host_wechat.wasm.br"
+    theme="auto"
+    bind:ready="onJianReady"
+    bind:error="onJianError"
+  />
+</view>
