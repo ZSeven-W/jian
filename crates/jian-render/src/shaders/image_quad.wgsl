@@ -70,7 +70,7 @@ fn eval_clip_mask(clip_id: u32, screen_pos: vec2<f32>) -> f32 {
         m0.y * screen_pos.x + m0.w * screen_pos.y + m1.y
     );
     let d = sd_rounded_box(local_p - rect.xy, rect.zw, radii);
-    let aa = max(max(length(m0.xy), length(m0.zw)), 0.75);
+    let aa = max(max(length(m0.xy), length(m0.zw)), 1e-4);
     return 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, d);
 }
 
@@ -158,7 +158,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let max_r = min(half_size.x, half_size.y);
     let radii = clamp(u_img.radii, vec4<f32>(0.0), vec4<f32>(max_r));
     let d = sd_rounded_box(in.local_pos - half_size, half_size, radii);
-    let aa = max(max(length(dpdx(in.local_pos)), length(dpdy(in.local_pos))), 0.75);
+    let aa = max(max(length(dpdx(in.local_pos)), length(dpdy(in.local_pos))), 1e-4);
     let shape_cov = 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, d);
     let clip_cov = eval_clip_mask(u_img.info.y, in.screen_pos);
 

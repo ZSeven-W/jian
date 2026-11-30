@@ -357,3 +357,68 @@ fn baseline_text_origin_shifts_glyphs_up_by_first_baseline() {
         "vertical shift {shift} must match first_baseline {first_baseline} within 1.0px"
     );
 }
+
+#[test]
+fn retina_2x_dpi_scale_rasterizes_2x_glyph_bitmaps_at_same_logical_size() {
+    use jian_render::{PainterSceneAdapter, SceneOp};
+    use jian_widgets::{Point2D, TextLayout};
+
+    let layout = TextLayout::single_run(
+        "Hg",
+        "",
+        16.0,
+        JianColor::rgba(255, 255, 255, 255),
+        Point2D::ZERO,
+    );
+    let origin = Point2D::new(10.0, 40.0);
+
+    let mut adapter_1x = PainterSceneAdapter::new(200, 100, 1.0);
+    adapter_1x.draw_text(&layout, origin);
+
+    let mut adapter_2x = PainterSceneAdapter::new(200, 100, 2.0);
+    adapter_2x.draw_text(&layout, origin);
+
+    let inspect = |adapter: &PainterSceneAdapter| -> (u32, u32, f32, f32) {
+        let mut total_upload_w = 0u32;
+        let mut max_upload_h = 0u32;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for op in &adapter.scene().ops {
+            if let SceneOp::AtlasSprite(sprite) = op {
+                let up = sprite.upload.as_ref().expect("glyph upload");
+                total_upload_w += up.width;
+                max_upload_h = max_upload_h.max(up.height);
+                min_x = min_x.min(sprite.rect.x);
+                max_x = max_x.max(sprite.rect.x + sprite.rect.w);
+                min_y = min_y.min(sprite.rect.y);
+                max_y = max_y.max(sprite.rect.y + sprite.rect.h);
+            }
+        }
+        assert!(total_upload_w > 0 && max_upload_h > 0, "expected glyphs");
+        (total_upload_w, max_upload_h, max_x - min_x, max_y - min_y)
+    };
+
+    let (w1, h1, lw1, lh1) = inspect(&adapter_1x);
+    let (w2, h2, lw2, lh2) = inspect(&adapter_2x);
+
+    let w_ratio = w2 as f32 / w1 as f32;
+    let h_ratio = h2 as f32 / h1 as f32;
+    assert!(
+        (1.7..=2.3).contains(&w_ratio),
+        "2x glyph upload width should scale ~2x: w1={w1}, w2={w2} (ratio={w_ratio})"
+    );
+    assert!(
+        (1.7..=2.3).contains(&h_ratio),
+        "2x glyph upload height should scale ~2x: h1={h1}, h2={h2} (ratio={h_ratio})"
+    );
+    assert!(
+        (lw2 - lw1).abs() <= 2.0,
+        "logical glyph span width must stay invariant: lw1={lw1}, lw2={lw2}"
+    );
+    assert!(
+        (lh2 - lh1).abs() <= 2.0,
+        "logical glyph span height must stay invariant: lh1={lh1}, lh2={lh2}"
+    );
+}

@@ -11,8 +11,8 @@ use jian_gpu::wgpu;
 use crate::error::RenderError;
 use crate::types::SpriteFormat;
 
-/// Default atlas dimensions (1024x1024).
-pub const DEFAULT_ATLAS_SIZE: u32 = 1024;
+/// Default atlas dimensions (2048x2048).
+pub const DEFAULT_ATLAS_SIZE: u32 = 2048;
 
 /// Cached UV region inside one atlas texture.
 #[derive(Debug, Clone, Copy)]

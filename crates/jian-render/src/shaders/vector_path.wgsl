@@ -76,7 +76,7 @@ fn eval_clip_mask(clip_id: u32, screen_pos: vec2<f32>) -> f32 {
         m0.y * screen_pos.x + m0.w * screen_pos.y + m1.y
     );
     let d = sd_rounded_box(local_p - rect.xy, rect.zw, radii);
-    let aa = max(max(length(m0.xy), length(m0.zw)), 0.75);
+    let aa = max(max(length(m0.xy), length(m0.zw)), 1e-4);
     return 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, d);
 }
 

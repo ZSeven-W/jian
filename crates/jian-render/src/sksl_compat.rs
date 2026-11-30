@@ -107,7 +107,7 @@ pub fn preprocess_sksl_to_glsl450(sksl: &str) -> Result<PreprocessedSksl, Render
     glsl.push_str("\tvec4 radii = clamp(u_frame.u_radii, vec4(0.0), vec4(max_r));\n");
     glsl.push_str("\tfloat d = jian_sd_rbox(v_local_pos - half_size, half_size, radii);\n");
     glsl.push_str(
-        "\tfloat aa = max(max(length(dFdx(v_local_pos)), length(dFdy(v_local_pos))), 0.75);\n",
+        "\tfloat aa = max(max(length(dFdx(v_local_pos)), length(dFdy(v_local_pos))), 1e-4);\n",
     );
     glsl.push_str("\tfloat cov = 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, d);\n");
     glsl.push_str("\tvec4 raw = sksl_main(v_local_pos);\n");

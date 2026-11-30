@@ -125,7 +125,23 @@ impl<'a> TextBox<'a> {
             return;
         }
 
-        let origin = self.origin(painter, rect);
+        let mut origin = self.origin(painter, rect);
+        if painter.text_origin_is_baseline() {
+            let font_size = finite_non_negative(self.font_size);
+            let metrics = painter.measure_text_metrics_family_styled(
+                self.content,
+                font_size,
+                self.font_family,
+                self.font_weight,
+                false,
+            );
+            let baseline = if metrics.baseline.is_finite() && metrics.baseline > 0.0 {
+                metrics.baseline
+            } else {
+                painter.text_ascent_family(font_size, self.font_family, self.font_weight)
+            };
+            origin.y += baseline;
+        }
         let layout = TextLayout::single_run(
             self.content,
             self.font_family,
@@ -199,6 +215,7 @@ mod tests {
     struct ProbePainter {
         measured_width: f32,
         glyph_metrics: Option<TextMetrics>,
+        baseline_origin: bool,
         measurement: Option<StyleCall>,
         draw: Option<DrawCall>,
         events: Vec<PaintEvent>,
@@ -229,6 +246,10 @@ mod tests {
         fn fill_rect(&mut self, _rect: Rect, _color: Color) {}
 
         fn stroke_rect(&mut self, _rect: Rect, _color: Color, _width: f32) {}
+
+        fn text_origin_is_baseline(&self) -> bool {
+            self.baseline_origin
+        }
 
         fn draw_text(&mut self, layout: &TextLayout, origin: Point2D) {
             let run = layout.runs().first().expect("a text box has one run");
@@ -450,5 +471,33 @@ mod tests {
             .paint(&mut nonpositive_painter, Rect::xywh(0.0, 0.0, 20.0, 20.0));
         assert!(nonpositive_painter.draw.is_none());
         assert!(nonpositive_painter.events.is_empty());
+    }
+
+    #[test]
+    fn paint_shifts_origin_by_baseline_only_when_painter_uses_baseline_origin() {
+        let metrics = TextMetrics {
+            width: 48.0,
+            line_height: 18.0,
+            baseline: 13.5,
+            ink_top: 3.0,
+            ink_bottom: 15.0,
+        };
+        let rect = Rect::xywh(12.0, 20.0, 120.0, 28.0);
+        let text_box = TextBox::new("Select")
+            .with_font_size(14.0)
+            .with_vertical_align(VerticalAlign::Center);
+
+        let mut top_painter = ProbePainter::with_glyph_metrics(metrics);
+        let expected_top = text_box.origin(&mut top_painter, rect);
+        text_box.paint(&mut top_painter, rect);
+        let top_draw = top_painter.draw.expect("top-left draw");
+        assert_eq!(top_draw.origin, expected_top);
+
+        let mut base_painter = ProbePainter::with_glyph_metrics(metrics);
+        base_painter.baseline_origin = true;
+        text_box.paint(&mut base_painter, rect);
+        let base_draw = base_painter.draw.expect("baseline draw");
+        assert_eq!(base_draw.origin.x, expected_top.x);
+        assert!((base_draw.origin.y - (expected_top.y + metrics.baseline)).abs() < 1e-4);
     }
 }

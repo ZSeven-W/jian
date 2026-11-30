@@ -86,34 +86,39 @@ impl JianTextEngine {
     }
 
     /// Shape and rasterize a [`jian_core::render::TextRun`] into GPU atlas sprites
-    /// using a top-left line-box `origin`.
+    /// using a top-left line-box `origin` at `dpi_scale = 1.0`.
     pub fn rasterize_text_run(
         &self,
         run: &TextRun,
         origin: [f32; 2],
         italic: bool,
     ) -> Vec<AtlasSpritePrimitive> {
-        self.rasterize_text_run_with_origin(run, origin, italic, false)
+        self.rasterize_text_run_with_options(run, origin, italic, false, 1.0)
     }
 
     /// Shape and rasterize a [`jian_core::render::TextRun`] into GPU atlas sprites
     /// where `origin[1]` is the first line's alphabetic baseline (Skia `draw_str`
-    /// / OpenPencil host convention).
+    /// / OpenPencil host convention) at `dpi_scale = 1.0`.
     pub fn rasterize_text_run_baseline(
         &self,
         run: &TextRun,
         origin: [f32; 2],
         italic: bool,
     ) -> Vec<AtlasSpritePrimitive> {
-        self.rasterize_text_run_with_origin(run, origin, italic, true)
+        self.rasterize_text_run_with_options(run, origin, italic, true, 1.0)
     }
 
-    fn rasterize_text_run_with_origin(
+    /// Shape and rasterize a [`jian_core::render::TextRun`] with explicit
+    /// `baseline_origin` mode and HiDPI `dpi_scale` (rasterizing glyphs at
+    /// physical `font_size * dpi_scale` while returning logical sprite rects
+    /// aligned to integer physical pixels).
+    pub fn rasterize_text_run_with_options(
         &self,
         run: &TextRun,
         origin: [f32; 2],
         italic: bool,
         baseline_origin: bool,
+        dpi_scale: f32,
     ) -> Vec<AtlasSpritePrimitive> {
         if run.content.is_empty() {
             return Vec::new();
@@ -141,6 +146,7 @@ impl JianTextEngine {
             run.align,
             origin,
             baseline_origin,
+            dpi_scale,
         )
     }
 
@@ -152,7 +158,7 @@ impl JianTextEngine {
         spans: &[TextSpan],
         origin: [f32; 2],
     ) -> Vec<AtlasSpritePrimitive> {
-        self.rasterize_text_spans_with_origin(run, spans, origin, false)
+        self.rasterize_text_spans_with_options(run, spans, origin, false, 1.0)
     }
 
     /// Shape and rasterize multi-span rich text where `origin[1]` is the first
@@ -163,18 +169,27 @@ impl JianTextEngine {
         spans: &[TextSpan],
         origin: [f32; 2],
     ) -> Vec<AtlasSpritePrimitive> {
-        self.rasterize_text_spans_with_origin(run, spans, origin, true)
+        self.rasterize_text_spans_with_options(run, spans, origin, true, 1.0)
     }
 
-    fn rasterize_text_spans_with_origin(
+    /// Shape and rasterize multi-span rich text with explicit `baseline_origin`
+    /// and HiDPI `dpi_scale`.
+    pub fn rasterize_text_spans_with_options(
         &self,
         run: &TextRun,
         spans: &[TextSpan],
         origin: [f32; 2],
         baseline_origin: bool,
+        dpi_scale: f32,
     ) -> Vec<AtlasSpritePrimitive> {
         if spans.is_empty() {
-            return self.rasterize_text_run_with_origin(run, origin, false, baseline_origin);
+            return self.rasterize_text_run_with_options(
+                run,
+                origin,
+                false,
+                baseline_origin,
+                dpi_scale,
+            );
         }
         let styled: Vec<StyledRun<'_>> = spans
             .iter()
@@ -204,6 +219,7 @@ impl JianTextEngine {
             run.align,
             origin,
             baseline_origin,
+            dpi_scale,
         )
     }
 
@@ -371,7 +387,13 @@ impl JianTextEngine {
         align: CoreTextAlign,
         origin: [f32; 2],
         baseline_origin: bool,
+        dpi_scale: f32,
     ) -> Vec<AtlasSpritePrimitive> {
+        let scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+            dpi_scale.clamp(1.0, 4.0)
+        } else {
+            1.0
+        };
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
@@ -406,14 +428,15 @@ impl JianTextEngine {
         for line in layout.lines() {
             for (run_idx, shaped_run) in line.runs.iter().enumerate() {
                 let run_color = span_colors.get(run_idx).copied().unwrap_or(default_color);
+                let phys_font_size = shaped_run.font_size * scale;
 
                 for g in &shaped_run.glyphs {
-                    let abs_x = origin[0] + g.x;
-                    let (pixel_x, bin) = SubpixelBin::from_position(abs_x);
+                    let abs_x_phys = (origin[0] + g.x) * scale;
+                    let (pixel_x, bin) = SubpixelBin::from_position(abs_x_phys);
                     let req = RasterRequest {
                         font: &shaped_run.font,
                         glyph_id: g.id,
-                        font_size: shaped_run.font_size,
+                        font_size: phys_font_size,
                         subpixel_bin: bin,
                         normalized_coords: &shaped_run.normalized_coords,
                         synthetic_bold: shaped_run.synthetic_bold,
@@ -453,8 +476,11 @@ impl JianTextEngine {
                         continue;
                     };
 
-                    let draw_x = pixel_x as f32 + glyph.left as f32;
-                    let draw_y = (origin[1] + g.y + y_shift - glyph.top as f32).round();
+                    let draw_x = (pixel_x as f32 + glyph.left as f32) / scale;
+                    let draw_y =
+                        ((origin[1] + g.y + y_shift) * scale - glyph.top as f32).round() / scale;
+                    let draw_w = glyph.width as f32 / scale;
+                    let draw_h = glyph.height as f32 / scale;
                     let tint = match glyph.format {
                         SpriteFormat::AlphaR8 => run_color,
                         // Color emoji keeps its authored RGBA channels, modulated only by opacity.
@@ -463,7 +489,7 @@ impl JianTextEngine {
 
                     sprites.push(AtlasSpritePrimitive {
                         key: key_u64,
-                        rect: RectF::new(draw_x, draw_y, glyph.width as f32, glyph.height as f32),
+                        rect: RectF::new(draw_x, draw_y, draw_w, draw_h),
                         color: tint,
                         format: glyph.format,
                         upload: Some(AtlasUpload {

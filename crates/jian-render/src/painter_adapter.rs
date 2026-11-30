@@ -141,12 +141,14 @@ impl Painter for PainterSceneAdapter {
                     Color4::from_jian_color(run.color),
                     run_origin,
                 )
-            } else if self.baseline_text_origin {
-                self.text_engine
-                    .rasterize_text_run_baseline(run, run_origin, layout.italic())
             } else {
-                self.text_engine
-                    .rasterize_text_run(run, run_origin, layout.italic())
+                self.text_engine.rasterize_text_run_with_options(
+                    run,
+                    run_origin,
+                    layout.italic(),
+                    self.baseline_text_origin,
+                    self.dpi_scale,
+                )
             };
             for sprite in sprites {
                 self.scene.push_sprite(sprite);
