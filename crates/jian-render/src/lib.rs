@@ -29,6 +29,7 @@ pub mod gradient_atlas;
 pub mod image_cache;
 pub mod offscreen;
 pub mod painter_adapter;
+mod painter_adapter_helpers;
 pub mod path_aa_fringe;
 pub mod path_cache;
 pub mod pipeline_types;

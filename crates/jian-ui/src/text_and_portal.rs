@@ -166,7 +166,18 @@ impl Element for TextElement {
         )
         .with_font_weight(self.font_weight)
         .with_italic(self.italic);
-        painter.draw_text(&layout, bounds.origin);
+        let mut draw_origin = bounds.origin;
+        if painter.text_origin_is_baseline() {
+            draw_origin.y += painter.text_first_baseline(&jian_widgets::TextBaselineRequest {
+                text: &self.content,
+                font_family: &self.font_family,
+                font_size: self.font_size,
+                font_weight: self.font_weight,
+                italic: self.italic,
+                line_height: 0.0,
+            });
+        }
+        painter.draw_text(&layout, draw_origin);
     }
 }
 

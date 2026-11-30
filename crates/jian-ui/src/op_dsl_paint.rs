@@ -332,7 +332,18 @@ fn paint_text_run(painter: &mut dyn Painter, run: &TextRun) {
         Point2D::ZERO,
     )
     .with_font_weight(run.font_weight);
-    painter.draw_text(&layout, Point2D::new(run.origin.x, run.origin.y));
+    let mut draw_origin = Point2D::new(run.origin.x, run.origin.y);
+    if painter.text_origin_is_baseline() {
+        draw_origin.y += painter.text_first_baseline(&jian_widgets::TextBaselineRequest {
+            text: &run.content,
+            font_family: &run.font_family,
+            font_size: run.font_size,
+            font_weight: run.font_weight,
+            italic: false,
+            line_height: 0.0,
+        });
+    }
+    painter.draw_text(&layout, draw_origin);
 }
 
 fn to_widget_rect(r: jian_core::geometry::Rect) -> Rect {

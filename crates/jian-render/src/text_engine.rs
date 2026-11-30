@@ -85,12 +85,35 @@ impl JianTextEngine {
         }
     }
 
-    /// Shape and rasterize a [`jian_core::render::TextRun`] into GPU atlas sprites.
+    /// Shape and rasterize a [`jian_core::render::TextRun`] into GPU atlas sprites
+    /// using a top-left line-box `origin`.
     pub fn rasterize_text_run(
         &self,
         run: &TextRun,
         origin: [f32; 2],
         italic: bool,
+    ) -> Vec<AtlasSpritePrimitive> {
+        self.rasterize_text_run_with_origin(run, origin, italic, false)
+    }
+
+    /// Shape and rasterize a [`jian_core::render::TextRun`] into GPU atlas sprites
+    /// where `origin[1]` is the first line's alphabetic baseline (Skia `draw_str`
+    /// / OpenPencil host convention).
+    pub fn rasterize_text_run_baseline(
+        &self,
+        run: &TextRun,
+        origin: [f32; 2],
+        italic: bool,
+    ) -> Vec<AtlasSpritePrimitive> {
+        self.rasterize_text_run_with_origin(run, origin, italic, true)
+    }
+
+    fn rasterize_text_run_with_origin(
+        &self,
+        run: &TextRun,
+        origin: [f32; 2],
+        italic: bool,
+        baseline_origin: bool,
     ) -> Vec<AtlasSpritePrimitive> {
         if run.content.is_empty() {
             return Vec::new();
@@ -117,18 +140,41 @@ impl JianTextEngine {
             max_width,
             run.align,
             origin,
+            baseline_origin,
         )
     }
 
-    /// Shape and rasterize multi-span rich text (`RenderBackend::draw_text_runs`).
+    /// Shape and rasterize multi-span rich text (`RenderBackend::draw_text_runs`)
+    /// using a top-left line-box `origin`.
     pub fn rasterize_text_spans(
         &self,
         run: &TextRun,
         spans: &[TextSpan],
         origin: [f32; 2],
     ) -> Vec<AtlasSpritePrimitive> {
+        self.rasterize_text_spans_with_origin(run, spans, origin, false)
+    }
+
+    /// Shape and rasterize multi-span rich text where `origin[1]` is the first
+    /// line's alphabetic baseline.
+    pub fn rasterize_text_spans_baseline(
+        &self,
+        run: &TextRun,
+        spans: &[TextSpan],
+        origin: [f32; 2],
+    ) -> Vec<AtlasSpritePrimitive> {
+        self.rasterize_text_spans_with_origin(run, spans, origin, true)
+    }
+
+    fn rasterize_text_spans_with_origin(
+        &self,
+        run: &TextRun,
+        spans: &[TextSpan],
+        origin: [f32; 2],
+        baseline_origin: bool,
+    ) -> Vec<AtlasSpritePrimitive> {
         if spans.is_empty() {
-            return self.rasterize_text_run(run, origin, false);
+            return self.rasterize_text_run_with_origin(run, origin, false, baseline_origin);
         }
         let styled: Vec<StyledRun<'_>> = spans
             .iter()
@@ -157,6 +203,7 @@ impl JianTextEngine {
             max_width,
             run.align,
             origin,
+            baseline_origin,
         )
     }
 
@@ -314,6 +361,7 @@ impl JianTextEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn shape_and_rasterize_styled(
         &self,
         runs: &[StyledRun<'_>],
@@ -322,6 +370,7 @@ impl JianTextEngine {
         max_width: Option<f32>,
         align: CoreTextAlign,
         origin: [f32; 2],
+        baseline_origin: bool,
     ) -> Vec<AtlasSpritePrimitive> {
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
@@ -345,6 +394,12 @@ impl JianTextEngine {
             quantize: false,
         };
         let layout = shaper.shape(font_system, &spec);
+        let first_baseline = layout.first_baseline();
+        let y_shift = if baseline_origin && first_baseline.is_finite() && first_baseline > 0.0 {
+            -first_baseline
+        } else {
+            0.0
+        };
         let default_color = span_colors.first().copied().unwrap_or(Color4::BLACK);
         let mut sprites = Vec::new();
 
@@ -399,7 +454,7 @@ impl JianTextEngine {
                     };
 
                     let draw_x = pixel_x as f32 + glyph.left as f32;
-                    let draw_y = (origin[1] + g.y - glyph.top as f32).round();
+                    let draw_y = (origin[1] + g.y + y_shift - glyph.top as f32).round();
                     let tint = match glyph.format {
                         SpriteFormat::AlphaR8 => run_color,
                         // Color emoji keeps its authored RGBA channels, modulated only by opacity.

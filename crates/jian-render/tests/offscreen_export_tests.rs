@@ -290,3 +290,70 @@ fn fullscreen_opaque_rect_and_clip_have_full_alpha_at_bottom_right_corners() {
     let opaque_count = px.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count();
     assert_eq!(opaque_count, 160 * 128);
 }
+
+#[test]
+fn baseline_text_origin_shifts_glyphs_up_by_first_baseline() {
+    use jian_render::{PainterSceneAdapter, SceneOp};
+    use jian_widgets::{Point2D, TextBaselineRequest, TextLayout};
+
+    let layout = TextLayout::single_run(
+        "Hg",
+        "",
+        16.0,
+        JianColor::rgba(255, 255, 255, 255),
+        Point2D::ZERO,
+    );
+    let origin = Point2D::new(10.0, 40.0);
+
+    let mut top_adapter = PainterSceneAdapter::new(200, 100, 1.0);
+    assert!(!top_adapter.text_origin_is_baseline());
+    assert!(!top_adapter.baseline_text_origin());
+    let first_baseline = top_adapter.text_first_baseline(&TextBaselineRequest {
+        text: "Hg",
+        font_family: "",
+        font_size: 16.0,
+        font_weight: 400,
+        italic: false,
+        line_height: 0.0,
+    });
+    assert!(
+        first_baseline > 8.0,
+        "expected positive baseline, got {first_baseline}"
+    );
+    top_adapter.draw_text(&layout, origin);
+
+    let mut base_adapter = PainterSceneAdapter::new(200, 100, 1.0).with_baseline_text_origin(true);
+    assert!(base_adapter.text_origin_is_baseline());
+    assert!(base_adapter.baseline_text_origin());
+    base_adapter.draw_text(&layout, origin);
+
+    let sprite_y_bounds = |adapter: &PainterSceneAdapter| -> (f32, f32) {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for op in &adapter.scene().ops {
+            if let SceneOp::AtlasSprite(sprite) = op {
+                min_y = min_y.min(sprite.rect.y);
+                max_y = max_y.max(sprite.rect.y + sprite.rect.h);
+            }
+        }
+        assert!(min_y.is_finite() && max_y.is_finite(), "expected glyphs");
+        (min_y, max_y)
+    };
+
+    let (top_min_y, _top_max_y) = sprite_y_bounds(&top_adapter);
+    let (base_min_y, base_max_y) = sprite_y_bounds(&base_adapter);
+
+    assert!(
+        top_min_y >= 39.0,
+        "top-left origin should place glyphs below y=40, got min_y={top_min_y}"
+    );
+    assert!(
+        base_min_y < 34.0 && base_max_y >= 38.0,
+        "baseline origin should place glyphs around baseline y=40, got [{base_min_y}, {base_max_y}]"
+    );
+    let shift = top_min_y - base_min_y;
+    assert!(
+        (shift - first_baseline).abs() <= 1.0,
+        "vertical shift {shift} must match first_baseline {first_baseline} within 1.0px"
+    );
+}

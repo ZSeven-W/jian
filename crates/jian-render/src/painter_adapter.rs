@@ -9,17 +9,13 @@ use jian_widgets::{
     TextBaselineRequest, TextLayout, TextMetrics,
 };
 
-use crate::backend_adapter::classify_shader_source;
-use crate::path_cache::{parse_svg_path_in_rect, parse_svg_path_scaled, polygon_segments};
+use crate::path_cache::parse_svg_path_in_rect;
 use crate::scene::RenderScene;
 use crate::text_engine::JianTextEngine;
 use crate::text_fallback::TextRasterizer;
 use crate::types::{
-    Affine2D, BlendMode, ClipShape, Color4, CornerRadii, CustomShaderPrimitive, FillRule,
-    GradientStopF, ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, LinePrimitive,
-    LinearGradientDef, MaskMode, MeshGradientPrimitive, QuadFill, RadialGradientDef, RectF,
-    SdfQuadPrimitive, ShaderUniformBinding, ShadowKind, ShadowPrimitive, StrokeCap, StrokeStyle,
-    VectorPathPrimitive,
+    Affine2D, BlendMode, ClipShape, Color4, CornerRadii, FillRule, LinePrimitive, MaskMode,
+    QuadFill, RectF, SdfQuadPrimitive, StrokeCap,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,13 +26,14 @@ enum FrameStackEntry {
 
 /// Immediate-mode [`Painter`] adapter targeting [`RenderScene`].
 pub struct PainterSceneAdapter {
-    scene: RenderScene,
+    pub(crate) scene: RenderScene,
     width: u32,
     height: u32,
     dpi_scale: f32,
     stack: Vec<FrameStackEntry>,
     text_engine: Arc<JianTextEngine>,
     custom_rasterizer: Option<Box<dyn TextRasterizer>>,
+    baseline_text_origin: bool,
 }
 
 impl PainterSceneAdapter {
@@ -49,6 +46,7 @@ impl PainterSceneAdapter {
             stack: Vec::new(),
             text_engine: Arc::new(JianTextEngine::new()),
             custom_rasterizer: None,
+            baseline_text_origin: false,
         }
     }
 
@@ -60,6 +58,25 @@ impl PainterSceneAdapter {
     pub fn with_text_rasterizer(mut self, rasterizer: Box<dyn TextRasterizer>) -> Self {
         self.custom_rasterizer = Some(rasterizer);
         self
+    }
+
+    /// Configure whether [`Painter::draw_text`] interprets `origin.y` as the
+    /// alphabetic baseline (`true`, Skia `draw_str` / OpenPencil host convention)
+    /// rather than the line-box top (`false`, default).
+    pub fn with_baseline_text_origin(mut self, enabled: bool) -> Self {
+        self.baseline_text_origin = enabled;
+        self
+    }
+
+    /// Update whether [`Painter::draw_text`] interprets `origin.y` as the
+    /// alphabetic baseline.
+    pub fn set_baseline_text_origin(&mut self, enabled: bool) {
+        self.baseline_text_origin = enabled;
+    }
+
+    /// Whether [`Painter::draw_text`] interprets `origin.y` as the alphabetic baseline.
+    pub fn baseline_text_origin(&self) -> bool {
+        self.baseline_text_origin
     }
 
     pub fn text_engine(&self) -> &Arc<JianTextEngine> {
@@ -80,27 +97,6 @@ impl PainterSceneAdapter {
 
     pub fn take_scene(&mut self) -> RenderScene {
         std::mem::take(&mut self.scene)
-    }
-
-    fn emit_path_fill(
-        &mut self,
-        segments: Vec<crate::types::PathSeg>,
-        fill: QuadFill,
-        even_odd: bool,
-        bounds: Option<RectF>,
-    ) {
-        self.scene.push_path(VectorPathPrimitive {
-            segments,
-            fill,
-            fill_rule: if even_odd {
-                FillRule::EvenOdd
-            } else {
-                FillRule::NonZero
-            },
-            stroke: None,
-            opacity: 1.0,
-            gradient_bounds: bounds,
-        });
     }
 }
 
@@ -128,6 +124,10 @@ impl Painter for PainterSceneAdapter {
         self.stroke_round_rect_per_corner(rect, [0.0; 4], color, width);
     }
 
+    fn text_origin_is_baseline(&self) -> bool {
+        self.baseline_text_origin
+    }
+
     fn draw_text(&mut self, layout: &TextLayout, origin: Point2D) {
         for run in layout.runs() {
             let run_origin = [origin.x + run.origin.x, origin.y + run.origin.y];
@@ -141,6 +141,9 @@ impl Painter for PainterSceneAdapter {
                     Color4::from_jian_color(run.color),
                     run_origin,
                 )
+            } else if self.baseline_text_origin {
+                self.text_engine
+                    .rasterize_text_run_baseline(run, run_origin, layout.italic())
             } else {
                 self.text_engine
                     .rasterize_text_run(run, run_origin, layout.italic())
@@ -243,20 +246,11 @@ impl Painter for PainterSceneAdapter {
     }
 
     fn stroke_svg_path(&mut self, d: &str, top_left: Point2D, size: f32, color: Color, width: f32) {
-        if let Ok(segments) = parse_svg_path_scaled(d, [top_left.x, top_left.y], size, 24.0) {
-            self.scene.push_path(VectorPathPrimitive {
-                segments,
-                fill: QuadFill::None,
-                fill_rule: FillRule::NonZero,
-                stroke: Some(StrokeStyle::simple(Color4::from_widget_color(color), width)),
-                opacity: 1.0,
-                gradient_bounds: None,
-            });
-        }
+        self.emit_svg_path_stroke(d, top_left, size, color, width);
     }
 
     fn fill_svg_path(&mut self, d: &str, top_left: Point2D, size: f32, viewbox: f32, color: Color) {
-        self.fill_svg_path_with_fill_rule(d, top_left, size, viewbox, color, false);
+        self.emit_svg_path_fill(d, top_left, size, viewbox, color, false);
     }
 
     fn fill_svg_path_with_fill_rule(
@@ -268,18 +262,11 @@ impl Painter for PainterSceneAdapter {
         color: Color,
         even_odd: bool,
     ) {
-        if let Ok(segments) = parse_svg_path_scaled(d, [top_left.x, top_left.y], size, viewbox) {
-            self.emit_path_fill(
-                segments,
-                QuadFill::Solid(Color4::from_widget_color(color)),
-                even_odd,
-                None,
-            );
-        }
+        self.emit_svg_path_fill(d, top_left, size, viewbox, color, even_odd);
     }
 
     fn fill_svg_path_in_rect(&mut self, d: &str, rect: Rect, color: Color) {
-        self.fill_svg_path_in_rect_with_fill_rule(d, rect, color, false);
+        self.emit_svg_path_in_rect_fill(d, rect, color, false);
     }
 
     fn fill_svg_path_in_rect_with_fill_rule(
@@ -289,29 +276,11 @@ impl Painter for PainterSceneAdapter {
         color: Color,
         even_odd: bool,
     ) {
-        let r = RectF::from_widget(rect);
-        if let Ok(segments) = parse_svg_path_in_rect(d, r) {
-            self.emit_path_fill(
-                segments,
-                QuadFill::Solid(Color4::from_widget_color(color)),
-                even_odd,
-                Some(r),
-            );
-        }
+        self.emit_svg_path_in_rect_fill(d, rect, color, even_odd);
     }
 
     fn stroke_svg_path_in_rect(&mut self, d: &str, rect: Rect, color: Color, width: f32) {
-        let r = RectF::from_widget(rect);
-        if let Ok(segments) = parse_svg_path_in_rect(d, r) {
-            self.scene.push_path(VectorPathPrimitive {
-                segments,
-                fill: QuadFill::None,
-                fill_rule: FillRule::NonZero,
-                stroke: Some(StrokeStyle::simple(Color4::from_widget_color(color), width)),
-                opacity: 1.0,
-                gradient_bounds: Some(r),
-            });
-        }
+        self.emit_svg_path_in_rect_stroke(d, rect, color, width);
     }
 
     fn fill_svg_path_in_rect_linear_gradient(
@@ -322,9 +291,7 @@ impl Painter for PainterSceneAdapter {
         angle_deg: f32,
         opacity: f32,
     ) {
-        self.fill_svg_path_in_rect_linear_gradient_with_fill_rule(
-            d, rect, stops, angle_deg, opacity, false,
-        );
+        self.emit_svg_path_linear_gradient(d, rect, stops, angle_deg, opacity, false);
     }
 
     fn fill_svg_path_in_rect_linear_gradient_with_fill_rule(
@@ -336,15 +303,7 @@ impl Painter for PainterSceneAdapter {
         opacity: f32,
         even_odd: bool,
     ) {
-        let r = RectF::from_widget(rect);
-        if let Ok(segments) = parse_svg_path_in_rect(d, r) {
-            let fill = QuadFill::LinearGradient(LinearGradientDef {
-                angle_deg,
-                stops: convert_stops(stops),
-                opacity,
-            });
-            self.emit_path_fill(segments, fill, even_odd, Some(r));
-        }
+        self.emit_svg_path_linear_gradient(d, rect, stops, angle_deg, opacity, even_odd);
     }
 
     fn fill_inner_shadow_svg_path(
@@ -371,18 +330,7 @@ impl Painter for PainterSceneAdapter {
         color: Color,
         even_odd: bool,
     ) {
-        self.scene.save();
-        self.clip_svg_path_in_rect(d, rect, even_odd);
-        self.scene.push_shadow(ShadowPrimitive {
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii::ZERO,
-            color: Color4::from_widget_color(color),
-            offset: [offset_x, offset_y],
-            blur_sigma: (blur * 0.5).max(0.0),
-            spread: 0.0,
-            kind: ShadowKind::Inner,
-        });
-        self.scene.restore();
+        self.emit_inner_shadow_svg_path(d, rect, offset_x, offset_y, blur, color, even_odd);
     }
 
     fn fill_svg_path_in_rect_radial_gradient(
@@ -418,29 +366,20 @@ impl Painter for PainterSceneAdapter {
         opacity: f32,
         even_odd: bool,
     ) {
-        let r = RectF::from_widget(rect);
-        if let Ok(segments) = parse_svg_path_in_rect(d, r) {
-            let fill = QuadFill::RadialGradient(RadialGradientDef {
-                cx: cx_frac,
-                cy: cy_frac,
-                radius: radius_frac,
-                stops: convert_stops(stops),
-                opacity,
-            });
-            self.emit_path_fill(segments, fill, even_odd, Some(r));
-        }
+        self.emit_svg_path_radial_gradient(
+            d,
+            rect,
+            stops,
+            cx_frac,
+            cy_frac,
+            radius_frac,
+            opacity,
+            even_odd,
+        );
     }
 
     fn fill_drop_shadow(&mut self, rect: Rect, radius: f32, blur: f32, color: Color) {
-        self.scene.push_shadow(ShadowPrimitive {
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii::uniform(radius),
-            color: Color4::from_widget_color(color),
-            offset: [0.0, 0.0],
-            blur_sigma: (blur * 0.5).max(0.0),
-            spread: 0.0,
-            kind: ShadowKind::Drop,
-        });
+        self.emit_drop_shadow(rect, radius, blur, color);
     }
 
     fn push_blur_layer(&mut self, sigma: f32) {
@@ -490,16 +429,7 @@ impl Painter for PainterSceneAdapter {
     }
 
     fn fill_polygon(&mut self, points: &[Point2D], color: Color) {
-        if points.len() < 3 {
-            return;
-        }
-        let pts: Vec<[f32; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-        self.emit_path_fill(
-            polygon_segments(&pts),
-            QuadFill::Solid(Color4::from_widget_color(color)),
-            false,
-            None,
-        );
+        self.emit_polygon_fill(points, color);
     }
 
     fn draw_image_thumb(&mut self, rect: Rect, image_id: u64, jpeg: &[u8]) {
@@ -615,28 +545,18 @@ impl Painter for PainterSceneAdapter {
         _original_size: Option<[f32; 2]>,
         tile_scale: f32,
     ) {
-        let needs_blend = blend_mode != ImageBlendMode::Normal;
-        if needs_blend {
-            self.scene.push_composite_layer(
-                Some(RectF::from_widget(rect)),
-                1.0,
-                BlendMode::from(blend_mode),
-            );
-        }
-        self.scene.push_image(ImageQuadPrimitive {
-            cache_key: format!("img:{image_id:016x}"),
-            encoded_bytes: Some(Arc::new(encoded.to_vec())),
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii::uniform(corner_radius),
-            mode: ImageFitMode::from(mode),
-            uv_transform: transform.map(Affine2D),
-            tile_scale: tile_scale.max(0.01),
-            adjustments: ImageColorAdjustments::from(adjustments),
-            opacity: opacity.clamp(0.0, 1.0),
-        });
-        if needs_blend {
-            self.scene.pop_layer();
-        }
+        self.emit_image_quad(
+            rect,
+            image_id,
+            encoded,
+            mode,
+            adjustments,
+            opacity,
+            corner_radius,
+            transform,
+            blend_mode,
+            tile_scale,
+        );
     }
 
     fn fill_round_rect_linear_gradient(
@@ -647,13 +567,7 @@ impl Painter for PainterSceneAdapter {
         angle_deg: f32,
         opacity: f32,
     ) {
-        self.fill_round_rect_linear_gradient_per_corner(
-            rect,
-            [radius; 4],
-            stops,
-            angle_deg,
-            opacity,
-        );
+        self.emit_sdf_linear_gradient(rect, [radius; 4], stops, angle_deg, opacity);
     }
 
     fn fill_round_rect_linear_gradient_per_corner(
@@ -664,18 +578,7 @@ impl Painter for PainterSceneAdapter {
         angle_deg: f32,
         opacity: f32,
     ) {
-        self.scene.push_sdf_quad(SdfQuadPrimitive {
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii(radii),
-            fill: QuadFill::LinearGradient(LinearGradientDef {
-                angle_deg,
-                stops: convert_stops(stops),
-                opacity,
-            }),
-            stroke_color: Color4::TRANSPARENT,
-            stroke_width: 0.0,
-            opacity: 1.0,
-        });
+        self.emit_sdf_linear_gradient(rect, radii, stops, angle_deg, opacity);
     }
 
     fn fill_round_rect_radial_gradient(
@@ -688,7 +591,7 @@ impl Painter for PainterSceneAdapter {
         radius_frac: f32,
         opacity: f32,
     ) {
-        self.fill_round_rect_radial_gradient_per_corner(
+        self.emit_sdf_radial_gradient(
             rect,
             [radius; 4],
             stops,
@@ -709,20 +612,7 @@ impl Painter for PainterSceneAdapter {
         radius_frac: f32,
         opacity: f32,
     ) {
-        self.scene.push_sdf_quad(SdfQuadPrimitive {
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii(radii),
-            fill: QuadFill::RadialGradient(RadialGradientDef {
-                cx: cx_frac,
-                cy: cy_frac,
-                radius: radius_frac,
-                stops: convert_stops(stops),
-                opacity,
-            }),
-            stroke_color: Color4::TRANSPARENT,
-            stroke_width: 0.0,
-            opacity: 1.0,
-        });
+        self.emit_sdf_radial_gradient(rect, radii, stops, cx_frac, cy_frac, radius_frac, opacity);
     }
 
     fn fill_round_rect_mesh_gradient(
@@ -734,14 +624,7 @@ impl Painter for PainterSceneAdapter {
         colors: &[Color],
         opacity: f32,
     ) {
-        self.fill_round_rect_mesh_gradient_per_corner(
-            rect,
-            [radius; 4],
-            rows,
-            cols,
-            colors,
-            opacity,
-        );
+        self.emit_mesh_gradient(rect, [radius; 4], rows, cols, colors, opacity);
     }
 
     fn fill_round_rect_mesh_gradient_per_corner(
@@ -753,18 +636,7 @@ impl Painter for PainterSceneAdapter {
         colors: &[Color],
         opacity: f32,
     ) {
-        self.scene.push_mesh_gradient(MeshGradientPrimitive {
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii(radii),
-            rows,
-            cols,
-            colors: colors
-                .iter()
-                .copied()
-                .map(Color4::from_widget_color)
-                .collect(),
-            opacity,
-        });
+        self.emit_mesh_gradient(rect, radii, rows, cols, colors, opacity);
     }
 
     fn fill_round_rect_shader(
@@ -776,14 +648,7 @@ impl Painter for PainterSceneAdapter {
         opacity: f32,
         fallback: Color,
     ) {
-        self.fill_round_rect_shader_per_corner(
-            rect,
-            [radius; 4],
-            sksl,
-            uniforms,
-            opacity,
-            fallback,
-        );
+        self.emit_custom_shader(rect, [radius; 4], sksl, uniforms, opacity, fallback);
     }
 
     fn fill_round_rect_shader_per_corner(
@@ -795,20 +660,7 @@ impl Painter for PainterSceneAdapter {
         opacity: f32,
         fallback: Color,
     ) {
-        self.scene.push_custom_shader(CustomShaderPrimitive {
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii(radii),
-            source: classify_shader_source(sksl),
-            uniforms: uniforms
-                .iter()
-                .map(|(name, vals)| ShaderUniformBinding {
-                    name: (*name).to_string(),
-                    values: vals.to_vec(),
-                })
-                .collect(),
-            opacity,
-            fallback: Color4::from_widget_color(fallback),
-        });
+        self.emit_custom_shader(rect, radii, sksl, uniforms, opacity, fallback);
     }
 
     fn save(&mut self) {
@@ -911,14 +763,4 @@ impl Painter for PainterSceneAdapter {
         self.text_engine
             .measure_text_metrics(text, font_size, family, weight, italic)
     }
-}
-
-fn convert_stops(stops: &[(f32, Color)]) -> Vec<GradientStopF> {
-    stops
-        .iter()
-        .map(|(off, c)| GradientStopF {
-            offset: *off,
-            color: Color4::from_widget_color(*c),
-        })
-        .collect()
 }

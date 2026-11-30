@@ -1,188 +1,9 @@
 //! Platform-neutral painter contract for immediate-mode widgets.
 
 use crate::geometry::{fold_alpha, Color, Point2D, Rect};
-use jian_core::render::{TextAlign, TextRun};
-
-/// Text layout passed through to a backend-owned text renderer.
-#[derive(Debug, Clone)]
-pub struct TextLayout {
-    runs: Vec<TextRun>,
-    italic: bool,
-}
-
-/// Inputs used to locate the first alphabetic baseline inside a text line.
-///
-/// `line_height` is the authored multiplier (`0` means backend default).
-/// Including the actual line text lets a backend resolve the same fallback
-/// face used for CJK/emoji paint instead of sampling an unrelated Latin glyph.
-#[derive(Debug, Clone, Copy)]
-pub struct TextBaselineRequest<'a> {
-    pub text: &'a str,
-    pub font_family: &'a str,
-    pub font_size: f32,
-    pub font_weight: u16,
-    pub italic: bool,
-    pub line_height: f32,
-}
-
-/// One shaped line's geometry relative to the top-left paragraph origin.
-///
-/// `ink_top` and `ink_bottom` describe the visible glyph bounds, while
-/// `baseline` and `line_height` describe the paragraph line box. Keeping both
-/// lets controls optically center glyphs without changing top-aligned text
-/// blocks into baseline-positioned content.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextMetrics {
-    pub width: f32,
-    pub line_height: f32,
-    pub baseline: f32,
-    pub ink_top: f32,
-    pub ink_bottom: f32,
-}
-
-impl TextMetrics {
-    pub const fn line_box(width: f32, line_height: f32) -> Self {
-        Self {
-            width,
-            line_height,
-            baseline: line_height,
-            ink_top: 0.0,
-            ink_bottom: line_height,
-        }
-    }
-
-    pub fn ink_center(self) -> Option<f32> {
-        (self.ink_top.is_finite() && self.ink_bottom.is_finite() && self.ink_bottom >= self.ink_top)
-            .then_some((self.ink_top + self.ink_bottom) * 0.5)
-    }
-}
-
-/// Raster image placement mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ImageDrawMode {
-    #[default]
-    Fill,
-    Fit,
-    Crop,
-    Tile,
-    Stretch,
-}
-
-/// Compositing mode applied to an isolated paint layer or raster image.
-///
-/// `Normal` preserves the historical source-over behaviour. The remaining
-/// variants mirror the blend modes supported by the canonical `.op` schema
-/// and map directly onto Skia / CanvasKit paint modes in host backends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ImageBlendMode {
-    #[default]
-    Normal,
-    Darken,
-    Multiply,
-    Screen,
-    Overlay,
-    Lighten,
-    Difference,
-    Hue,
-    Saturation,
-    Color,
-    Luminosity,
-    SoftLight,
-    ColorDodge,
-    ColorBurn,
-    HardLight,
-    Exclusion,
-}
-
-/// Per-image adjustment values in the UI slider range `[-100, 100]`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct ImageAdjustments {
-    pub exposure: f32,
-    pub contrast: f32,
-    pub saturation: f32,
-    pub temperature: f32,
-    pub tint: f32,
-    pub highlights: f32,
-    pub shadows: f32,
-}
-
-impl ImageAdjustments {
-    pub fn is_neutral(self) -> bool {
-        self.exposure == 0.0
-            && self.contrast == 0.0
-            && self.saturation == 0.0
-            && self.temperature == 0.0
-            && self.tint == 0.0
-            && self.highlights == 0.0
-            && self.shadows == 0.0
-    }
-}
-
-impl TextLayout {
-    /// Creates one text run whose `origin` is a top-left offset from the
-    /// top-left `origin` later passed to [`Painter::draw_text`]. Backends are
-    /// responsible for deriving the font baseline from that top-left point.
-    pub fn single_run(
-        content: &str,
-        font_family: &str,
-        font_size: f32,
-        color: jian_core::scene::Color,
-        origin: Point2D,
-    ) -> Self {
-        let run = TextRun {
-            content: content.to_string(),
-            font_family: font_family.to_string(),
-            font_size,
-            font_weight: 400,
-            color,
-            origin: jian_core::geometry::Point::new(origin.x, origin.y),
-            max_width: 0.0,
-            align: TextAlign::Start,
-            line_height: 0.0,
-        };
-        Self {
-            runs: vec![run],
-            italic: false,
-        }
-    }
-
-    pub fn runs(&self) -> &[TextRun] {
-        &self.runs
-    }
-
-    pub fn with_font_weight(mut self, weight: u16) -> Self {
-        for r in &mut self.runs {
-            r.font_weight = weight;
-        }
-        self
-    }
-
-    pub fn with_italic(mut self, italic: bool) -> Self {
-        self.italic = italic;
-        self
-    }
-
-    pub fn italic(&self) -> bool {
-        self.italic
-    }
-
-    pub fn translated(&self, offset: Point2D) -> Self {
-        let runs = self
-            .runs
-            .iter()
-            .map(|r| {
-                let mut r2 = r.clone();
-                r2.origin =
-                    jian_core::geometry::Point::new(r.origin.x + offset.x, r.origin.y + offset.y);
-                r2
-            })
-            .collect();
-        Self {
-            runs,
-            italic: self.italic,
-        }
-    }
-}
+pub use crate::painter_types::{
+    ImageAdjustments, ImageBlendMode, ImageDrawMode, TextBaselineRequest, TextLayout, TextMetrics,
+};
 
 /// Backend abstraction used by cross-platform widgets.
 pub trait Painter {
@@ -191,8 +12,15 @@ pub trait Painter {
 
     fn fill_rect(&mut self, rect: Rect, color: Color);
     fn stroke_rect(&mut self, rect: Rect, color: Color, width: f32);
+    /// Returns `true` when [`Painter::draw_text`] interprets `origin.y` as
+    /// the alphabetic baseline (Skia `draw_str` / OpenPencil host convention)
+    /// rather than the line-box top. Defaults to `false` (top-left).
+    fn text_origin_is_baseline(&self) -> bool {
+        false
+    }
     /// Draws `layout` relative to the top-left `origin`; `origin.y` is not a
-    /// font baseline. Individual run origins are top-left offsets from it.
+    /// font baseline unless [`Painter::text_origin_is_baseline`] returns `true`.
+    /// Individual run origins are offsets from `origin`.
     fn draw_text(&mut self, layout: &TextLayout, origin: Point2D);
     fn clip_rect(&mut self, rect: Rect);
 
