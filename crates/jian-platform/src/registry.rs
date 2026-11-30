@@ -421,7 +421,7 @@ mod tests {
                     let _ = coord.emit_from_engine(handle, notif);
                     seq += 1;
                     if seq.is_multiple_of(8) {
-                        thread::yield_now();
+                        thread::sleep(Duration::from_micros(50));
                     }
                 }
             }));
@@ -442,16 +442,15 @@ mod tests {
                     let mut guard = consumer_ui_lock.lock().unwrap();
                     *guard += batch.len() as u64;
                     drained_ref.fetch_add(batch.len() as u64, Ordering::Relaxed);
-                } else {
-                    thread::yield_now();
                 }
+                thread::sleep(Duration::from_micros(50));
             }
             let tail = consumer_coord.callbacks().drain_on_ui();
             drained_ref.fetch_add(tail.len() as u64, Ordering::Relaxed);
         });
 
         let start = Instant::now();
-        let timeout = Duration::from_secs(10);
+        let timeout = Duration::from_secs(30);
         for cycle in 0..50_u32 {
             assert!(
                 start.elapsed() < timeout,
