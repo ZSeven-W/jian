@@ -13,7 +13,15 @@ use jian_engine_ffi::{
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+
+// Serialize FFI engine lifecycle across tests so Mesa Lavapipe on Linux never
+// races concurrent headless wgpu VkDevice creation/teardown.
+static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_gpu() -> MutexGuard<'static, ()> {
+    GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Debug)]
 struct RequestRecord {
@@ -254,6 +262,7 @@ unsafe fn frame(engine: *mut JianEngine, now: u64) {
 
 #[test]
 fn fetch_request_and_result_drive_the_authored_success_chain() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","formatVersion":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["network"]},
@@ -324,6 +333,7 @@ fn fetch_request_and_result_drive_the_authored_success_chain() {
 
 #[test]
 fn failed_fetch_without_handler_is_an_async_action_diagnostic() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["network"]},
@@ -354,6 +364,7 @@ fn failed_fetch_without_handler_is_an_async_action_diagnostic() {
 
 #[test]
 fn image_failure_is_a_warning_and_never_an_action_error() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["network"]},
@@ -388,6 +399,7 @@ fn image_failure_is_a_warning_and_never_an_action_error() {
 
 #[test]
 fn reload_retires_request_and_rejects_a_late_result() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["network"]},
@@ -422,6 +434,7 @@ fn reload_retires_request_and_rejects_a_late_result() {
 
 #[test]
 fn invalid_font_returns_invalid_arg_and_last_error() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{"version":"1.2","children":[]}"#;
     let engine = unsafe { create(DOCUMENT, ptr::null()) };
     let register: unsafe extern "C" fn(*mut JianEngine, *const u8, usize) -> JianStatus =
@@ -437,6 +450,7 @@ fn invalid_font_returns_invalid_arg_and_last_error() {
 
 #[test]
 fn oversized_image_result_becomes_a_warning_with_ok_ffi_status() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["network"]},
@@ -481,6 +495,7 @@ fn oversized_image_result_becomes_a_warning_with_ok_ffi_status() {
 
 #[test]
 fn confirm_and_open_url_roundtrip_and_open_failure_continues() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["network"]},
@@ -554,6 +569,7 @@ fn confirm_and_open_url_roundtrip_and_open_failure_continues() {
 
 #[test]
 fn storage_actions_use_the_create_descriptor_directory() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = br#"{
       "version":"1.2","responsive":true,
       "app":{"name":"ffi","version":"1","id":"ffi","capabilities":["storage"]},
@@ -594,6 +610,7 @@ fn storage_actions_use_the_create_descriptor_directory() {
 #[cfg(feature = "textlayout")]
 #[test]
 fn font_generation_change_rebuilds_a_parked_variant_once_at_commit() {
+    let _guard = lock_gpu();
     const DOCUMENT: &[u8] = include_bytes!("../../jian-core/tests/fixtures/m1_acceptance.json");
     const FONT: &[u8] = include_bytes!("../../jian-host-web/assets/fonts/Roboto-Regular.ttf");
     let log = Box::new(CallbackLog::default());
