@@ -422,3 +422,118 @@ fn retina_2x_dpi_scale_rasterizes_2x_glyph_bitmaps_at_same_logical_size() {
         "logical glyph span height must stay invariant: lh1={lh1}, lh2={lh2}"
     );
 }
+
+#[test]
+fn text_engine_shape_and_measure_caches_hit_warm_and_invalidate_on_font_register() {
+    use jian_render::JianTextEngine;
+    use jian_widgets::TextBaselineRequest;
+
+    let engine = JianTextEngine::new();
+    let run = TextRun {
+        content: "CachePerf".to_owned(),
+        font_family: String::new(),
+        font_size: 14.0,
+        font_weight: 500,
+        color: JianColor::rgba(255, 255, 255, 255),
+        origin: point(0.0, 0.0),
+        max_width: 0.0,
+        align: TextAlign::Start,
+        line_height: 0.0,
+    };
+
+    let s1 = engine.rasterize_text_run(&run, [10.0, 20.0], false);
+    let s2 = engine.rasterize_text_run(&run, [40.0, 60.0], false);
+    assert_eq!(s1.len(), s2.len());
+    assert!(
+        engine.shape_cache_hits() >= 1,
+        "expected warm shape cache hit across origins"
+    );
+    assert!(engine.shape_cache_len() >= 1);
+
+    let w1 = engine.measure_text_family_styled("CachePerf", 14.0, "", 500, false);
+    let w2 = engine.measure_text_family_styled("CachePerf", 14.0, "", 500, false);
+    assert_eq!(w1, w2);
+
+    let m1 = engine.measure_text_metrics("CachePerf", 14.0, "", 500, false);
+    let m2 = engine.measure_text_metrics("CachePerf", 14.0, "", 500, false);
+    assert_eq!(m1, m2);
+
+    let req = TextBaselineRequest {
+        text: "CachePerf",
+        font_family: "",
+        font_size: 14.0,
+        font_weight: 500,
+        italic: false,
+        line_height: 0.0,
+    };
+    let b1 = engine.text_first_baseline(&req);
+    let b2 = engine.text_first_baseline(&req);
+    assert_eq!(b1, b2);
+    assert!(
+        engine.measure_cache_hits() >= 3,
+        "expected warm hits on width/metrics/baseline caches, got {}",
+        engine.measure_cache_hits()
+    );
+    assert!(engine.measure_cache_len() >= 3);
+
+    engine.register_font_bytes(Vec::new());
+    assert_eq!(engine.shape_cache_len(), 0);
+    assert_eq!(engine.measure_cache_len(), 0);
+}
+
+#[test]
+fn svg_icons_at_different_positions_reuse_path_mesh_cache() {
+    use jian_render::PainterSceneAdapter;
+    use jian_widgets::Point2D;
+
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless wgpu");
+    let mut renderer = GpuRenderer::new(&ctx);
+    let target = OffscreenTarget::new(&ctx, 160, 96).expect("offscreen 160x96");
+
+    let mut adapter = PainterSceneAdapter::new(160, 96, 1.0);
+    adapter.set_clear_color(WColor::rgba_u8(0, 0, 0, 0.0));
+    adapter.begin_frame();
+    let icon_d = "M4 12 L20 12 M12 4 L12 20";
+    let fill_d = "M4 4 L20 4 L20 20 L4 20 Z";
+    adapter.stroke_svg_path(icon_d, Point2D::new(8.0, 8.0), 24.0, WColor::WHITE, 2.0);
+    adapter.stroke_svg_path(icon_d, Point2D::new(64.0, 24.0), 24.0, WColor::WHITE, 2.0);
+    adapter.fill_svg_path(
+        fill_d,
+        Point2D::new(10.0, 52.0),
+        20.0,
+        24.0,
+        WColor::rgb_u8(255, 64, 64),
+    );
+    adapter.fill_svg_path(
+        fill_d,
+        Point2D::new(90.0, 52.0),
+        20.0,
+        24.0,
+        WColor::rgb_u8(64, 255, 64),
+    );
+    adapter.end_frame();
+
+    let scene = adapter.take_scene();
+    renderer
+        .render_to_offscreen(&ctx, &target, &scene)
+        .expect("render svg icons");
+
+    assert!(
+        renderer.path_cache().hits() >= 2,
+        "expected >= 2 PathMeshCache hits across identical icons at different positions, got hits={} misses={}",
+        renderer.path_cache().hits(),
+        renderer.path_cache().misses(),
+    );
+
+    let px = target.readback_rgba8(&ctx).expect("readback");
+    let first_fill = OffscreenTarget::sample_pixel(&px, 160, 20, 62);
+    let second_fill = OffscreenTarget::sample_pixel(&px, 160, 100, 62);
+    assert!(
+        first_fill[0] > 200 && first_fill[3] > 200,
+        "first translated fill icon missing: {first_fill:?}"
+    );
+    assert!(
+        second_fill[1] > 200 && second_fill[3] > 200,
+        "second translated fill icon missing: {second_fill:?}"
+    );
+}

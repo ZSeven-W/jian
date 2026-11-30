@@ -7,7 +7,7 @@ use jian_widgets::{Color, ImageAdjustments, ImageBlendMode, ImageDrawMode, Point
 
 use crate::backend_adapter::classify_shader_source;
 use crate::painter_adapter::PainterSceneAdapter;
-use crate::path_cache::{parse_svg_path_in_rect, parse_svg_path_scaled, polygon_segments};
+use crate::path_cache::{parse_svg_path_in_rect, parse_svg_path_scaled_cached, polygon_segments};
 use crate::types::{
     Affine2D, BlendMode, Color4, CornerRadii, CustomShaderPrimitive, FillRule, GradientStopF,
     ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, LinearGradientDef,
@@ -45,15 +45,19 @@ impl PainterSceneAdapter {
         color: Color,
         width: f32,
     ) {
-        if let Ok(segments) = parse_svg_path_scaled(d, [top_left.x, top_left.y], size, 24.0) {
+        if let Ok(segments) = parse_svg_path_scaled_cached(d, size, 24.0) {
+            self.scene.save();
+            self.scene
+                .concat_transform(Affine2D::translation(top_left.x, top_left.y));
             self.scene.push_path(VectorPathPrimitive {
-                segments,
+                segments: (*segments).clone(),
                 fill: QuadFill::None,
                 fill_rule: FillRule::NonZero,
                 stroke: Some(StrokeStyle::simple(Color4::from_widget_color(color), width)),
                 opacity: 1.0,
                 gradient_bounds: None,
             });
+            self.scene.restore();
         }
     }
 
@@ -66,13 +70,17 @@ impl PainterSceneAdapter {
         color: Color,
         even_odd: bool,
     ) {
-        if let Ok(segments) = parse_svg_path_scaled(d, [top_left.x, top_left.y], size, viewbox) {
+        if let Ok(segments) = parse_svg_path_scaled_cached(d, size, viewbox) {
+            self.scene.save();
+            self.scene
+                .concat_transform(Affine2D::translation(top_left.x, top_left.y));
             self.emit_path_fill(
-                segments,
+                (*segments).clone(),
                 QuadFill::Solid(Color4::from_widget_color(color)),
                 even_odd,
                 None,
             );
+            self.scene.restore();
         }
     }
 

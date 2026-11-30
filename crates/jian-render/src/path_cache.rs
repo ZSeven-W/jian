@@ -7,6 +7,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kurbo::{BezPath, PathEl, Point as KPoint, Shape};
 use lyon_tessellation::geom::point;
@@ -288,6 +289,39 @@ impl PathMeshCache {
 pub fn parse_svg_path(d: &str) -> Result<Vec<PathSeg>, RenderError> {
     let bez = BezPath::from_svg(d).map_err(|e| RenderError::InvalidPath(e.to_string()))?;
     Ok(bez_path_to_segments(&bez))
+}
+
+const MAX_CACHED_SVG_PATHS: usize = 2048;
+
+type SvgPathCacheMap = HashMap<(String, u32, u32), Arc<Vec<PathSeg>>>;
+
+fn svg_path_cache() -> &'static Mutex<SvgPathCacheMap> {
+    static CACHE: OnceLock<Mutex<SvgPathCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Parse an SVG `d` path and scale it at origin `[0.0, 0.0]` with `size / viewbox`,
+/// caching the resulting segments so repeated icon draws across positions and
+/// frames avoid SVG re-parsing and reuse [`PathMeshCache`] entries via transform.
+pub fn parse_svg_path_scaled_cached(
+    d: &str,
+    size: f32,
+    viewbox: f32,
+) -> Result<Arc<Vec<PathSeg>>, RenderError> {
+    let key = (d.to_owned(), size.to_bits(), viewbox.to_bits());
+    if let Ok(guard) = svg_path_cache().lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Ok(Arc::clone(hit));
+        }
+    }
+    let segs = Arc::new(parse_svg_path_scaled(d, [0.0, 0.0], size, viewbox)?);
+    if let Ok(mut guard) = svg_path_cache().lock() {
+        if guard.len() >= MAX_CACHED_SVG_PATHS {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&segs));
+    }
+    Ok(segs)
 }
 
 /// Parse an SVG `d` path and scale/translate it into `top_left` with `size / viewbox`.

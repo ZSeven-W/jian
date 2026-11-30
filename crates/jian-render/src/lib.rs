@@ -43,6 +43,7 @@ pub mod shader_guard;
 pub mod sksl_compat;
 pub mod tables;
 pub mod text_engine;
+mod text_engine_cache;
 pub mod text_fallback;
 pub mod types;
 
@@ -59,8 +60,8 @@ pub use offscreen::{OffscreenConfig, OffscreenFrame, OffscreenRenderError, Offsc
 pub use painter_adapter::PainterSceneAdapter;
 pub use path_aa_fringe::{build_aa_fringe_mesh, plain_path_vertices, AaFringePolicy};
 pub use path_cache::{
-    oval_segments, parse_svg_path, parse_svg_path_in_rect, parse_svg_path_scaled, polygon_segments,
-    rounded_rect_segments, PathMesh, PathMeshCache,
+    oval_segments, parse_svg_path, parse_svg_path_in_rect, parse_svg_path_scaled,
+    parse_svg_path_scaled_cached, polygon_segments, rounded_rect_segments, PathMesh, PathMeshCache,
 };
 pub use pipeline_types::PathVertex;
 pub use renderer::GpuRenderer;

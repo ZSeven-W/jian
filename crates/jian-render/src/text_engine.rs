@@ -19,10 +19,12 @@ use jian_text::{
 };
 use jian_widgets::{TextBaselineRequest, TextMetrics};
 
+use crate::text_engine_cache::{
+    hash_measure_key, hash_shape_key, CachedShapedParagraph, MeasureCaches, MAX_CACHED_GLYPHS,
+    MAX_CACHED_MEASURES, MAX_CACHED_SHAPES,
+};
 use crate::text_fallback::TextRasterizer;
 use crate::types::{AtlasSpritePrimitive, AtlasUpload, Color4, RectF, SpriteFormat};
-
-const MAX_CACHED_GLYPHS: usize = 4096;
 
 #[derive(Clone)]
 struct CachedRasterGlyph {
@@ -38,7 +40,10 @@ struct TextEngineInner {
     font_system: FontSystem,
     shaper: TextShaper,
     rasterizer: GlyphRasterizer,
+    font_gen: u64,
+    shape_cache: HashMap<u64, Arc<CachedShapedParagraph>>,
     glyph_cache: HashMap<u64, Option<CachedRasterGlyph>>,
+    shape_hits: u64,
 }
 
 /// Thread-safe pure-Rust shaping, measurement, and subpixel glyph rasterization
@@ -46,6 +51,7 @@ struct TextEngineInner {
 pub struct JianTextEngine {
     inner: Mutex<TextEngineInner>,
     measure: Mutex<JianMeasure>,
+    measure_cache: Mutex<MeasureCaches>,
 }
 
 impl JianTextEngine {
@@ -60,14 +66,19 @@ impl JianTextEngine {
     }
 
     fn from_font_systems(render_fs: FontSystem, measure_fs: FontSystem) -> Self {
+        let font_gen = jian_text::font_generation();
         Self {
             inner: Mutex::new(TextEngineInner {
                 font_system: render_fs,
                 shaper: TextShaper::new(),
                 rasterizer: GlyphRasterizer::new(),
+                font_gen,
+                shape_cache: HashMap::new(),
                 glyph_cache: HashMap::new(),
+                shape_hits: 0,
             }),
             measure: Mutex::new(JianMeasure::with_font_system(measure_fs)),
+            measure_cache: Mutex::new(MeasureCaches::new(font_gen)),
         }
     }
 
@@ -76,6 +87,7 @@ impl JianTextEngine {
         let shared = Arc::new(bytes);
         if let Ok(mut guard) = self.inner.lock() {
             let _ = guard.font_system.register_font_bytes((*shared).clone());
+            guard.shape_cache.clear();
             guard.glyph_cache.clear();
         }
         if let Ok(measure) = self.measure.lock() {
@@ -83,6 +95,29 @@ impl JianTextEngine {
                 let _ = fs.register_font_bytes((*shared).clone());
             });
         }
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.clear();
+        }
+    }
+
+    /// Number of entries currently resident in the shaped-paragraph cache.
+    pub fn shape_cache_len(&self) -> usize {
+        self.inner.lock().map_or(0, |g| g.shape_cache.len())
+    }
+
+    /// Cumulative warm hits served from the shaped-paragraph cache.
+    pub fn shape_cache_hits(&self) -> u64 {
+        self.inner.lock().map_or(0, |g| g.shape_hits)
+    }
+
+    /// Total entries resident across width, metrics, and baseline caches.
+    pub fn measure_cache_len(&self) -> usize {
+        self.measure_cache.lock().map_or(0, |c| c.total_len())
+    }
+
+    /// Cumulative warm hits served from the width, metrics, and baseline caches.
+    pub fn measure_cache_hits(&self) -> u64 {
+        self.measure_cache.lock().map_or(0, |c| c.hits)
     }
 
     /// Shape and rasterize a [`jian_core::render::TextRun`] into GPU atlas sprites
@@ -235,13 +270,23 @@ impl JianTextEngine {
         if text.is_empty() {
             return 0.0;
         }
+        let size = sanitize_size(font_size);
+        let key = hash_measure_key(0x5749_4454, text, family, size, weight, italic, 0.0);
+        let current_gen = jian_text::font_generation();
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.sync_font_generation(current_gen);
+            if let Some(&cached) = caches.width_cache.get(&key) {
+                caches.hits += 1;
+                return cached;
+            }
+        }
         let Ok(measure) = self.measure.lock() else {
             return 0.0;
         };
         let run = StyledRun {
             text,
             font_family: (!family.is_empty()).then_some(family),
-            font_size: sanitize_size(font_size),
+            font_size: size,
             font_weight: weight,
             font_style: if italic {
                 FontStyleKind::Italic
@@ -250,13 +295,21 @@ impl JianTextEngine {
             },
             letter_spacing: 0.0,
         };
-        measure
+        let width = measure
             .measure(&MeasureRequest {
                 runs: &[run],
                 max_width: None,
                 line_height: 0.0,
             })
-            .width
+            .width;
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.sync_font_generation(current_gen);
+            if caches.width_cache.len() >= MAX_CACHED_MEASURES {
+                caches.width_cache.clear();
+            }
+            caches.width_cache.insert(key, width);
+        }
+        width
     }
 
     /// Distance from top of line box to alphabetic baseline for a family/weight.
@@ -278,13 +331,31 @@ impl JianTextEngine {
         } else {
             request.text
         };
+        let size = sanitize_size(request.font_size);
+        let key = hash_measure_key(
+            0x4241_5345,
+            sample,
+            request.font_family,
+            size,
+            request.font_weight,
+            request.italic,
+            request.line_height,
+        );
+        let current_gen = jian_text::font_generation();
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.sync_font_generation(current_gen);
+            if let Some(&cached) = caches.baseline_cache.get(&key) {
+                caches.hits += 1;
+                return cached;
+            }
+        }
         let Ok(measure) = self.measure.lock() else {
             return request.font_size * 0.8;
         };
         let run = StyledRun {
             text: sample,
             font_family: (!request.font_family.is_empty()).then_some(request.font_family),
-            font_size: sanitize_size(request.font_size),
+            font_size: size,
             font_weight: request.font_weight,
             font_style: if request.italic {
                 FontStyleKind::Italic
@@ -301,11 +372,19 @@ impl JianTextEngine {
             quantize: false,
         });
         let baseline = layout.first_baseline();
-        if baseline > 0.0 {
+        let result = if baseline > 0.0 {
             baseline
         } else {
             request.font_size * 0.8
+        };
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.sync_font_generation(current_gen);
+            if caches.baseline_cache.len() >= MAX_CACHED_MEASURES {
+                caches.baseline_cache.clear();
+            }
+            caches.baseline_cache.insert(key, result);
         }
+        result
     }
 
     /// Full line box and ink bounds for one styled line (`Painter::measure_text_metrics_family_styled`).
@@ -318,6 +397,15 @@ impl JianTextEngine {
         italic: bool,
     ) -> TextMetrics {
         let size = sanitize_size(font_size);
+        let key = hash_measure_key(0x4d45_5452, text, family, size, weight, italic, 0.0);
+        let current_gen = jian_text::font_generation();
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.sync_font_generation(current_gen);
+            if let Some(&cached) = caches.metrics_cache.get(&key) {
+                caches.hits += 1;
+                return cached;
+            }
+        }
         let Ok(measure) = self.measure.lock() else {
             return TextMetrics::line_box(0.0, size);
         };
@@ -352,29 +440,38 @@ impl JianTextEngine {
             align: JianTextAlign::Start,
             quantize: false,
         });
-        let Some(line) = layout.lines().first() else {
-            return TextMetrics::line_box(width, size);
-        };
-        let m = line.metrics;
-        let line_height = if m.line_height > 0.0 {
-            m.line_height
+        let result = if let Some(line) = layout.lines().first() {
+            let m = line.metrics;
+            let line_height = if m.line_height > 0.0 {
+                m.line_height
+            } else {
+                size
+            };
+            let baseline = if m.baseline > 0.0 {
+                m.baseline
+            } else {
+                size * 0.8
+            };
+            let ink_top = m.content_top.min(baseline).max(0.0);
+            let ink_bottom = m.content_bottom.max(ink_top).min(line_height);
+            TextMetrics {
+                width,
+                line_height,
+                baseline,
+                ink_top,
+                ink_bottom,
+            }
         } else {
-            size
+            TextMetrics::line_box(width, size)
         };
-        let baseline = if m.baseline > 0.0 {
-            m.baseline
-        } else {
-            size * 0.8
-        };
-        let ink_top = m.content_top.min(baseline).max(0.0);
-        let ink_bottom = m.content_bottom.max(ink_top).min(line_height);
-        TextMetrics {
-            width,
-            line_height,
-            baseline,
-            ink_top,
-            ink_bottom,
+        if let Ok(mut caches) = self.measure_cache.lock() {
+            caches.sync_font_generation(current_gen);
+            if caches.metrics_cache.len() >= MAX_CACHED_MEASURES {
+                caches.metrics_cache.clear();
+            }
+            caches.metrics_cache.insert(key, result);
         }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -394,6 +491,8 @@ impl JianTextEngine {
         } else {
             1.0
         };
+        let shape_key = hash_shape_key(runs, line_height, max_width, align);
+        let current_gen = jian_text::font_generation();
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
@@ -401,22 +500,43 @@ impl JianTextEngine {
             font_system,
             shaper,
             rasterizer,
+            font_gen,
+            shape_cache,
             glyph_cache,
+            shape_hits,
         } = &mut *guard;
 
-        let spec = ParagraphSpec {
-            runs,
-            line_height,
-            max_width,
-            align: match align {
-                CoreTextAlign::Start => JianTextAlign::Start,
-                CoreTextAlign::Center => JianTextAlign::Center,
-                CoreTextAlign::End => JianTextAlign::End,
-            },
-            quantize: false,
+        if *font_gen != current_gen {
+            shape_cache.clear();
+            glyph_cache.clear();
+            *font_gen = current_gen;
+        }
+
+        let shaped = if let Some(hit) = shape_cache.get(&shape_key) {
+            *shape_hits += 1;
+            Arc::clone(hit)
+        } else {
+            let spec = ParagraphSpec {
+                runs,
+                line_height,
+                max_width,
+                align: match align {
+                    CoreTextAlign::Start => JianTextAlign::Start,
+                    CoreTextAlign::Center => JianTextAlign::Center,
+                    CoreTextAlign::End => JianTextAlign::End,
+                },
+                quantize: false,
+            };
+            let layout = shaper.shape(font_system, &spec);
+            let cached = Arc::new(CachedShapedParagraph::from_layout(&layout));
+            if shape_cache.len() >= MAX_CACHED_SHAPES {
+                shape_cache.clear();
+            }
+            shape_cache.insert(shape_key, Arc::clone(&cached));
+            cached
         };
-        let layout = shaper.shape(font_system, &spec);
-        let first_baseline = layout.first_baseline();
+
+        let first_baseline = shaped.first_baseline;
         let y_shift = if baseline_origin && first_baseline.is_finite() && first_baseline > 0.0 {
             -first_baseline
         } else {
@@ -425,80 +545,81 @@ impl JianTextEngine {
         let default_color = span_colors.first().copied().unwrap_or(Color4::BLACK);
         let mut sprites = Vec::new();
 
-        for line in layout.lines() {
-            for (run_idx, shaped_run) in line.runs.iter().enumerate() {
-                let run_color = span_colors.get(run_idx).copied().unwrap_or(default_color);
-                let phys_font_size = shaped_run.font_size * scale;
+        for shaped_run in &shaped.runs {
+            let run_color = span_colors
+                .get(shaped_run.run_idx)
+                .copied()
+                .unwrap_or(default_color);
+            let phys_font_size = shaped_run.font_size * scale;
 
-                for g in &shaped_run.glyphs {
-                    let abs_x_phys = (origin[0] + g.x) * scale;
-                    let (pixel_x, bin) = SubpixelBin::from_position(abs_x_phys);
-                    let req = RasterRequest {
-                        font: &shaped_run.font,
-                        glyph_id: g.id,
-                        font_size: phys_font_size,
-                        subpixel_bin: bin,
-                        normalized_coords: &shaped_run.normalized_coords,
-                        synthetic_bold: shaped_run.synthetic_bold,
-                        synthetic_italic_skew: shaped_run.synthetic_italic_skew,
-                        hint: false,
-                    };
-                    let key_u64 = hash_raster_key(&req.cache_key());
+            for &(glyph_id, gx, gy) in &shaped_run.glyphs {
+                let abs_x_phys = (origin[0] + gx) * scale;
+                let (pixel_x, bin) = SubpixelBin::from_position(abs_x_phys);
+                let req = RasterRequest {
+                    font: &shaped_run.font,
+                    glyph_id,
+                    font_size: phys_font_size,
+                    subpixel_bin: bin,
+                    normalized_coords: &shaped_run.normalized_coords,
+                    synthetic_bold: shaped_run.synthetic_bold,
+                    synthetic_italic_skew: shaped_run.synthetic_italic_skew,
+                    hint: false,
+                };
+                let key_u64 = hash_raster_key(&req.cache_key());
 
-                    let cached = if let Some(hit) = glyph_cache.get(&key_u64) {
-                        hit.clone()
-                    } else {
-                        if glyph_cache.len() >= MAX_CACHED_GLYPHS {
-                            glyph_cache.clear();
+                let cached = if let Some(hit) = glyph_cache.get(&key_u64) {
+                    hit.clone()
+                } else {
+                    if glyph_cache.len() >= MAX_CACHED_GLYPHS {
+                        glyph_cache.clear();
+                    }
+                    let entry = rasterizer.rasterize(&req).ok().and_then(|rg| {
+                        if rg.is_empty() {
+                            return None;
                         }
-                        let entry = rasterizer.rasterize(&req).ok().and_then(|rg| {
-                            if rg.is_empty() {
-                                return None;
-                            }
-                            let format = match rg.format {
-                                GlyphBitmapFormat::R8Unorm => SpriteFormat::AlphaR8,
-                                GlyphBitmapFormat::Rgba8Unorm => SpriteFormat::ColorRgba8,
-                            };
-                            Some(CachedRasterGlyph {
-                                width: rg.width,
-                                height: rg.height,
-                                left: rg.left,
-                                top: rg.top,
-                                format,
-                                pixels: Arc::new(rg.data),
-                            })
-                        });
-                        glyph_cache.insert(key_u64, entry.clone());
-                        entry
-                    };
-
-                    let Some(glyph) = cached else {
-                        continue;
-                    };
-
-                    let draw_x = (pixel_x as f32 + glyph.left as f32) / scale;
-                    let draw_y =
-                        ((origin[1] + g.y + y_shift) * scale - glyph.top as f32).round() / scale;
-                    let draw_w = glyph.width as f32 / scale;
-                    let draw_h = glyph.height as f32 / scale;
-                    let tint = match glyph.format {
-                        SpriteFormat::AlphaR8 => run_color,
-                        // Color emoji keeps its authored RGBA channels, modulated only by opacity.
-                        SpriteFormat::ColorRgba8 => Color4::new(1.0, 1.0, 1.0, run_color.a),
-                    };
-
-                    sprites.push(AtlasSpritePrimitive {
-                        key: key_u64,
-                        rect: RectF::new(draw_x, draw_y, draw_w, draw_h),
-                        color: tint,
-                        format: glyph.format,
-                        upload: Some(AtlasUpload {
-                            width: glyph.width,
-                            height: glyph.height,
-                            pixels: Arc::clone(&glyph.pixels),
-                        }),
+                        let format = match rg.format {
+                            GlyphBitmapFormat::R8Unorm => SpriteFormat::AlphaR8,
+                            GlyphBitmapFormat::Rgba8Unorm => SpriteFormat::ColorRgba8,
+                        };
+                        Some(CachedRasterGlyph {
+                            width: rg.width,
+                            height: rg.height,
+                            left: rg.left,
+                            top: rg.top,
+                            format,
+                            pixels: Arc::new(rg.data),
+                        })
                     });
-                }
+                    glyph_cache.insert(key_u64, entry.clone());
+                    entry
+                };
+
+                let Some(glyph) = cached else {
+                    continue;
+                };
+
+                let draw_x = (pixel_x as f32 + glyph.left as f32) / scale;
+                let draw_y =
+                    ((origin[1] + gy + y_shift) * scale - glyph.top as f32).round() / scale;
+                let draw_w = glyph.width as f32 / scale;
+                let draw_h = glyph.height as f32 / scale;
+                let tint = match glyph.format {
+                    SpriteFormat::AlphaR8 => run_color,
+                    // Color emoji keeps its authored RGBA channels, modulated only by opacity.
+                    SpriteFormat::ColorRgba8 => Color4::new(1.0, 1.0, 1.0, run_color.a),
+                };
+
+                sprites.push(AtlasSpritePrimitive {
+                    key: key_u64,
+                    rect: RectF::new(draw_x, draw_y, draw_w, draw_h),
+                    color: tint,
+                    format: glyph.format,
+                    upload: Some(AtlasUpload {
+                        width: glyph.width,
+                        height: glyph.height,
+                        pixels: Arc::clone(&glyph.pixels),
+                    }),
+                });
             }
         }
         sprites
