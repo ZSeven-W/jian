@@ -147,6 +147,13 @@ impl TextLayout {
         }
     }
 
+    /// Rebuilds a layout from already-positioned runs, for backends that
+    /// split one layout across different text paths without losing any run
+    /// field (`max_width`, `align`, `line_height`).
+    pub fn from_runs(runs: Vec<TextRun>, italic: bool) -> Self {
+        Self { runs, italic }
+    }
+
     pub fn runs(&self) -> &[TextRun] {
         &self.runs
     }

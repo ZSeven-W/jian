@@ -100,6 +100,16 @@ impl JianTextEngine {
         }
     }
 
+    /// Whether the registered fonts can shape every visible character of
+    /// `text` (see [`jian_text::FontSystem::covers_text`]). Hosts without
+    /// system fonts route uncovered runs to a platform text fallback.
+    pub fn covers_text(&self, text: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|mut guard| guard.font_system.covers_text(text))
+            .unwrap_or(true)
+    }
+
     /// Number of entries currently resident in the shaped-paragraph cache.
     pub fn shape_cache_len(&self) -> usize {
         self.inner.lock().map_or(0, |g| g.shape_cache.len())

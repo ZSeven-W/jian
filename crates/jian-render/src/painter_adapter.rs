@@ -14,8 +14,8 @@ use crate::scene::RenderScene;
 use crate::text_engine::JianTextEngine;
 use crate::text_fallback::TextRasterizer;
 use crate::types::{
-    Affine2D, BlendMode, ClipShape, Color4, CornerRadii, FillRule, LinePrimitive, MaskMode,
-    QuadFill, RectF, SdfQuadPrimitive, StrokeCap,
+    Affine2D, AtlasSpritePrimitive, BlendMode, ClipShape, Color4, CornerRadii, FillRule,
+    LinePrimitive, MaskMode, QuadFill, RectF, SdfQuadPrimitive, StrokeCap,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +108,13 @@ impl PainterSceneAdapter {
 
     pub fn take_scene(&mut self) -> RenderScene {
         std::mem::take(&mut self.scene)
+    }
+
+    /// Append a host-rasterized sprite (for example platform-shaped fallback
+    /// text) under the current transform and clip stack, exactly where
+    /// [`Painter::draw_text`] would have placed its glyph sprites.
+    pub fn push_sprite(&mut self, sprite: AtlasSpritePrimitive) {
+        self.scene.push_sprite(sprite);
     }
 }
 
