@@ -65,6 +65,16 @@ impl JianTextEngine {
         Self::from_font_systems(FontSystem::bundled_only(), FontSystem::bundled_only())
     }
 
+    /// Bundled/imported fonts only, with every registered family backing the
+    /// generic fallbacks (see [`FontSystem::bundled_with_registered_fallback`]),
+    /// for hosts without platform font fallback such as the web build.
+    pub fn bundled_with_registered_fallback() -> Self {
+        Self::from_font_systems(
+            FontSystem::bundled_with_registered_fallback(),
+            FontSystem::bundled_with_registered_fallback(),
+        )
+    }
+
     fn from_font_systems(render_fs: FontSystem, measure_fs: FontSystem) -> Self {
         let font_gen = jian_text::font_generation();
         Self {

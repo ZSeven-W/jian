@@ -15,9 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-#[cfg(not(target_arch = "wasm32"))]
-use fontique::GenericFamily;
-use fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache};
+use fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily, SourceCache};
 use jian_core::layout::measure::FontStyleKind;
 use parley::FontContext;
 
@@ -90,13 +88,28 @@ pub struct FontSystem {
     /// queries (fontique exposes no per-codepoint lookup of its own).
     coverage_blobs: Vec<Arc<Vec<u8>>>,
     coverage_cache: HashMap<char, bool>,
+    /// Make every registered family a generic fallback (see
+    /// [`Self::bundled_with_registered_fallback`]).
+    registered_as_generic: bool,
 }
 
 impl FontSystem {
     /// Create a new `FontSystem` with platform system fonts enabled and all
     /// currently registered bundled/imported fonts loaded.
+    ///
+    /// wasm32 has no platform font manager to discover, so there this is a
+    /// [`Self::bundled_with_registered_fallback`] system: the registered
+    /// faces are the only fallback, and [`Self::covers_text`] reports them
+    /// honestly instead of assuming a system font will cover the gap.
     pub fn new() -> Self {
-        Self::with_options(true)
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::with_options(false, true)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::with_options(true, false)
+        }
     }
 
     /// Create a deterministic `FontSystem` without system font discovery.
@@ -104,7 +117,22 @@ impl FontSystem {
     /// Suitable for WebAssembly hosts and golden layout tests where only
     /// explicitly registered bundled/imported fonts may participate.
     pub fn bundled_only() -> Self {
-        Self::with_options(false)
+        Self::with_options(false, false)
+    }
+
+    /// A [`Self::bundled_only`] system whose registered families also back the
+    /// `sans-serif` / `system-ui` / `ui-sans-serif` (and, for colour emoji
+    /// faces, `emoji`) generics, in registration order.
+    ///
+    /// Every shaped run ends its family stack with a generic tail, so with
+    /// this a missing authored family (or a script the authored face lacks)
+    /// falls back to whichever registered face covers it — matching what
+    /// [`Self::covers_text`] reports. Without system fonts those generics are
+    /// otherwise empty and such runs shape to `.notdef`. Intended for hosts
+    /// with no platform fallback (the web build); golden layout tests keep
+    /// [`Self::bundled_only`] so their fallback behaviour stays frozen.
+    pub fn bundled_with_registered_fallback() -> Self {
+        Self::with_options(false, true)
     }
 
     /// Create a `FontSystem` initialized from an HarmonyOS-style font directory
@@ -116,7 +144,7 @@ impl FontSystem {
         Ok(system)
     }
 
-    fn with_options(system_fonts: bool) -> Self {
+    fn with_options(system_fonts: bool, registered_as_generic: bool) -> Self {
         let mut system = Self {
             context: build_font_context(system_fonts),
             system_fonts_enabled: system_fonts,
@@ -126,6 +154,7 @@ impl FontSystem {
             instance_blobs: Vec::new(),
             coverage_blobs: Vec::new(),
             coverage_cache: HashMap::new(),
+            registered_as_generic,
         };
 
         #[cfg(target_env = "ohos")]
@@ -282,6 +311,9 @@ impl FontSystem {
                 .family_name(family_id)
                 .unwrap_or_default()
                 .to_string();
+            if self.registered_as_generic {
+                self.add_generic_fallback(family_id, &family);
+            }
             for face in faces {
                 let style = match face.style() {
                     fontique::FontStyle::Normal => FontStyleKind::Normal,
@@ -351,6 +383,30 @@ impl FontSystem {
             .any(|bytes| blob_maps_char(bytes, ch));
         self.coverage_cache.insert(ch, hit);
         hit
+    }
+
+    fn add_generic_fallback(&mut self, family_id: fontique::FamilyId, family: &str) {
+        let generics: &[GenericFamily] = if family.to_ascii_lowercase().contains("emoji") {
+            &[GenericFamily::Emoji]
+        } else {
+            &[
+                GenericFamily::SansSerif,
+                GenericFamily::SystemUi,
+                GenericFamily::UiSansSerif,
+            ]
+        };
+        for generic in generics {
+            let already = self
+                .context
+                .collection
+                .generic_families(*generic)
+                .any(|id| id == family_id);
+            if !already {
+                self.context
+                    .collection
+                    .append_generic_families(*generic, std::iter::once(family_id));
+            }
+        }
     }
 
     fn note_coverage_blob(&mut self, bytes: Arc<Vec<u8>>) {
