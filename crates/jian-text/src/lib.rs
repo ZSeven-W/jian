@@ -8,6 +8,7 @@
 //! Program I §1.4 / §7 risk #4).
 
 pub mod error;
+mod font_coverage;
 pub mod font_registry;
 pub mod font_stack;
 pub mod font_system;

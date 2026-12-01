@@ -10,7 +10,7 @@
 //!   prioritizing `HarmonyOS_Sans*`, `NotoSans*`, and `HMOSColorEmoji`
 //! - Web (`wasm32`): zero system fonts; relies on runtime/bundled font bytes
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use jian_core::layout::measure::FontStyleKind;
 use parley::FontContext;
 
 use crate::error::{TextError, TextResult};
+use crate::font_coverage::{blob_maps_char, is_layout_neutral};
 use crate::font_registry::{
     content_hash, font_generation, parse_font_meta, snapshot_registered_blobs,
 };
@@ -85,6 +86,10 @@ pub struct FontSystem {
     local_generation: u64,
     registered_hashes: HashSet<u64>,
     instance_blobs: Vec<(Vec<u8>, Option<String>)>,
+    /// Bytes of every face registered into `context`, for `cmap` coverage
+    /// queries (fontique exposes no per-codepoint lookup of its own).
+    coverage_blobs: Vec<Arc<Vec<u8>>>,
+    coverage_cache: HashMap<char, bool>,
 }
 
 impl FontSystem {
@@ -119,6 +124,8 @@ impl FontSystem {
             local_generation: 0,
             registered_hashes: HashSet::new(),
             instance_blobs: Vec::new(),
+            coverage_blobs: Vec::new(),
+            coverage_cache: HashMap::new(),
         };
 
         #[cfg(target_env = "ohos")]
@@ -145,7 +152,9 @@ impl FontSystem {
             if !self.registered_hashes.insert(hash) {
                 continue;
             }
-            let blob = Blob::new(Arc::new(font.bytes));
+            let bytes = Arc::new(font.bytes);
+            self.note_coverage_blob(Arc::clone(&bytes));
+            let blob = Blob::new(bytes);
             let registered = self.context.collection.register_fonts(blob, None);
             for (family_id, faces) in registered {
                 count += faces.len();
@@ -231,6 +240,8 @@ impl FontSystem {
         if self.synced_generation != 0 {
             self.context = build_font_context(self.system_fonts_enabled);
             self.registered_hashes.clear();
+            self.coverage_blobs.clear();
+            self.coverage_cache.clear();
             #[cfg(target_env = "ohos")]
             if self.system_fonts_enabled {
                 let _ = self.load_ohos_font_dir(Path::new(crate::ohos_fonts::OHOS_SYSTEM_FONT_DIR));
@@ -255,6 +266,7 @@ impl FontSystem {
         family_override: Option<&str>,
     ) -> Vec<FontFaceInfo> {
         let _ = self.registered_hashes.insert(hash);
+        self.note_coverage_blob(Arc::clone(&bytes));
         let blob = Blob::new(bytes);
         let info_override = family_override.map(|family_name| FontInfoOverride {
             family_name: Some(family_name),
@@ -311,6 +323,40 @@ impl FontSystem {
     /// Whether system font discovery is enabled for this instance.
     pub fn system_fonts_enabled(&self) -> bool {
         self.system_fonts_enabled
+    }
+
+    /// Whether every visible character of `text` maps to a glyph in at least
+    /// one registered face, so shaping it cannot fall through to `.notdef`.
+    ///
+    /// Always `true` when system font discovery is enabled: the platform
+    /// font manager is the fallback of last resort there, and enumerating
+    /// its full coverage up front would cost far more than it saves.
+    pub fn covers_text(&mut self, text: &str) -> bool {
+        if self.system_fonts_enabled {
+            return true;
+        }
+        self.sync_global_registry();
+        text.chars()
+            .filter(|ch| !is_layout_neutral(*ch))
+            .all(|ch| self.covers_char(ch))
+    }
+
+    fn covers_char(&mut self, ch: char) -> bool {
+        if let Some(&hit) = self.coverage_cache.get(&ch) {
+            return hit;
+        }
+        let hit = self
+            .coverage_blobs
+            .iter()
+            .any(|bytes| blob_maps_char(bytes, ch));
+        self.coverage_cache.insert(ch, hit);
+        hit
+    }
+
+    fn note_coverage_blob(&mut self, bytes: Arc<Vec<u8>>) {
+        self.coverage_blobs.push(bytes);
+        // A new face can only add coverage, but cached misses must be retried.
+        self.coverage_cache.retain(|_, hit| *hit);
     }
 
     pub(crate) fn context_mut(&mut self) -> &mut FontContext {
