@@ -115,13 +115,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let clip_cov = eval_clip_mask(in.clip_id, in.screen_pos);
     var out_color = vec4<f32>(0.0);
 
+    // `textureSample` needs implicit derivatives, so WGSL only allows it in
+    // uniform control flow: sampling inside the per-instance `format_kind`
+    // branch makes Tint (Chrome WebGPU) reject the whole module. Sample both
+    // atlases up front and branch on the results instead.
+    let raw_cov = textureSample(t_alpha_atlas, s_atlas, in.uv).r;
+    let texel = textureSample(t_color_atlas, s_atlas, in.uv);
+
     if (in.format_kind == 0u) {
-        let raw_cov = textureSample(t_alpha_atlas, s_atlas, in.uv).r;
         let darkened = apply_stem_darkening(raw_cov, in.color.rgb);
         let a = darkened * in.color.a * clip_cov;
         out_color = vec4<f32>(in.color.rgb * a, a);
     } else {
-        let texel = textureSample(t_color_atlas, s_atlas, in.uv);
         let a = texel.a * in.color.a * clip_cov;
         out_color = vec4<f32>(texel.rgb * in.color.rgb * a, a);
     }
