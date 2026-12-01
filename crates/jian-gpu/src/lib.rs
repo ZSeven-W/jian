@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod context;
+mod device_hooks;
 pub mod error;
 pub mod format;
 pub mod offscreen;
@@ -17,6 +18,7 @@ pub mod tile_cache;
 
 pub use backend::{AdapterCapabilities, GpuConfig, PlatformKind};
 pub use context::GpuContext;
+pub use device_hooks::DeviceLostNotifier;
 pub use error::{GpuError, MAX_OFFSCREEN_DIMENSION, MAX_OFFSCREEN_PIXELS};
 pub use format::{
     assert_non_srgb_format, select_sample_count, select_surface_format, supports_rgba16f_filtering,

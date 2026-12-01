@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use crate::backend::{AdapterCapabilities, GpuConfig, PlatformKind};
+use crate::device_hooks::{install_error_hooks, DeviceLossHooks, DeviceLostNotifier};
 use crate::error::GpuError;
 use crate::format::{select_sample_count, supports_rgba16f_filtering};
 use crate::surface::{PhysicalSize, SurfaceSlot};
@@ -25,6 +26,7 @@ pub struct GpuContext {
     device_epoch: Arc<AtomicU64>,
     device_lost: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    lost_notifier: Arc<Mutex<Option<DeviceLostNotifier>>>,
 }
 
 impl GpuContext {
@@ -230,8 +232,18 @@ impl GpuContext {
         let device_epoch = Arc::new(AtomicU64::new(1));
         let device_lost = Arc::new(AtomicBool::new(false));
         let last_error = Arc::new(Mutex::new(None));
+        let lost_notifier = Arc::new(Mutex::new(None));
 
-        install_error_hooks(&device, &device_lost, &last_error);
+        install_error_hooks(
+            &device,
+            &DeviceLossHooks {
+                device_epoch: &device_epoch,
+                device_lost: &device_lost,
+                last_error: &last_error,
+                notifier: &lost_notifier,
+            },
+            1,
+        );
 
         Self {
             instance,
@@ -243,6 +255,7 @@ impl GpuContext {
             device_epoch,
             device_lost,
             last_error,
+            lost_notifier,
         }
     }
 
@@ -296,6 +309,16 @@ impl GpuContext {
         self.device_lost.load(Ordering::Acquire)
     }
 
+    /// Register a callback run as soon as the device is lost (or reports an
+    /// internal / out-of-memory error), on whatever thread the backend reports
+    /// it. Hosts use it to schedule a frame so recovery starts immediately
+    /// instead of waiting for unrelated input. Survives [`Self::recover`].
+    pub fn set_device_lost_notifier(&self, notifier: DeviceLostNotifier) {
+        if let Ok(mut slot) = self.lost_notifier.lock() {
+            *slot = Some(notifier);
+        }
+    }
+
     /// Last uncaptured GPU error or device-lost reason, if any.
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().ok().and_then(|guard| guard.clone())
@@ -324,50 +347,31 @@ impl GpuContext {
         let (instance, adapter, device, queue, capabilities) =
             create_device_stack(&self.config, None).await?;
 
+        // Bump the epoch before the old device is dropped: its lost callback
+        // may still fire (reason `Destroyed`) and must not flag the new device.
+        let new_epoch = self.device_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         self.device_lost.store(false, Ordering::Release);
         if let Ok(mut guard) = self.last_error.lock() {
             *guard = None;
         }
-        install_error_hooks(&device, &self.device_lost, &self.last_error);
+        install_error_hooks(
+            &device,
+            &DeviceLossHooks {
+                device_epoch: &self.device_epoch,
+                device_lost: &self.device_lost,
+                last_error: &self.last_error,
+                notifier: &self.lost_notifier,
+            },
+            new_epoch,
+        );
 
         self.instance = instance;
         self.adapter = adapter;
         self.device = Arc::new(device);
         self.queue = Arc::new(queue);
         self.capabilities = capabilities;
-
-        let new_epoch = self.device_epoch.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(new_epoch)
     }
-}
-
-fn install_error_hooks(
-    device: &wgpu::Device,
-    device_lost: &Arc<AtomicBool>,
-    last_error: &Arc<Mutex<Option<String>>>,
-) {
-    let lost_flag = Arc::clone(device_lost);
-    let err_slot = Arc::clone(last_error);
-    device.on_uncaptured_error(Arc::new(move |err| {
-        if let Ok(mut guard) = err_slot.lock() {
-            *guard = Some(err.to_string());
-        }
-        if matches!(
-            err,
-            wgpu::Error::Internal { .. } | wgpu::Error::OutOfMemory { .. }
-        ) {
-            lost_flag.store(true, Ordering::Release);
-        }
-    }));
-
-    let lost_flag2 = Arc::clone(device_lost);
-    let err_slot2 = Arc::clone(last_error);
-    device.set_device_lost_callback(move |reason, message| {
-        if let Ok(mut guard) = err_slot2.lock() {
-            *guard = Some(format!("{reason:?}: {message}"));
-        }
-        lost_flag2.store(true, Ordering::Release);
-    });
 }
 
 unsafe fn create_raw_surface(
