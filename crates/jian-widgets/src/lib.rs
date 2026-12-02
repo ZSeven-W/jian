@@ -9,6 +9,7 @@ pub mod components;
 pub mod geometry;
 pub mod painter;
 mod painter_types;
+mod pointer_trail;
 pub mod scene3d;
 pub mod text_box;
 mod texture3d;
@@ -22,6 +23,7 @@ pub use painter::{
     GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, Painter, TextBaselineRequest,
     TextLayout, TextMetrics,
 };
+pub use pointer_trail::PointerTrail;
 pub use text_box::{HorizontalAlign, TextBox, VerticalAlign};
 pub use tokens::{Density, Tokens};
 
