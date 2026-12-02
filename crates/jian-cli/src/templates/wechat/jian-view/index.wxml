@@ -1,0 +1,38 @@
+<view class="jian-host">
+  <canvas
+    id="jian-canvas"
+    type="2d"
+    class="jian-canvas"
+    disable-scroll="true"
+    bindtouchstart="onTouchStart"
+    bindtouchmove="onTouchMove"
+    bindtouchend="onTouchEnd"
+    bindtouchcancel="onTouchCancel"
+  />
+  <textarea
+    wx:if="{{imeOverlay && imeOverlay.visible && imeOverlay.multiline}}"
+    class="jian-ime-proxy"
+    value="{{imeOverlay.value}}"
+    focus="{{imeOverlay.visible}}"
+    cursor="{{imeOverlay.cursorUtf16}}"
+    confirm-type="{{imeOverlay.returnKeyHint || 'done'}}"
+    style="left: {{imeOverlay.x}}px; top: {{imeOverlay.y}}px; width: {{imeOverlay.width}}px; height: {{imeOverlay.height}}px; font-size: {{imeOverlay.fontSize}}px;"
+    bindinput="onImeInput"
+    bindconfirm="onImeConfirm"
+    bindblur="onImeBlur"
+  />
+  <input
+    wx:elif="{{imeOverlay && imeOverlay.visible}}"
+    class="jian-ime-proxy"
+    type="{{imeOverlay.numeric ? 'digit' : 'text'}}"
+    password="{{imeOverlay.password}}"
+    value="{{imeOverlay.value}}"
+    focus="{{imeOverlay.visible}}"
+    cursor="{{imeOverlay.cursorUtf16}}"
+    confirm-type="{{imeOverlay.returnKeyHint || 'done'}}"
+    style="left: {{imeOverlay.x}}px; top: {{imeOverlay.y}}px; width: {{imeOverlay.width}}px; height: {{imeOverlay.height}}px; font-size: {{imeOverlay.fontSize}}px;"
+    bindinput="onImeInput"
+    bindconfirm="onImeConfirm"
+    bindblur="onImeBlur"
+  />
+</view>

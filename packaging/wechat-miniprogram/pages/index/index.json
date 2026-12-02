@@ -1,0 +1,6 @@
+{
+  "usingComponents": {
+    "jian-view": "/components/jian-view/index"
+  },
+  "navigationBarTitleText": "Jian Mini Program"
+}

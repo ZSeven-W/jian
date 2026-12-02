@@ -1,0 +1,15 @@
+{
+  "pages": [
+    "pages/index/index"
+  ],
+  "window": {
+    "backgroundTextStyle": "dark",
+    "navigationBarBackgroundColor": "#f8fafc",
+    "navigationBarTitleText": "Jian WeChat Demo",
+    "navigationBarTextStyle": "black"
+  },
+  "darkmode": true,
+  "style": "v2",
+  "renderer": "webview",
+  "sitemapLocation": "sitemap.json"
+}

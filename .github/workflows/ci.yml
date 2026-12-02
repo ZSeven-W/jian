@@ -153,7 +153,7 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown
           -p jian-core -p jian-ops-schema -p jian-widgets
           -p jian-text -p jian-a11y -p jian-gpu -p jian-render
-          -p jian-ui -p jian-kit -p jian-gallery -p jian-host-web
+          -p jian-ui -p jian-kit -p jian-gallery -p jian-host-web -p jian-host-wechat
       - name: Check jian-text wasm-intl-segmenter feature on wasm32
         run: >
           cargo check --locked --target wasm32-unknown-unknown
@@ -162,7 +162,7 @@ jobs:
         run: >
           cargo clippy --locked --no-deps --target wasm32-unknown-unknown
           -p jian-text -p jian-a11y -p jian-gpu -p jian-render
-          -p jian-ui -p jian-kit -p jian-gallery -p jian-host-web
+          -p jian-ui -p jian-kit -p jian-gallery -p jian-host-web -p jian-host-wechat
           -- -D warnings
       - name: Guard against legacy native renderer dependencies
         run: |
@@ -248,3 +248,45 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --workspace --no-deps --document-private-items --locked
+
+  # WeChat Mini Program (`WXWebAssembly` + `<canvas type="2d">`) WASM build, size gate & E2E.
+  wechat-miniprogram:
+    name: wechat-miniprogram
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev mesa-vulkan-drivers libvulkan1 brotli binaryen
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wechat-miniprogram
+      - name: Guard WeChat WASM dependency graph
+        run: |
+          set -euo pipefail
+          tree=$(cargo tree --locked -p jian-host-wechat --target wasm32-unknown-unknown --prefix none)
+          for banned in wasm-bindgen web-sys js-sys wgpu jian-skia skia-safe glutin softbuffer; do
+            if echo "$tree" | grep -qE "(^| )${banned} v"; then
+              echo "::error::forbidden dependency '${banned}' in jian-host-wechat graph"
+              exit 1
+            fi
+          done
+      - name: Build & gate WeChat WASM bundle (<= 600 KiB .wasm.br)
+        run: bash scripts/build-wechat-wasm.sh /tmp/jian-wechat-dist
+      - name: Typecheck, build, and E2E test @zseven-w/jian-wechat against real WASM
+        env:
+          JIAN_WECHAT_WASM: /tmp/jian-wechat-dist/jian_host_wechat.wasm
+        run: |
+          cd packages/jian-wechat
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test
+      - name: Run Rust host + CLI WeChat tests
+        run: cargo test --locked -p jian-host-wechat -p jian --test wechat_cli

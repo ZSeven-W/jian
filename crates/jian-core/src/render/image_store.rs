@@ -37,8 +37,13 @@ pub fn canonical_url_key(source: &str, document_dir: &Path) -> Result<String, St
     if source.starts_with("data:") {
         return Ok(data_url_key(source));
     }
+    #[cfg(feature = "url")]
     if let Ok(url) = url::Url::parse(source) {
         return Ok(url.to_string());
+    }
+    #[cfg(not(feature = "url"))]
+    if source.contains("://") {
+        return Ok(source.to_owned());
     }
     let path = Path::new(source);
     let absolute = if path.is_absolute() {

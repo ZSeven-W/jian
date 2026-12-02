@@ -130,11 +130,14 @@ fn extract_text(content: &Value) -> Option<String> {
 /// deterministic so the derivation stays bitwise-stable.
 pub fn normalize_slug(raw: &str) -> String {
     // Fast path: pure ASCII slugs skip the transliteration table.
-    let ascii_input: String = if raw.is_ascii() {
-        raw.to_owned()
+    #[cfg(feature = "deunicode")]
+    let ascii_input: std::borrow::Cow<'_, str> = if raw.is_ascii() {
+        std::borrow::Cow::Borrowed(raw)
     } else {
-        deunicode::deunicode(raw)
+        std::borrow::Cow::Owned(deunicode::deunicode(raw))
     };
+    #[cfg(not(feature = "deunicode"))]
+    let ascii_input: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(raw);
 
     let mut out = String::with_capacity(ascii_input.len());
     let mut last_underscore = false;

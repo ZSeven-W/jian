@@ -1,0 +1,21 @@
+[package]
+name = "jian-host-wechat"
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+description = "DOM-free pure-WASM Jian runtime host for WeChat Mini Program Canvas 2D + WXWebAssembly"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jian-core = { path = "../jian-core", default-features = false }
+jian-ops-schema = { path = "../jian-ops-schema" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = "0.1"
+futures = "0.3"
+base64 = "0.22"

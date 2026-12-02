@@ -195,9 +195,25 @@ rt.build_layout_with(SkiaMeasure::new(), (800.0, 600.0))?;
 | **`jian-core`** | Runtime kernel. `Runtime` composition root, `Signal<T>` + `Effect`, `StateGraph` (`$app` / `$page` / `$self` / `$route` / `$storage` / `$vars`), Tier-1 expressions, Tier-2 Action DSL, capability gate, gesture arena, taffy flexbox, R-tree spatial index, `MeasureBackend` trait, **typed three-stage `StartupDriver`** + `HostAgnosticBootstrap` for the DataPath cold-start phases. |
 | **`jian-skia`** | `RenderBackend` over `skia-safe`. Raster + per-corner radii + linear gradients + shadows + image cache + Lucide icons. Optional `textlayout` feature wires real `Paragraph` shaping pinned by a 1 px drift gate. |
 | **`jian-host-desktop`** | `winit` 0.30 + `softbuffer` 0.4 host. Scale-factor-aware pointer / key translators, in-memory router + storage, `arboard` clipboard, `muda` native menus, binding-aware scene walker. **Visual-stage bootstrap** runs Splash / FirstFrame / Present / EventPumpReady inside the first `RedrawRequested` after `resumed()` (Plan 19 capstone B2.2 / B4). Per-platform deep-link trait-routing seams ship in `app_delegate` (macOS) / `win_deeplink` (Windows). |
+| **`jian-host-wechat`** | DOM-free, zero-`wasm-bindgen` `WXWebAssembly` + `<canvas type="2d">` runtime host for WeChat Mini Programs (`packages/jian-wechat`, `packaging/wechat-miniprogram`). |
 | **`jian-asp`** | Agent Shell Protocol — NDJSON over an arbitrary byte stream. Two opt-in cargo features: `dev-asp` (full debug verb set, including `find` / `inspect` / `snapshot` / `audit` / state writes) and `prod-asp` (lean production surface — `handshake` / `list_actions` / `tap` / `type` / `scroll` / `swipe` / `exit`, with selectors restricted to `list_actions` ids and the `aiHidden` filter applied). Listener transports: stdio, Unix domain socket (`0700` parent / `0600` socket, refuses TCP / `host:port`), Windows Named Pipe (protected DACL, calling user's SID only). `jian player --asp <path>` wires the live runtime via an `AspBridge` (mpsc + sync-reply rendezvous; drained in `about_to_wait`). File-based token validator supports operator revoke (`rm <token>`) + rotate (`echo new > <token>`) without restarting the player. Plan 18 + post-audit hardening. |
 | **`jian-action-surface`** | AI Action Surface (spec §3–§10). Derives stable `<scope>.<verb>_<slug>` actions, evaluates `RuntimeStateGate` against live bindings, dispatches synthesised pointer events, and serves `list_available_actions` / `execute_action` over an `rmcp` stdio bridge. Audit + rate limit + concurrency caps + swipe throttle baked in. |
-| **`jian` (CLI)** | `check` · `pack [--aot] [--aot-viewport WxH]` · `unpack` · `new` · `player` · `dev` (+`--mcp`) · `perf startup [--runs N] [--format json]` · `perf compare BASELINE CURRENT [--threshold 0.15] [--noise-floor-ms 1.0] [--format markdown]`. |
+| **`jian` (CLI)** | `check` · `pack [--aot] [--aot-viewport WxH] [--target wechat --wasm PATH]` · `unpack` · `new [--template counter\|form\|wechat]` · `player` · `dev` (+`--mcp`) · `perf startup [--runs N] [--format json]` · `perf compare BASELINE CURRENT [--threshold 0.15] [--noise-floor-ms 1.0] [--format markdown]`. |
+
+## 📱 WeChat Mini Program
+
+Jian compiles to a lightweight (`<= 600 KiB` Brotli) pure C-ABI `WXWebAssembly` binary (`jian-host-wechat`) paired with a Mini Program `<canvas type="2d">` SDK (`packages/jian-wechat`) and a native `<input>` / `<textarea>` IME overlay proxy:
+
+```bash
+# 1. Build the compressed WXWebAssembly runtime (requires wasm32-unknown-unknown; optional wasm-opt + brotli)
+bash scripts/build-wechat-wasm.sh /tmp/jian-wechat-dist
+
+# 2. Scaffold and export a `.op` app to a ready-to-open Mini Program directory
+cargo run -p jian -- new wx-app --template wechat
+cargo run -p jian -- pack wx-app/app.op ./wx-dist --target wechat --wasm /tmp/jian-wechat-dist/jian_host_wechat.wasm.br
+
+# 3. Or open `packaging/wechat-miniprogram/` directly in WeChat DevTools
+```
 
 ## 🤖 AI Action Surface
 
