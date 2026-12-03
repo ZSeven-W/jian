@@ -434,6 +434,12 @@ impl Element for Div {
             });
         }
 
+        let clips_children = matches!(self.style.overflow_x, Overflow::Hidden | Overflow::Scroll)
+            || matches!(self.style.overflow_y, Overflow::Hidden | Overflow::Scroll);
+        if clips_children {
+            window.push_clip_rect(bounds);
+        }
+
         let mut child_bounds = Vec::with_capacity(self.children.len());
         for (child, child_layout_id) in self
             .children
@@ -443,6 +449,10 @@ impl Element for Div {
             let rect = window.layout_bounds(child_layout_id, bounds.origin);
             child.prepaint(rect, window, cx);
             child_bounds.push(rect);
+        }
+
+        if clips_children {
+            window.pop_clip_rect();
         }
 
         if focus_id.is_some() {

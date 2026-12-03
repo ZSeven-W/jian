@@ -20,6 +20,8 @@
 //!   preservation, and `.op` `semantics` -> `jian-a11y` projection.
 
 pub mod action;
+pub mod caret;
+pub mod display;
 pub mod div;
 pub mod element;
 pub mod entity;
@@ -40,6 +42,12 @@ pub mod window;
 mod window_events;
 
 pub use action::{Action, KeyBinding, KeyContext, Keymap, Keystroke, Modifiers};
+pub use caret::{
+    caret_blink_next_toggle_ms, caret_blink_visible, reset_caret_blink, CARET_BLINK_INTERVAL_MS,
+};
+pub use display::{
+    DisplayMetrics, DisplaySafeArea, ReservedRegion, SideAccessoryEdge, SideAccessorySlot,
+};
 pub use div::{deferred, div, h_flex, text, v_flex, Deferred, Div, TextElement};
 pub use element::{
     AnyElement, Component, Element, ElementId, Empty, IntoElement, LayoutId, Render, RenderOnce,
@@ -86,13 +94,20 @@ pub use viewport3d::{viewport_3d, Viewport3d};
 pub use wgpu_host::{FrameReport, WgpuHostError, WgpuHostResult, WgpuWindowHost};
 pub use window::{
     A11yNodeSpec, ClickEvent, EmbeddedA11ySubtree, Hitbox, HitboxBehavior, HitboxId, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, TouchPhase,
+    Window,
 };
 
 /// Convenient glob-import prelude for building `jian-ui` views.
 pub mod prelude {
     pub use crate::action::{Action, KeyBinding, KeyContext, Keystroke, Modifiers};
     pub use crate::actions;
+    pub use crate::caret::{
+        caret_blink_next_toggle_ms, caret_blink_visible, reset_caret_blink, CARET_BLINK_INTERVAL_MS,
+    };
+    pub use crate::display::{
+        DisplayMetrics, DisplaySafeArea, ReservedRegion, SideAccessoryEdge, SideAccessorySlot,
+    };
     pub use crate::div::{deferred, div, h_flex, text, v_flex, Deferred, Div, TextElement};
     pub use crate::element::{
         AnyElement, Component, Element, ElementId, IntoElement, Render, RenderOnce,
@@ -103,7 +118,7 @@ pub mod prelude {
     pub use crate::icon::{icon, IconElement};
     pub use crate::op_dsl_view::OpDslView;
     pub use crate::style::{BoxShadow, CursorStyle, Styled};
-    pub use crate::window::Window;
+    pub use crate::window::{TouchPhase, Window};
     pub use crate::{scene3d, viewport_3d, Viewport3d};
     pub use jian_widgets::{Color, Point2D, Rect};
 }

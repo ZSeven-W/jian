@@ -470,6 +470,34 @@ impl WgpuWindowHost {
         )
     }
 
+    pub fn touch_event(&mut self, phase: crate::TouchPhase, position: Point2D) -> bool {
+        self.window.dispatch_touch(phase, position, &mut self.app)
+    }
+
+    pub fn set_display_metrics(&mut self, metrics: crate::DisplayMetrics) {
+        self.window.set_display_metrics(metrics);
+    }
+
+    pub fn wants_text_input(&self) -> bool {
+        self.window.wants_text_input()
+    }
+
+    pub fn ime_cursor_rect(&self) -> Option<crate::Rect> {
+        self.window.ime_cursor_rect()
+    }
+
+    pub fn set_ime_preedit(&mut self, text: Option<String>) {
+        self.window.set_ime_preedit(text);
+    }
+
+    pub fn ime_preedit(&self) -> Option<&str> {
+        self.window.ime_preedit()
+    }
+
+    pub fn text_input(&mut self, text: &str) -> bool {
+        self.window.dispatch_text_input(text, &mut self.app)
+    }
+
     pub fn key_down(&mut self, key: &str, modifiers: Modifiers, repeat: bool) -> bool {
         self.window.dispatch_key_down(
             KeyDownEvent {
