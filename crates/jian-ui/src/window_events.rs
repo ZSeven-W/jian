@@ -15,7 +15,7 @@ use crate::window::{
     ActionListener, ClickEvent, ClickListener, Hitbox, HitboxBehavior, HitboxId, KeyDownEvent,
     KeyDownListener, MouseButton, MouseDownEvent, MouseDownListener, MouseMoveEvent,
     MouseMoveListener, MouseUpEvent, MouseUpListener, ScrollWheelEvent, ScrollWheelListener,
-    Window,
+    TouchPhase, Window,
 };
 
 impl Window {
@@ -76,6 +76,7 @@ impl Window {
 
     /// Dispatch a pointer button down event in Portal-priority reverse paint order.
     pub fn dispatch_mouse_down(&mut self, event: MouseDownEvent, cx: &mut App) -> bool {
+        crate::caret::reset_caret_blink();
         self.mouse_position = event.position;
         self.refresh_hovered_elements();
         let hits = self.hit_test(event.position);
@@ -173,12 +174,119 @@ impl Window {
         handled
     }
 
+    /// Dispatch a touch event with tap vs drag-to-scroll disambiguation.
+    pub fn dispatch_touch(&mut self, phase: TouchPhase, position: Point2D, cx: &mut App) -> bool {
+        match phase {
+            TouchPhase::Began => {
+                self.touch_start = Some(position);
+                self.touch_last = position;
+                self.touch_scrolling = false;
+                let captured = self.dispatch_mouse_down(
+                    MouseDownEvent {
+                        position,
+                        button: MouseButton::Left,
+                        modifiers: Modifiers::empty(),
+                        click_count: 1,
+                    },
+                    cx,
+                );
+                self.touch_captured = captured;
+                captured
+            }
+            TouchPhase::Moved => {
+                if self.touch_captured {
+                    self.touch_last = position;
+                    return self.dispatch_mouse_move(
+                        MouseMoveEvent {
+                            position,
+                            modifiers: Modifiers::empty(),
+                        },
+                        cx,
+                    );
+                }
+                let dx = position.x - self.touch_last.x;
+                let dy = position.y - self.touch_last.y;
+                let dist = self
+                    .touch_start
+                    .map(|s| (position.x - s.x).hypot(position.y - s.y))
+                    .unwrap_or(0.0);
+                if self.touch_scrolling || dist >= 8.0 {
+                    self.touch_scrolling = true;
+                    self.touch_last = position;
+                    self.active_hitbox = None;
+                    self.active_element = None;
+                    self.dispatch_scroll_wheel(
+                        ScrollWheelEvent {
+                            position,
+                            delta_x: dx,
+                            delta_y: dy,
+                            modifiers: Modifiers::empty(),
+                        },
+                        cx,
+                    )
+                } else {
+                    self.touch_last = position;
+                    self.dispatch_mouse_move(
+                        MouseMoveEvent {
+                            position,
+                            modifiers: Modifiers::empty(),
+                        },
+                        cx,
+                    )
+                }
+            }
+            TouchPhase::Ended => {
+                let was_scrolling = self.touch_scrolling;
+                self.touch_start = None;
+                self.touch_scrolling = false;
+                self.touch_captured = false;
+                if was_scrolling {
+                    self.active_hitbox = None;
+                    self.active_element = None;
+                    cx.flush_effects();
+                    true
+                } else {
+                    self.dispatch_mouse_up(
+                        MouseUpEvent {
+                            position,
+                            button: MouseButton::Left,
+                            modifiers: Modifiers::empty(),
+                        },
+                        cx,
+                    )
+                }
+            }
+            TouchPhase::Cancelled => {
+                let was_captured = self.touch_captured;
+                self.touch_start = None;
+                self.touch_scrolling = false;
+                self.touch_captured = false;
+                self.active_hitbox = None;
+                self.active_element = None;
+                if was_captured {
+                    self.dispatch_mouse_up(
+                        MouseUpEvent {
+                            position,
+                            button: MouseButton::Left,
+                            modifiers: Modifiers::empty(),
+                        },
+                        cx,
+                    )
+                } else {
+                    cx.flush_effects();
+                    false
+                }
+            }
+        }
+    }
+
     /// Dispatch a keyboard key-down event:
     /// 1. Bubble through `on_key_down` listeners along the active focus chain.
     /// 2. Resolve `(keystroke, active_context_stack)` through [`App::keymap`] and
     ///    dispatch the matched [`Action`].
     /// 3. Handle built-in `Tab` / `Shift-Tab` focus traversal if still unconsumed.
     pub fn dispatch_key_down(&mut self, event: KeyDownEvent, cx: &mut App) -> bool {
+        crate::caret::reset_caret_blink();
         let focus_path = self.focus_tracker.focused_path();
         let mut candidates: Vec<(usize, u64, KeyDownListener)> = Vec::new();
         for l in &self.key_down_listeners {
@@ -226,6 +334,38 @@ impl Window {
 
         cx.flush_effects();
         false
+    }
+
+    /// Commit committed text (including multi-character CJK IME compositions, pasted text,
+    /// newlines, and tabs) into the focused element chain by translating each character into
+    /// key-down events.
+    pub fn dispatch_text_input(&mut self, text: &str, cx: &mut App) -> bool {
+        self.ime_preedit = None;
+        let mut any_handled = false;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let key = match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    "enter".to_string()
+                }
+                '\n' => "enter".to_string(),
+                '\t' => "tab".to_string(),
+                other => other.to_string(),
+            };
+            let handled = self.dispatch_key_down(
+                KeyDownEvent {
+                    keystroke: crate::Keystroke::new(&key, crate::Modifiers::empty()),
+                    raw_key: key,
+                    repeat: false,
+                },
+                cx,
+            );
+            any_handled |= handled;
+        }
+        any_handled
     }
 
     /// Dispatch a typed [`Action`] from the focused element up the focus chain to global handlers.
@@ -337,5 +477,235 @@ impl Window {
             tree_id: accesskit::TreeId::ROOT,
             focus: focus_node_id,
         }
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use crate::prelude::*;
+    use crate::TestAppContext;
+
+    struct TouchProbe {
+        clicks: usize,
+        scroll_dy: f32,
+        drag_moves: usize,
+        capture_drag: bool,
+    }
+
+    impl Render for TouchProbe {
+        fn render(&mut self, _win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let e_click = cx.entity();
+            let e_scroll = cx.entity();
+            let e_drag_down = cx.entity();
+            let e_drag_move = cx.entity();
+            let capture = self.capture_drag;
+            v_flex()
+                .id("scroll-host")
+                .size_full()
+                .on_scroll_wheel(move |ev, _, app| {
+                    e_scroll.update(app, |this, _| {
+                        this.scroll_dy += ev.delta_y;
+                    });
+                    true
+                })
+                .child(
+                    div()
+                        .id("tap-target")
+                        .w(120.0)
+                        .h(60.0)
+                        .when(capture, |d| {
+                            d.on_mouse_down(move |_, _, _| true)
+                                .on_mouse_move(move |_, _, app| {
+                                    e_drag_move.update(app, |this, _| {
+                                        this.drag_moves += 1;
+                                    });
+                                    true
+                                })
+                        })
+                        .when(!capture, |d| {
+                            d.on_mouse_down(move |_, _, _| false)
+                                .on_click(move |_, _, app| {
+                                    e_click.update(app, |this, _| {
+                                        this.clicks += 1;
+                                    });
+                                })
+                        }),
+                )
+                .when(capture, |d| {
+                    let _ = e_drag_down;
+                    d
+                })
+        }
+    }
+
+    #[test]
+    fn touch_tap_vs_drag_scroll_vs_capture() {
+        let mut cx = TestAppContext::new(400.0, 400.0);
+        let view = cx.app.new_entity(|_| TouchProbe {
+            clicks: 0,
+            scroll_dy: 0.0,
+            drag_moves: 0,
+            capture_drag: false,
+        });
+        cx.render_view(&view).expect("render touch probe");
+
+        // 1. Short tap -> click fires, scroll == 0
+        cx.window
+            .dispatch_touch(TouchPhase::Began, Point2D::new(40.0, 20.0), &mut cx.app);
+        cx.window
+            .dispatch_touch(TouchPhase::Moved, Point2D::new(42.0, 22.0), &mut cx.app);
+        cx.window
+            .dispatch_touch(TouchPhase::Ended, Point2D::new(42.0, 22.0), &mut cx.app);
+        assert_eq!(view.read(&cx.app).clicks, 1);
+        assert_eq!(view.read(&cx.app).scroll_dy, 0.0);
+
+        // 2. Drag >= 8px -> scroll fires, click suppressed
+        cx.window
+            .dispatch_touch(TouchPhase::Began, Point2D::new(40.0, 20.0), &mut cx.app);
+        cx.window
+            .dispatch_touch(TouchPhase::Moved, Point2D::new(40.0, 60.0), &mut cx.app);
+        cx.window
+            .dispatch_touch(TouchPhase::Ended, Point2D::new(40.0, 60.0), &mut cx.app);
+        assert_eq!(view.read(&cx.app).clicks, 1);
+        assert!((view.read(&cx.app).scroll_dy - 40.0).abs() < 0.01);
+
+        // 3. Captured on_mouse_down -> drag move fires instead of scroll
+        view.update(&mut cx.app, |this, tcx| {
+            this.capture_drag = true;
+            this.scroll_dy = 0.0;
+            tcx.notify();
+        });
+        cx.render_frame().expect("re-render captured");
+        cx.window
+            .dispatch_touch(TouchPhase::Began, Point2D::new(40.0, 20.0), &mut cx.app);
+        cx.window
+            .dispatch_touch(TouchPhase::Moved, Point2D::new(40.0, 50.0), &mut cx.app);
+        cx.window
+            .dispatch_touch(TouchPhase::Ended, Point2D::new(40.0, 50.0), &mut cx.app);
+        assert_eq!(view.read(&cx.app).drag_moves, 1);
+        assert_eq!(view.read(&cx.app).scroll_dy, 0.0);
+    }
+
+    struct OverflowClipProbe {
+        top_clicks: usize,
+        scrolled_off_clicks: usize,
+        visible_clicks: usize,
+    }
+
+    impl Render for OverflowClipProbe {
+        fn render(&mut self, _win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let e_top = cx.entity();
+            let e_off = cx.entity();
+            let e_vis = cx.entity();
+            v_flex()
+                .size_full()
+                .child(
+                    div()
+                        .id("top-btn")
+                        .w(120.0)
+                        .h(40.0)
+                        .on_click(move |_, _, app| {
+                            e_top.update(app, |this, _| this.top_clicks += 1);
+                        }),
+                )
+                .child(
+                    v_flex()
+                        .id("clipped-viewport")
+                        .w(120.0)
+                        .h(80.0)
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .top(-36.0)
+                                .child(
+                                    div()
+                                        .id("scrolled-off-item")
+                                        .w_full()
+                                        .h(36.0)
+                                        .on_click(move |_, _, app| {
+                                            e_off.update(app, |this, _| {
+                                                this.scrolled_off_clicks += 1;
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("visible-item")
+                                        .w_full()
+                                        .h(36.0)
+                                        .on_click(move |_, _, app| {
+                                            e_vis.update(app, |this, _| {
+                                                this.visible_clicks += 1;
+                                            });
+                                        }),
+                                ),
+                        ),
+                )
+        }
+    }
+
+    #[test]
+    fn clipped_overflow_children_do_not_steal_hitboxes_outside_viewport() {
+        let mut cx = TestAppContext::new(200.0, 200.0);
+        let view = cx.app.new_entity(|_| OverflowClipProbe {
+            top_clicks: 0,
+            scrolled_off_clicks: 0,
+            visible_clicks: 0,
+        });
+        cx.render_view(&view).expect("render overflow clip probe");
+
+        // Top button is at y: 0..40; scrolled-off child's layout sits at y: 4..40 with higher paint order,
+        // but must be clipped out by the overflow_hidden viewport (y: 40..120).
+        cx.click(20.0, 20.0);
+        assert_eq!(view.read(&cx.app).top_clicks, 1);
+        assert_eq!(view.read(&cx.app).scrolled_off_clicks, 0);
+
+        // Visible child sits at y: 40..76 inside the viewport and should receive clicks normally.
+        cx.click(20.0, 55.0);
+        assert_eq!(view.read(&cx.app).visible_clicks, 1);
+    }
+
+    struct TextInputProbe {
+        handle: crate::FocusHandle,
+        keys: Vec<String>,
+    }
+
+    impl Render for TextInputProbe {
+        fn render(&mut self, _win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let e_key = cx.entity();
+            div()
+                .id("text-probe")
+                .size(120.0)
+                .track_focus(&self.handle)
+                .a11y_role(jian_a11y::accesskit::Role::TextInput)
+                .on_key_down(move |ev, _, app| {
+                    let k = ev.raw_key.clone();
+                    e_key.update(app, |this, _| this.keys.push(k));
+                    true
+                })
+        }
+    }
+
+    #[test]
+    fn wants_text_input_and_dispatch_text_input_handle_utf8_and_newlines() {
+        let mut cx = TestAppContext::new(200.0, 200.0);
+        let handle = crate::FocusHandle::new();
+        let view = cx.app.new_entity(|_| TextInputProbe {
+            handle: handle.clone(),
+            keys: Vec::new(),
+        });
+        cx.render_view(&view).expect("render text probe");
+        assert!(!cx.window.wants_text_input());
+
+        cx.window.focus(&handle);
+        cx.render_frame().expect("re-render focused text probe");
+        assert!(cx.window.wants_text_input());
+
+        assert!(cx.window.dispatch_text_input("你好\r\nA", &mut cx.app));
+        assert_eq!(
+            view.read(&cx.app).keys,
+            vec!["你", "好", "enter", "A"]
+        );
     }
 }

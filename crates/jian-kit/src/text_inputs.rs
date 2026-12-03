@@ -5,9 +5,286 @@ use jian_core::render::{
 };
 use jian_ui::accesskit::Role;
 use jian_ui::prelude::*;
+use jian_ui::{LayoutId, Painter};
+use jian_widgets::{TextBaselineRequest, TextLayout};
 
 use crate::error::{KitError, KitResult};
 use crate::theme::Theme;
+
+/// Internal single-line text element with pixel-accurate blinking caret driven by
+/// `jian_ui::caret_blink_visible()` and `Painter::measure_text_family_styled`.
+struct InputTextElement {
+    text: String,
+    placeholder: String,
+    caret_byte: Option<usize>,
+    font_size: f32,
+    color: Color,
+    placeholder_color: Color,
+    caret_color: Color,
+}
+
+impl InputTextElement {
+    fn new(
+        text: impl Into<String>,
+        placeholder: impl Into<String>,
+        caret_byte: Option<usize>,
+        font_size: f32,
+        color: Color,
+        placeholder_color: Color,
+        caret_color: Color,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            placeholder: placeholder.into(),
+            caret_byte,
+            font_size: font_size.max(1.0),
+            color,
+            placeholder_color,
+            caret_color,
+        }
+    }
+}
+
+impl Element for InputTextElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&ElementId>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let h = (self.font_size * 1.25).ceil().max(15.0);
+        let style = taffy::Style {
+            size: taffy::Size {
+                width: taffy::Dimension::Percent(1.0),
+                height: taffy::Dimension::Length(h),
+            },
+            min_size: taffy::Size {
+                width: taffy::Dimension::Length(4.0),
+                height: taffy::Dimension::Auto,
+            },
+            flex_grow: 1.0,
+            ..Default::default()
+        };
+        (window.request_layout(style, &[]), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&ElementId>,
+        _bounds: Rect,
+        _request_layout: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&ElementId>,
+        bounds: Rect,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+        painter: &mut dyn Painter,
+    ) {
+        let preedit = self
+            .caret_byte
+            .and_then(|_| window.ime_preedit().filter(|s| !s.is_empty()).map(str::to_owned));
+
+        if let (Some(raw_caret), Some(pre)) = (self.caret_byte, preedit) {
+            let mut safe_caret = raw_caret.min(self.text.len());
+            while safe_caret > 0 && !self.text.is_char_boundary(safe_caret) {
+                safe_caret -= 1;
+            }
+            let prefix = &self.text[..safe_caret];
+            let suffix = &self.text[safe_caret..];
+            let baseline_sample = if prefix.is_empty() { pre.as_str() } else { prefix };
+            let baseline = painter.text_first_baseline(&TextBaselineRequest {
+                text: baseline_sample,
+                font_family: "sans-serif",
+                font_size: self.font_size,
+                font_weight: 400,
+                italic: false,
+                line_height: 0.0,
+            });
+            let prefix_w = if prefix.is_empty() {
+                0.0
+            } else {
+                painter.measure_text_family_styled(prefix, self.font_size, "sans-serif", 400, false)
+            };
+            let pre_w = painter.measure_text_family_styled(
+                &pre,
+                self.font_size,
+                "sans-serif",
+                400,
+                false,
+            );
+            let caret_w = (self.font_size * 0.14).clamp(1.8, 2.5);
+            let caret_top =
+                (bounds.origin.y + baseline - self.font_size * 0.88).max(bounds.origin.y);
+            let caret_bottom = (bounds.origin.y + baseline + self.font_size * 0.24)
+                .min(bounds.origin.y + bounds.size.y);
+            let caret_h = (caret_bottom - caret_top)
+                .clamp((self.font_size * 1.05).round().min(bounds.size.y), bounds.size.y);
+            let text_y = bounds.origin.y
+                + if painter.text_origin_is_baseline() {
+                    baseline
+                } else {
+                    0.0
+                };
+
+            if !prefix.is_empty() {
+                let layout = TextLayout::single_run(
+                    prefix,
+                    "sans-serif",
+                    self.font_size,
+                    self.color.to_jian(),
+                    Point2D::ZERO,
+                )
+                .with_font_weight(400);
+                painter.draw_text(&layout, Point2D::new(bounds.origin.x, text_y));
+            }
+
+            let pre_x = bounds.origin.x + prefix_w;
+            painter.fill_round_rect(
+                Rect::xywh(pre_x, caret_top, pre_w, caret_h),
+                3.0,
+                Color::rgba_u8(20, 86, 240, 0.08),
+            );
+            let pre_layout = TextLayout::single_run(
+                &pre,
+                "sans-serif",
+                self.font_size,
+                self.color.to_jian(),
+                Point2D::ZERO,
+            )
+            .with_font_weight(400);
+            painter.draw_text(&pre_layout, Point2D::new(pre_x, text_y));
+            painter.fill_rect(
+                Rect::xywh(pre_x, (caret_bottom - 1.5).max(caret_top), pre_w, 1.5),
+                self.caret_color,
+            );
+
+            if !suffix.is_empty() {
+                let suffix_layout = TextLayout::single_run(
+                    suffix,
+                    "sans-serif",
+                    self.font_size,
+                    self.color.to_jian(),
+                    Point2D::ZERO,
+                )
+                .with_font_weight(400);
+                painter.draw_text(&suffix_layout, Point2D::new(pre_x + pre_w, text_y));
+            }
+
+            window.set_ime_cursor_rect(Rect::xywh(
+                pre_x,
+                caret_top,
+                pre_w.max(caret_w),
+                caret_h,
+            ));
+            if jian_ui::caret_blink_visible() {
+                let max_x = bounds.origin.x + (bounds.size.x - caret_w).max(0.0);
+                let caret_x = (pre_x + pre_w).clamp(bounds.origin.x, max_x);
+                painter.fill_round_rect(
+                    Rect::xywh(caret_x, caret_top, caret_w, caret_h),
+                    caret_w * 0.45,
+                    self.caret_color,
+                );
+            }
+            return;
+        }
+
+        let is_empty = self.text.is_empty();
+        let display_str = if is_empty {
+            self.placeholder.as_str()
+        } else {
+            self.text.as_str()
+        };
+        let draw_color = if is_empty {
+            self.placeholder_color
+        } else {
+            self.color
+        };
+
+        let baseline = painter.text_first_baseline(&TextBaselineRequest {
+            text: if display_str.is_empty() {
+                "Hg"
+            } else {
+                display_str
+            },
+            font_family: "sans-serif",
+            font_size: self.font_size,
+            font_weight: 400,
+            italic: false,
+            line_height: 0.0,
+        });
+
+        if !display_str.is_empty() {
+            let layout = TextLayout::single_run(
+                display_str,
+                "sans-serif",
+                self.font_size,
+                draw_color.to_jian(),
+                Point2D::ZERO,
+            )
+            .with_font_weight(400);
+            let mut draw_origin = bounds.origin;
+            if painter.text_origin_is_baseline() {
+                draw_origin.y += baseline;
+            }
+            painter.draw_text(&layout, draw_origin);
+        }
+
+        if let Some(raw_caret) = self.caret_byte {
+            let mut safe_caret = raw_caret.min(self.text.len());
+            while safe_caret > 0 && !self.text.is_char_boundary(safe_caret) {
+                safe_caret -= 1;
+            }
+            let prefix_w = if safe_caret == 0 {
+                0.0
+            } else {
+                painter.measure_text_family_styled(
+                    &self.text[..safe_caret],
+                    self.font_size,
+                    "sans-serif",
+                    400,
+                    false,
+                )
+            };
+            let caret_w = (self.font_size * 0.14).clamp(1.8, 2.5);
+            let caret_top =
+                (bounds.origin.y + baseline - self.font_size * 0.88).max(bounds.origin.y);
+            let caret_bottom = (bounds.origin.y + baseline + self.font_size * 0.24)
+                .min(bounds.origin.y + bounds.size.y);
+            let caret_h = (caret_bottom - caret_top)
+                .clamp((self.font_size * 1.05).round().min(bounds.size.y), bounds.size.y);
+            let max_x = bounds.origin.x + (bounds.size.x - caret_w).max(0.0);
+            let caret_x = (bounds.origin.x + prefix_w).clamp(bounds.origin.x, max_x);
+            let caret_rect = Rect::xywh(caret_x, caret_top, caret_w, caret_h);
+            window.set_ime_cursor_rect(caret_rect);
+            if jian_ui::caret_blink_visible() {
+                painter.fill_round_rect(caret_rect, caret_w * 0.45, self.caret_color);
+            }
+        }
+    }
+}
+
+impl IntoElement for InputTextElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
 
 /// Reactive UTF-16 editing state for [`Input`] (Component 3).
 #[derive(Debug, Clone)]
@@ -193,7 +470,9 @@ impl InputState {
                 true
             }
             _ if !mods.intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::ALT)
-                && raw_key.chars().count() == 1 =>
+                && !raw_key.is_empty()
+                && !raw_key.chars().all(|c| c.is_control())
+                && !matches!(key, "enter" | "escape" | "tab") =>
             {
                 self.insert_str(raw_key);
                 true
@@ -240,20 +519,11 @@ impl Input {
 }
 
 impl RenderOnce for Input {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let snap = self.state.read(cx).clone();
-        let showing_placeholder = snap.value.is_empty();
-        let display = if showing_placeholder {
-            snap.placeholder.clone()
-        } else {
-            snap.value.clone()
-        };
-        let text_color = if showing_placeholder {
-            self.theme.text_muted
-        } else {
-            self.theme.text_primary
-        };
         let handle = snap.focus_handle.clone();
+        let focused = window.is_focused(&handle);
+        let caret_byte = utf16_to_byte_offset(&snap.value, snap.focus_utf16);
         let ring = self.theme.focus_ring;
         let ring_w = self.theme.focus_ring_width;
         let h = self.theme.density.control_height();
@@ -276,7 +546,7 @@ impl RenderOnce for Input {
             .track_focus(&handle)
             .key_context("TextInput")
             .a11y_role(Role::TextInput)
-            .a11y_value(snap.value)
+            .a11y_value(snap.value.clone())
             .a11y_disabled(disabled)
             .when_some(self.label, |d, l| d.a11y_label(l))
             .when(!disabled, |d| {
@@ -301,11 +571,19 @@ impl RenderOnce for Input {
                     })
             })
             .when(disabled, |d| d.opacity(0.5).cursor(CursorStyle::NotAllowed))
-            .child(
-                text(display)
-                    .color(text_color)
-                    .size(self.theme.density.font_size()),
-            )
+            .child(InputTextElement::new(
+                snap.value,
+                snap.placeholder,
+                if focused && !disabled {
+                    Some(caret_byte)
+                } else {
+                    None
+                },
+                self.theme.density.font_size(),
+                self.theme.text_primary,
+                self.theme.text_muted,
+                self.theme.accent,
+            ))
     }
 }
 
@@ -396,6 +674,37 @@ impl TextAreaState {
         out
     }
 
+    fn wrapped_line_ranges(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let raw = self.input.value();
+        if raw.is_empty() {
+            return out;
+        }
+        let mut line_start = 0usize;
+        for raw_line in raw.split('\n') {
+            let line_end = line_start + raw_line.len();
+            if raw_line.is_empty() {
+                out.push((line_start, line_start));
+            } else {
+                let mut seg_start = line_start;
+                let mut count = 0usize;
+                for (rel_idx, ch) in raw_line.char_indices() {
+                    if count >= self.wrap_columns {
+                        let abs_idx = line_start + rel_idx;
+                        out.push((seg_start, abs_idx));
+                        seg_start = abs_idx;
+                        count = 0;
+                    }
+                    count += 1;
+                    let _ = ch;
+                }
+                out.push((seg_start, line_end));
+            }
+            line_start = line_end + 1;
+        }
+        out
+    }
+
     pub fn scroll_by(&mut self, delta_y: f32, viewport_height: f32, line_height: f32) {
         let content_h = self.wrapped_lines().len() as f32 * line_height;
         let max_scroll = (content_h - viewport_height).max(0.0);
@@ -440,16 +749,18 @@ impl TextArea {
 }
 
 impl RenderOnce for TextArea {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let snap = self.state.read(cx).clone();
         let handle = snap.focus_handle().clone();
+        let focused = window.is_focused(&handle);
         let font_size = self.theme.density.font_size();
         let line_h = (font_size * 1.4).ceil();
-        let lines = snap.wrapped_lines();
+        let ranges = snap.wrapped_line_ranges();
         let skip = (snap.scroll_y / line_h).floor().max(0.0) as usize;
         let visible_count = ((self.height / line_h).ceil() as usize).max(1);
         let ring = self.theme.focus_ring;
         let ring_w = self.theme.focus_ring_width;
+        let caret_byte = utf16_to_byte_offset(snap.value(), snap.input.focus_utf16);
 
         let state_key = self.state.clone();
         let state_wheel = self.state.clone();
@@ -501,21 +812,41 @@ impl RenderOnce for TextArea {
                 })
             });
 
-        if lines.is_empty() {
-            container = container.child(
-                text(snap.input.placeholder().to_string())
-                    .color(self.theme.text_muted)
-                    .size(font_size),
-            );
+        if ranges.is_empty() {
+            container = container.child(InputTextElement::new(
+                "",
+                snap.input.placeholder(),
+                if focused { Some(0) } else { None },
+                font_size,
+                self.theme.text_primary,
+                self.theme.text_muted,
+                self.theme.accent,
+            ));
         } else {
-            for line in lines.into_iter().skip(skip).take(visible_count) {
-                let shown = if line.is_empty() {
-                    " ".to_string()
-                } else {
-                    line
-                };
-                container =
-                    container.child(text(shown).color(self.theme.text_primary).size(font_size));
+            let full_text = snap.value();
+            let mut caret_drawn = false;
+            for (start, end) in ranges.into_iter().skip(skip).take(visible_count) {
+                let slice = &full_text[start..end];
+                let line_caret =
+                    if focused && !caret_drawn && caret_byte >= start && caret_byte <= end {
+                        caret_drawn = true;
+                        Some(caret_byte.saturating_sub(start))
+                    } else {
+                        None
+                    };
+                container = container.child(InputTextElement::new(
+                    if slice.is_empty() && line_caret.is_none() {
+                        " "
+                    } else {
+                        slice
+                    },
+                    "",
+                    line_caret,
+                    font_size,
+                    self.theme.text_primary,
+                    self.theme.text_muted,
+                    self.theme.accent,
+                ));
             }
         }
         container

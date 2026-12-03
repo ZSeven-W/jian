@@ -34,6 +34,7 @@ pub struct PainterSceneAdapter {
     text_engine: Arc<JianTextEngine>,
     custom_rasterizer: Option<Box<dyn TextRasterizer>>,
     baseline_text_origin: bool,
+    logical_coordinates: bool,
 }
 
 impl PainterSceneAdapter {
@@ -58,6 +59,7 @@ impl PainterSceneAdapter {
             text_engine,
             custom_rasterizer: None,
             baseline_text_origin: false,
+            logical_coordinates: false,
         }
     }
 
@@ -88,6 +90,13 @@ impl PainterSceneAdapter {
     /// Whether [`Painter::draw_text`] interprets `origin.y` as the alphabetic baseline.
     pub fn baseline_text_origin(&self) -> bool {
         self.baseline_text_origin
+    }
+
+    /// Paint logical coordinates into a physical-pixel target using the adapter's DPI scale.
+    /// Physical-pixel callers keep the default unscaled frame transform.
+    pub fn with_logical_coordinates(mut self) -> Self {
+        self.logical_coordinates = true;
+        self
     }
 
     pub fn text_engine(&self) -> &Arc<JianTextEngine> {
@@ -122,6 +131,10 @@ impl Painter for PainterSceneAdapter {
     fn begin_frame(&mut self) {
         let clear = self.scene.clear_color;
         self.scene.clear(clear);
+        if self.logical_coordinates && self.dpi_scale != 1.0 {
+            self.scene
+                .concat_transform(Affine2D::scale(self.dpi_scale, self.dpi_scale));
+        }
         self.stack.clear();
     }
 

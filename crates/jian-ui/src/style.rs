@@ -164,6 +164,10 @@ pub enum CursorStyle {
     NotAllowed,
     EwResize,
     NsResize,
+    NwseResize,
+    NeswResize,
+    Move,
+    Crosshair,
 }
 
 /// Drop shadow visual specification.

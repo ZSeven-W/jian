@@ -377,6 +377,26 @@ pub trait Styled: Sized {
         self
     }
 
+    fn cursor_nwse_resize(mut self) -> Self {
+        self.style().cursor = Some(CursorStyle::NwseResize);
+        self
+    }
+
+    fn cursor_nesw_resize(mut self) -> Self {
+        self.style().cursor = Some(CursorStyle::NeswResize);
+        self
+    }
+
+    fn cursor_move(mut self) -> Self {
+        self.style().cursor = Some(CursorStyle::Move);
+        self
+    }
+
+    fn cursor_crosshair(mut self) -> Self {
+        self.style().cursor = Some(CursorStyle::Crosshair);
+        self
+    }
+
     fn text_color(mut self, color: Color) -> Self {
         self.style().text_color = Some(color);
         self

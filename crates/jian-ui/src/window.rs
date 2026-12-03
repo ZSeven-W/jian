@@ -10,6 +10,7 @@ use jian_a11y::{A11yPreferences, LiveAnnounceQueue};
 use jian_widgets::{Painter, Point2D, Rect};
 
 use crate::action::{Action, KeyContext, Keystroke, Modifiers};
+use crate::display::DisplayMetrics;
 use crate::element::{AnyElement, ElementId, LayoutId, TaffyLayoutTree};
 use crate::entity::{AnyView, App};
 use crate::error::{UiError, UiResult};
@@ -50,6 +51,15 @@ pub enum MouseButton {
     Left,
     Right,
     Middle,
+}
+
+/// Touch contact phase for touch-drag scrolling vs tap/capture disambiguation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchPhase {
+    Began,
+    Moved,
+    Ended,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -176,6 +186,13 @@ pub struct Window {
     pub(crate) active_element: Option<ElementId>,
     pub(crate) active_hitbox: Option<HitboxId>,
 
+    // Touch gesture disambiguation state
+    pub(crate) touch_start: Option<Point2D>,
+    pub(crate) touch_last: Point2D,
+    pub(crate) touch_scrolling: bool,
+    pub(crate) touch_captured: bool,
+    pub(crate) display_metrics: DisplayMetrics,
+
     // Per-frame listeners
     pub(crate) mouse_down_listeners: Vec<HitListener<MouseDownListener>>,
     pub(crate) mouse_up_listeners: Vec<HitListener<MouseUpListener>>,
@@ -194,12 +211,15 @@ pub struct Window {
     // Deferred Portal overlay queues
     deferred_portals: Vec<DeferredPortalElement>,
     deferred_draws: Vec<DeferredDrawEntry>,
+    pub(crate) clip_stack: Vec<Rect>,
 
     // Accessibility
     a11y_preferences: A11yPreferences,
     live_announcer: LiveAnnounceQueue,
     pub(crate) a11y_nodes: Vec<A11yNodeSpec>,
     pub(crate) embedded_a11y_subtrees: Vec<EmbeddedA11ySubtree>,
+    pub(crate) ime_cursor_rect: Option<Rect>,
+    pub(crate) ime_preedit: Option<String>,
 }
 
 impl Window {
@@ -221,6 +241,11 @@ impl Window {
             hovered_elements: HashSet::new(),
             active_element: None,
             active_hitbox: None,
+            touch_start: None,
+            touch_last: Point2D::ZERO,
+            touch_scrolling: false,
+            touch_captured: false,
+            display_metrics: DisplayMetrics::default(),
             mouse_down_listeners: Vec::new(),
             mouse_up_listeners: Vec::new(),
             mouse_move_listeners: Vec::new(),
@@ -234,10 +259,13 @@ impl Window {
             trap_stack: Vec::new(),
             deferred_portals: Vec::new(),
             deferred_draws: Vec::new(),
+            clip_stack: Vec::new(),
             a11y_preferences: A11yPreferences::default(),
             live_announcer: LiveAnnounceQueue::default(),
             a11y_nodes: Vec::new(),
             embedded_a11y_subtrees: Vec::new(),
+            ime_cursor_rect: None,
+            ime_preedit: None,
         }
     }
 
@@ -251,6 +279,14 @@ impl Window {
 
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    pub fn display_metrics(&self) -> &DisplayMetrics {
+        &self.display_metrics
+    }
+
+    pub fn set_display_metrics(&mut self, metrics: DisplayMetrics) {
+        self.display_metrics = metrics;
     }
 
     pub fn resize(&mut self, width: f32, height: f32, scale_factor: f32) {
@@ -272,10 +308,15 @@ impl Window {
     }
 
     pub fn focus(&mut self, handle: &FocusHandle) {
+        if self.focus_tracker.focused() != Some(handle.id()) {
+            self.ime_preedit = None;
+        }
         self.focus_tracker.focus(handle.id());
+        crate::caret::reset_caret_blink();
     }
 
     pub fn blur(&mut self) {
+        self.ime_preedit = None;
         self.focus_tracker.blur();
     }
 
@@ -289,6 +330,62 @@ impl Window {
 
     pub fn contains_focus(&self, handle: &FocusHandle) -> bool {
         self.focus_tracker.contains_focus(handle.id())
+    }
+
+    /// Returns `true` when the currently focused element declares a text-entry accessibility role
+    /// (`TextInput`, `MultilineTextInput`, or `SearchBox`), allowing mobile/IME hosts to manage
+    /// software keyboard visibility accurately.
+    pub fn wants_text_input(&self) -> bool {
+        let Some(focused) = self.focus_tracker.focused() else {
+            return false;
+        };
+        self.a11y_nodes.iter().any(|n| {
+            n.focus_id == Some(focused)
+                && matches!(
+                    n.role,
+                    jian_a11y::accesskit::Role::TextInput
+                        | jian_a11y::accesskit::Role::MultilineTextInput
+                        | jian_a11y::accesskit::Role::Search
+                )
+        })
+    }
+
+    /// Record the screen-space rectangle of the currently focused blinking text caret so OS IME
+    /// candidate windows track the live cursor position.
+    pub fn set_ime_cursor_rect(&mut self, rect: Rect) {
+        self.ime_cursor_rect = Some(rect);
+    }
+
+    /// Update active inline IME preedit / marked composition text (`None` or empty clears).
+    pub fn set_ime_preedit(&mut self, text: Option<String>) {
+        self.ime_preedit = text.filter(|s| !s.is_empty());
+        crate::caret::reset_caret_blink();
+    }
+
+    /// Returns the active inline IME preedit / marked composition string, if any.
+    pub fn ime_preedit(&self) -> Option<&str> {
+        self.ime_preedit.as_deref()
+    }
+
+    /// Returns the active text caret rectangle if painted during the last frame, or falls back to
+    /// the focused text-entry element's bounds when focused without an active inline caret element.
+    pub fn ime_cursor_rect(&self) -> Option<Rect> {
+        if self.ime_cursor_rect.is_some() {
+            return self.ime_cursor_rect;
+        }
+        let focused = self.focus_tracker.focused()?;
+        self.a11y_nodes
+            .iter()
+            .find(|n| {
+                n.focus_id == Some(focused)
+                    && matches!(
+                        n.role,
+                        jian_a11y::accesskit::Role::TextInput
+                            | jian_a11y::accesskit::Role::MultilineTextInput
+                            | jian_a11y::accesskit::Role::Search
+                    )
+            })
+            .map(|n| n.bounds)
     }
 
     pub fn focus_next(&mut self) -> Option<FocusId> {
@@ -370,6 +467,27 @@ impl Window {
 
     // --- Prepaint registration APIs ---
 
+    pub(crate) fn push_clip_rect(&mut self, rect: Rect) {
+        let clipped = if let Some(prev) = self.clip_stack.last().copied() {
+            let x0 = prev.origin.x.max(rect.origin.x);
+            let y0 = prev.origin.y.max(rect.origin.y);
+            let x1 = (prev.origin.x + prev.size.x).min(rect.origin.x + rect.size.x);
+            let y1 = (prev.origin.y + prev.size.y).min(rect.origin.y + rect.size.y);
+            Rect::xywh(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+        } else {
+            rect
+        };
+        self.clip_stack.push(clipped);
+    }
+
+    pub(crate) fn pop_clip_rect(&mut self) {
+        self.clip_stack.pop();
+    }
+
+    pub(crate) fn current_clip_rect(&self) -> Option<Rect> {
+        self.clip_stack.last().copied()
+    }
+
     pub fn insert_hitbox(
         &mut self,
         bounds: Rect,
@@ -381,9 +499,31 @@ impl Window {
         self.next_hitbox_id += 1;
         let paint_order = self.next_paint_order;
         self.next_paint_order += 1;
+
+        let effective_bounds = if let Some(clip) = self.current_clip_rect() {
+            let x0 = bounds.origin.x.max(clip.origin.x);
+            let y0 = bounds.origin.y.max(clip.origin.y);
+            let x1 = (bounds.origin.x + bounds.size.x).min(clip.origin.x + clip.size.x);
+            let y1 = (bounds.origin.y + bounds.size.y).min(clip.origin.y + clip.size.y);
+            if x1 <= x0 || y1 <= y0 {
+                return Hitbox {
+                    id,
+                    bounds: Rect::xywh(0.0, 0.0, 0.0, 0.0),
+                    behavior,
+                    cursor,
+                    layer_priority: self.current_layer_priority,
+                    paint_order,
+                    element_id,
+                };
+            }
+            Rect::xywh(x0, y0, x1 - x0, y1 - y0)
+        } else {
+            bounds
+        };
+
         let hitbox = Hitbox {
             id,
-            bounds,
+            bounds: effective_bounds,
             behavior,
             cursor,
             layer_priority: self.current_layer_priority,
@@ -579,8 +719,10 @@ impl Window {
         self.trap_stack.clear();
         self.deferred_portals.clear();
         self.deferred_draws.clear();
+        self.clip_stack.clear();
         self.a11y_nodes.clear();
         self.embedded_a11y_subtrees.clear();
+        self.ime_cursor_rect = None;
     }
 
     /// Execute the full 3-phase pipeline (`request_layout -> prepaint -> paint`)
@@ -630,6 +772,7 @@ impl Window {
         // Phase 2: Prepaint base tree
         self.current_layer_priority = 0;
         root.prepaint(root_bounds, self, cx);
+        self.clip_stack.clear();
 
         // Prepaint deferred Portal elements in ascending priority order (supporting nested portals).
         let mut prepared_portals: Vec<DeferredPortalElement> = Vec::new();

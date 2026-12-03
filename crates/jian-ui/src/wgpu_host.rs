@@ -16,9 +16,9 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use jian_a11y::accesskit::TreeUpdate;
-use jian_gpu::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 #[cfg(not(target_arch = "wasm32"))]
 use jian_gpu::OffscreenTarget;
+use jian_gpu::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use jian_gpu::{GpuConfig, GpuContext, GpuError, PhysicalSize, SurfaceSlot};
 use jian_render::{GpuRenderer, PainterSceneAdapter, RenderError, RenderScene};
 use jian_widgets::{Color, Painter, Point2D};
@@ -110,7 +110,8 @@ impl WgpuWindowHost {
         Self {
             app: App::new(),
             window: Window::new(logical_w, logical_h, clamped_scale),
-            painter: PainterSceneAdapter::new(size.width, size.height, clamped_scale),
+            painter: PainterSceneAdapter::new(size.width, size.height, clamped_scale)
+                .with_logical_coordinates(),
             physical_size: size,
             scale_factor: clamped_scale,
             clear_color: Color::rgb_u8(15, 20, 30),
@@ -352,7 +353,8 @@ impl WgpuWindowHost {
         if (self.painter.dpi_scale() - scale).abs() > f32::EPSILON {
             let text_engine = Arc::clone(self.painter.text_engine());
             self.painter = PainterSceneAdapter::new(size.width, size.height, scale)
-                .with_text_engine(text_engine);
+                .with_text_engine(text_engine)
+                .with_logical_coordinates();
         } else {
             self.painter.resize(size.width, size.height);
         }
@@ -426,6 +428,34 @@ impl WgpuWindowHost {
             },
             &mut self.app,
         )
+    }
+
+    pub fn touch_event(&mut self, phase: crate::TouchPhase, position: Point2D) -> bool {
+        self.window.dispatch_touch(phase, position, &mut self.app)
+    }
+
+    pub fn set_display_metrics(&mut self, metrics: crate::DisplayMetrics) {
+        self.window.set_display_metrics(metrics);
+    }
+
+    pub fn wants_text_input(&self) -> bool {
+        self.window.wants_text_input()
+    }
+
+    pub fn ime_cursor_rect(&self) -> Option<crate::Rect> {
+        self.window.ime_cursor_rect()
+    }
+
+    pub fn set_ime_preedit(&mut self, text: Option<String>) {
+        self.window.set_ime_preedit(text);
+    }
+
+    pub fn ime_preedit(&self) -> Option<&str> {
+        self.window.ime_preedit()
+    }
+
+    pub fn text_input(&mut self, text: &str) -> bool {
+        self.window.dispatch_text_input(text, &mut self.app)
     }
 
     pub fn key_down(&mut self, key: &str, modifiers: Modifiers, repeat: bool) -> bool {

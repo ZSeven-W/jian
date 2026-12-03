@@ -224,8 +224,13 @@ impl RenderOnce for Dialog {
             return div();
         }
         let (vw, vh) = window.viewport_size();
-        let x = ((vw - self.width) * 0.5).max(8.0);
-        let y = ((vh - self.height) * 0.5).max(8.0);
+        let sa = window.display_metrics().effective_safe_area();
+        let avail_w = (vw - sa.left - sa.right - 16.0).max(160.0);
+        let avail_h = (vh - sa.top - sa.bottom - 16.0).max(120.0);
+        let w = self.width.min(avail_w);
+        let h = self.height.min(avail_h);
+        let x = sa.left + ((vw - sa.left - sa.right - w) * 0.5).max(8.0);
+        let y = sa.top + ((vh - sa.top - sa.bottom - h) * 0.5).max(8.0);
         let dismiss_bg = self.on_dismiss.clone();
         let dismiss_key = self.on_dismiss.clone();
 
@@ -248,21 +253,26 @@ impl RenderOnce for Dialog {
         let modal = deferred(
             v_flex()
                 .id(self.id)
-                .w(self.width)
-                .h(self.height)
-                .p(16.0)
-                .gap(12.0)
+                .w(w)
+                .h(h)
+                .p(if self.title.is_empty() { 0.0 } else { 16.0 })
+                .gap(if self.title.is_empty() { 0.0 } else { 12.0 })
                 .bg(self.theme.surface_elevated)
                 .border_1()
                 .border_color(self.theme.border_strong)
                 .rounded(self.theme.radius_lg)
                 .shadow_md()
+                .overflow_hidden()
                 .block_mouse()
                 .track_focus(&self.focus_handle)
                 .focus_trap()
                 .key_context("Dialog")
                 .a11y_role(Role::Dialog)
-                .a11y_label(self.title.clone())
+                .a11y_label(if self.title.is_empty() {
+                    "Dialog".to_string()
+                } else {
+                    self.title.clone()
+                })
                 .on_key_down(move |ev, win, app| {
                     if ev.keystroke.key == "escape" {
                         if let Some(cb) = &dismiss_key {
@@ -273,19 +283,23 @@ impl RenderOnce for Dialog {
                         false
                     }
                 })
-                .child(
-                    text(self.title)
-                        .color(self.theme.text_primary)
-                        .size(self.theme.density.font_size() + 3.0)
-                        .weight(600),
-                )
-                .when_some(self.body, |d, b| d.child(div().flex_1().child(b)))
+                .when(!self.title.is_empty(), |d| {
+                    d.child(
+                        text(self.title)
+                            .color(self.theme.text_primary)
+                            .size(self.theme.density.font_size() + 3.0)
+                            .weight(600),
+                    )
+                })
+                .when_some(self.body, |d, b| {
+                    d.child(div().w_full().flex_1().min_h(0.0).overflow_hidden().child(b))
+                })
                 .when_some(self.footer, |d, f| {
                     d.child(h_flex().justify_end().gap(8.0).child(f))
                 }),
         )
         .with_priority(75)
-        .with_bounds(Rect::xywh(x, y, self.width, self.height));
+        .with_bounds(Rect::xywh(x, y, w, h));
 
         div().child(backdrop).child(modal)
     }
@@ -366,19 +380,52 @@ impl RenderOnce for Sheet {
             return div();
         }
         let (vw, vh) = window.viewport_size();
-        let rect = match self.side {
-            SheetSide::Left => Rect::xywh(0.0, 0.0, self.extent.min(vw), vh),
+        let dm = window.display_metrics();
+        let sa = dm.effective_safe_area();
+        let (lead_occ, trail_occ) = dm.top_occlusion_insets(vw, 56.0);
+        let (rect, pt, pr, pb, pl) = match self.side {
+            SheetSide::Left => {
+                let left_pad = sa.left.max(lead_occ).max(12.0);
+                let w = (self.extent + (left_pad - 12.0).max(0.0)).min(vw);
+                (
+                    Rect::xywh(0.0, 0.0, w, vh),
+                    sa.top.max(12.0),
+                    12.0,
+                    sa.bottom.max(12.0),
+                    left_pad,
+                )
+            }
             SheetSide::Right => {
-                let w = self.extent.min(vw);
-                Rect::xywh((vw - w).max(0.0), 0.0, w, vh)
+                let right_pad = sa.right.max(trail_occ).max(12.0);
+                let w = (self.extent + (right_pad - 12.0).max(0.0)).min(vw);
+                (
+                    Rect::xywh((vw - w).max(0.0), 0.0, w, vh),
+                    sa.top.max(12.0),
+                    right_pad,
+                    sa.bottom.max(12.0),
+                    12.0,
+                )
             }
             SheetSide::Bottom => {
-                let h = self.extent.min(vh);
-                Rect::xywh(0.0, (vh - h).max(0.0), vw, h)
+                let bot_pad = sa.bottom.max(16.0);
+                let h = (self.extent + (bot_pad - 16.0).max(0.0)).min(vh);
+                (
+                    Rect::xywh(0.0, (vh - h).max(0.0), vw, h),
+                    16.0,
+                    sa.right.max(16.0),
+                    bot_pad,
+                    sa.left.max(16.0),
+                )
             }
         };
         let dismiss_bg = self.on_dismiss.clone();
         let dismiss_key = self.on_dismiss.clone();
+        let has_title = !self.title.is_empty();
+        let a11y_title = if has_title {
+            self.title.clone()
+        } else {
+            "Sheet".to_string()
+        };
 
         let backdrop = deferred(
             div()
@@ -401,15 +448,19 @@ impl RenderOnce for Sheet {
                 .id(self.id)
                 .w(rect.size.x)
                 .h(rect.size.y)
-                .p(16.0)
-                .gap(12.0)
+                .pt(pt)
+                .pr(pr)
+                .pb(pb)
+                .pl(pl)
+                .gap(if has_title { 10.0 } else { 0.0 })
                 .bg(self.theme.surface_elevated)
                 .border_1()
                 .border_color(self.theme.border_strong)
                 .shadow_md()
+                .overflow_hidden()
                 .block_mouse()
                 .a11y_role(Role::Dialog)
-                .a11y_label(self.title.clone())
+                .a11y_label(a11y_title)
                 .on_key_down(move |ev, win, app| {
                     if ev.keystroke.key == "escape" {
                         if let Some(cb) = &dismiss_key {
@@ -420,13 +471,17 @@ impl RenderOnce for Sheet {
                         false
                     }
                 })
-                .child(
-                    text(self.title)
-                        .color(self.theme.text_primary)
-                        .size(self.theme.density.font_size() + 2.0)
-                        .weight(600),
-                )
-                .when_some(self.content, |d, c| d.child(c)),
+                .when(has_title, |d| {
+                    d.child(
+                        text(self.title)
+                            .color(self.theme.text_primary)
+                            .size(self.theme.density.font_size() + 2.0)
+                            .weight(600),
+                    )
+                })
+                .when_some(self.content, |d, c| {
+                    d.child(div().w_full().flex_1().min_h(0.0).overflow_hidden().child(c))
+                }),
         )
         .with_priority(65)
         .with_bounds(rect);
@@ -624,7 +679,12 @@ impl RenderOnce for ToastStack {
             return div();
         }
         let (vw, vh) = window.viewport_size();
-        let stack_w = 300.0f32.min(vw - 24.0).max(160.0);
+        let dm = window.display_metrics();
+        let sa = dm.effective_safe_area();
+        let (_, trail_occ) = dm.top_occlusion_insets(vw, 56.0);
+        let right_margin = sa.right.max(trail_occ).max(16.0);
+        let bottom_margin = sa.bottom.max(16.0);
+        let stack_w = 300.0f32.min(vw - right_margin - sa.left.max(8.0)).max(160.0);
         let item_h = 48.0;
         let stack_h = items.len() as f32 * (item_h + 8.0);
         let mut stack = v_flex().id("toast-stack").w(stack_w).gap(8.0);
@@ -673,8 +733,8 @@ impl RenderOnce for ToastStack {
         }
 
         let portal = deferred(stack).with_priority(90).with_bounds(Rect::xywh(
-            (vw - stack_w - 16.0).max(8.0),
-            (vh - stack_h - 16.0).max(8.0),
+            (vw - stack_w - right_margin).max(8.0),
+            (vh - stack_h - bottom_margin).max(8.0),
             stack_w,
             stack_h,
         ));
@@ -687,5 +747,59 @@ impl IntoElement for ToastStack {
 
     fn into_element(self) -> Component<Self> {
         Component::new(self)
+    }
+}
+
+#[cfg(test)]
+mod duo_overlay_tests {
+    use super::*;
+    use jian_ui::{DisplayMetrics, DisplaySafeArea, TestAppContext};
+
+    struct DuoSheetHarness {
+        dm: DisplayMetrics,
+    }
+
+    impl Render for DuoSheetHarness {
+        fn render(&mut self, win: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            win.set_display_metrics(self.dm.clone());
+            div().size_full().child(
+                Sheet::new("duo-left-sheet", true, "")
+                    .side(SheetSide::Left)
+                    .extent(268.0)
+                    .content(div().id("sheet-inner-body").size_full()),
+            )
+        }
+    }
+
+    #[test]
+    fn left_sheet_respects_curved_bezel_insets() {
+        let mut cx = TestAppContext::new(466.0, 678.0);
+        let view = cx.app.new_entity(|_| DuoSheetHarness {
+            dm: DisplayMetrics {
+                safe_area: DisplaySafeArea::new(16.0, 0.0, 24.0, 0.0),
+                corner_safe_area: DisplaySafeArea::new(16.0, 12.0, 24.0, 22.0),
+                occlusion_rects: vec![],
+                division_rects: vec![],
+            },
+        });
+        let snap = cx.render_view(&view).expect("render duo sheet");
+        let sheet_rect = snap.bounds("duo-left-sheet").expect("sheet bounds");
+        let body_rect = snap.bounds("sheet-inner-body").expect("inner bounds");
+        assert!(
+            body_rect.origin.x >= 22.0 && body_rect.origin.x <= 24.0,
+            "expected left inset >= 22.0 (+1px border), got {}",
+            body_rect.origin.x
+        );
+        assert!(
+            body_rect.origin.y >= 16.0 && body_rect.origin.y <= 18.0,
+            "expected top inset >= 16.0 (+1px border), got {}",
+            body_rect.origin.y
+        );
+        let bot_inset = (sheet_rect.origin.y + sheet_rect.size.y)
+            - (body_rect.origin.y + body_rect.size.y);
+        assert!(
+            bot_inset >= 24.0 && bot_inset <= 26.0,
+            "expected bottom inset >= 24.0 (+1px border), got {bot_inset}"
+        );
     }
 }

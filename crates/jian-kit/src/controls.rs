@@ -180,6 +180,7 @@ impl RenderOnce for Button {
             .id(self.id)
             .h(h)
             .min_w(self.theme.density.min_hit_target())
+            .flex_shrink_0()
             .px(px)
             .gap(self.theme.density.gap() * 0.75)
             .items_center()

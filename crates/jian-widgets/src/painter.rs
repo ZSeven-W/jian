@@ -68,6 +68,13 @@ pub trait Painter {
     }
 
     fn stroke_line(&mut self, from: Point2D, to: Point2D, color: Color, width: f32);
+    /// Stroke consecutive vertices of an open path in the supplied order.
+    /// Backends may override this to emit a single joined native path.
+    fn stroke_polyline(&mut self, points: &[Point2D], color: Color, width: f32) {
+        for leg in points.windows(2) {
+            self.stroke_line(leg[0], leg[1], color, width);
+        }
+    }
     fn fill_round_rect(&mut self, rect: Rect, radius: f32, color: Color);
     fn stroke_round_rect(&mut self, rect: Rect, radius: f32, color: Color, width: f32);
     fn fill_round_rect_per_corner(&mut self, rect: Rect, radii: [f32; 4], color: Color) {
@@ -731,5 +738,26 @@ mod tests {
         p.draw_image_thumb(Rect::xywh(0.0, 0.0, 20.0, 10.0), 7, b"jpeg");
 
         assert!(p.ops.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod polyline_tests {
+    use super::*;
+    use crate::test_support::{CapturePainter, PaintOp};
+    #[test]
+    fn fallback_strokes_both_legs_without_a_closing_chord() {
+        let mut p = CapturePainter::default();
+        let points = [Point2D::ZERO, Point2D::X, Point2D::ONE];
+        let ink = Color::rgb_u8(10, 20, 30);
+        p.stroke_polyline(&[], ink, 2.0);
+        p.stroke_polyline(&points[..1], ink, 2.0);
+        p.stroke_polyline(&points, ink, 2.0);
+        assert_eq!(p.ops.len(), 2);
+        for (op, pair) in p.ops.iter().zip(points.windows(2)) {
+            assert!(
+                matches!(op,PaintOp::StrokeLine(a,b,c,w) if *a==pair[0]&&*b==pair[1]&&*c==ink&&*w==2.0)
+            );
+        }
     }
 }

@@ -9,6 +9,7 @@ pub mod components;
 pub mod geometry;
 pub mod painter;
 mod painter_types;
+mod pointer_trail;
 pub mod text_box;
 pub mod tokens;
 
@@ -20,6 +21,7 @@ pub use painter::{
     ImageAdjustments, ImageBlendMode, ImageDrawMode, Painter, TextBaselineRequest, TextLayout,
     TextMetrics,
 };
+pub use pointer_trail::PointerTrail;
 pub use text_box::{HorizontalAlign, TextBox, VerticalAlign};
 pub use tokens::{Density, Tokens};
 

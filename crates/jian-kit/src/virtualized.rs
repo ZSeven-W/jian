@@ -539,3 +539,178 @@ impl IntoElement for ScrollArea {
         Component::new(self)
     }
 }
+
+type VScrollCallback = Rc<dyn Fn(f32, f32, &mut Window, &mut App)>;
+
+/// Unconstrained vertical scroll viewport: lays out children at true natural content height
+/// via an absolutely-positioned inner wrapper so tall cards and lists are never flex-squashed.
+pub struct VScroll {
+    id: ElementId,
+    scroll_y: f32,
+    child: AnyElement,
+    on_scroll: Option<VScrollCallback>,
+    bg: Option<Color>,
+    theme: Theme,
+}
+
+impl VScroll {
+    pub fn new(id: impl Into<ElementId>, scroll_y: f32, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            scroll_y: scroll_y.max(0.0),
+            child: child.into_any_element(),
+            on_scroll: None,
+            bg: None,
+            theme: Theme::default(),
+        }
+    }
+
+    pub fn bg(mut self, color: Color) -> Self {
+        self.bg = Some(color);
+        self
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// Callback invoked with `(delta_y, live_max_scroll, window, app)`.
+    pub fn on_scroll(
+        mut self,
+        f: impl Fn(f32, f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_scroll = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for VScroll {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let vp_id = self.id.clone();
+        let inner_id = ElementId::from(format!("{}-inner", vp_id.stable_key()));
+        let vp_h = window.element_bounds(&vp_id).map(|r| r.size.y).unwrap_or(0.0);
+        let content_h = window
+            .element_bounds(&inner_id)
+            .map(|r| r.size.y)
+            .unwrap_or(0.0);
+        let max_scroll = if vp_h > 0.0 && content_h > 0.0 {
+            (content_h - vp_h).max(0.0)
+        } else {
+            f32::MAX
+        };
+        let clamped_y = self.scroll_y.clamp(0.0, max_scroll);
+        let thumb = if vp_h > 0.0 && content_h > vp_h + 1.0 {
+            let ratio = (vp_h / content_h).clamp(0.08, 1.0);
+            let thumb_h = (vp_h * ratio).max(20.0);
+            let track = (vp_h - thumb_h).max(0.0);
+            let progress = clamped_y / (content_h - vp_h).max(1.0);
+            Some((track * progress, thumb_h))
+        } else {
+            None
+        };
+
+        let vp_cb = vp_id.clone();
+        let in_cb = inner_id.clone();
+        let thumb_id = ElementId::from(format!("{}-vthumb", vp_id.stable_key()));
+
+        div()
+            .id(vp_id)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .when_some(self.bg, |d, c| d.bg(c))
+            .a11y_role(Role::ScrollView)
+            .when_some(self.on_scroll, |d, cb| {
+                d.on_scroll_wheel(move |ev, win, app| {
+                    let vh = win.element_bounds(&vp_cb).map(|r| r.size.y).unwrap_or(0.0);
+                    let ch = win.element_bounds(&in_cb).map(|r| r.size.y).unwrap_or(0.0);
+                    let live_max = if vh > 0.0 && ch > 0.0 {
+                        (ch - vh).max(0.0)
+                    } else {
+                        2400.0
+                    };
+                    cb(ev.delta_y, live_max, win, app);
+                    true
+                })
+            })
+            .child(
+                div()
+                    .id(inner_id)
+                    .absolute()
+                    .top(-clamped_y)
+                    .left(0.0)
+                    .w_full()
+                    .child(self.child),
+            )
+            .when_some(thumb, |d, (top, height)| {
+                d.child(
+                    div()
+                        .id(thumb_id)
+                        .absolute()
+                        .right(3.0)
+                        .top(top)
+                        .w(5.0)
+                        .h(height)
+                        .rounded(2.5)
+                        .bg(self.theme.border_strong),
+                )
+            })
+    }
+}
+
+impl IntoElement for VScroll {
+    type Element = Component<Self>;
+
+    fn into_element(self) -> Component<Self> {
+        Component::new(self)
+    }
+}
+
+#[cfg(test)]
+mod vscroll_tests {
+    use super::*;
+    use jian_ui::TestAppContext;
+
+    struct TallCardHarness {
+        scroll_y: f32,
+    }
+
+    impl Render for TallCardHarness {
+        fn render(&mut self, _win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let e = cx.entity();
+            div().w(400.0).h(240.0).child(
+                VScroll::new(
+                    "vs-test",
+                    self.scroll_y,
+                    v_flex().id("vs-tall-card").w_full().h(600.0),
+                )
+                .on_scroll(move |dy, max_s, _, app| {
+                    e.update(app, |this, tcx| {
+                        this.scroll_y = (this.scroll_y - dy).clamp(0.0, max_s);
+                        tcx.notify();
+                    });
+                }),
+            )
+        }
+    }
+
+    #[test]
+    fn vscroll_preserves_unconstrained_content_height_and_clamps_scroll() {
+        let mut cx = TestAppContext::new(400.0, 240.0);
+        let view = cx.app.new_entity(|_| TallCardHarness { scroll_y: 0.0 });
+        let snap1 = cx.render_view(&view).expect("render vscroll");
+        let card = snap1.bounds("vs-tall-card").expect("tall card bounds");
+        assert!(
+            (card.size.y - 600.0).abs() < 0.5,
+            "expected unconstrained height 600.0, got {}",
+            card.size.y
+        );
+        cx.scroll(100.0, 100.0, 0.0, -900.0);
+        assert!(
+            (view.read(&cx.app).scroll_y - 360.0).abs() < 0.5,
+            "expected clamped scroll 360.0, got {}",
+            view.read(&cx.app).scroll_y
+        );
+    }
+}

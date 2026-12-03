@@ -42,7 +42,8 @@ pub use canvas_and_timeline::{
 pub use controls::{Button, ButtonSize, ButtonVariant, IconButton};
 pub use error::{KitError, KitResult};
 pub use extra_chrome::{
-    Avatar, Badge, BadgeVariant, Progress, Separator, SeparatorOrientation, StatusBar, Toolbar,
+    AccessoryPlacement, AdaptiveAccessoryShell, Avatar, Badge, BadgeVariant, Progress,
+    SafeAreaView, Separator, SeparatorOrientation, StatusBar, Toolbar,
 };
 pub use extra_controls::{
     Checkbox, RadioGroup, RadioOption, SegmentItem, SegmentedControl, Slider, SliderState, Switch,
@@ -66,24 +67,26 @@ pub use theme::{
     TOUCH_MIN_HIT_TARGET_PX,
 };
 pub use virtualized::{
-    FlatTreeRow, ScrollArea, ScrollAreaState, TreeNode, VirtualList, VirtualListState, VirtualTree,
-    VirtualTreeState,
+    FlatTreeRow, ScrollArea, ScrollAreaState, TreeNode, VScroll, VirtualList, VirtualListState,
+    VirtualTree, VirtualTreeState,
 };
 
 /// Convenient glob-import prelude for applications using `jian-kit`.
 pub mod prelude {
     pub use crate::{
-        paint_element_into, paint_element_with_app, paint_view_into, Accordion, AccordionSection,
-        AccordionState, Avatar, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant,
+        paint_element_into, paint_element_with_app, paint_view_into, AccessoryPlacement,
+        Accordion, AccordionSection, AccordionState, AdaptiveAccessoryShell, Avatar, Badge,
+        BadgeVariant, Button, ButtonSize, ButtonVariant,
         CanvasSurface, CanvasSurfaceState, Checkbox, ColorPicker, ColorPickerState, Combobox,
         ContextMenu, Density, Dialog, DockArea, DockAreaState, DockGroup, DockPanel, DropdownMenu,
         IconButton, Input, InputState, Keyframe, Markdown, MenuItem, MenuState, PaintBridgeOutput,
-        Popover, Progress, RadioGroup, RadioOption, ScrollArea, ScrollAreaState, ScrubInput,
+        Popover, Progress, RadioGroup, RadioOption, SafeAreaView, ScrollArea, ScrollAreaState,
+        ScrubInput,
         ScrubInputState, SegmentItem, SegmentedControl, Select, SelectOption, SelectState,
         Separator, SeparatorOrientation, Sheet, SheetSide, Slider, SliderState, SplitAxis,
         SplitPane, SplitPaneState, StatusBar, Switch, TabItem, Tabs, TabsState, TextArea,
         TextAreaState, Theme, ThemeMode, TimelineState, TimelineTrack, TimelineView, Toast,
-        ToastKind, ToastStack, ToastStackState, Toolbar, Tooltip, TreeNode, VirtualList,
+        ToastKind, ToastStack, ToastStackState, Toolbar, Tooltip, TreeNode, VScroll, VirtualList,
         VirtualListState, VirtualTree, VirtualTreeState,
     };
 }

@@ -27,6 +27,7 @@ pub struct TextElement {
     font_family: String,
     italic: bool,
     line_height_multiplier: f32,
+    truncate_overflow: bool,
     id: Option<ElementId>,
 }
 
@@ -40,6 +41,7 @@ impl TextElement {
             font_family: "sans-serif".to_string(),
             italic: false,
             line_height_multiplier: 1.35,
+            truncate_overflow: true,
             id: None,
         }
     }
@@ -74,22 +76,92 @@ impl TextElement {
         self
     }
 
+    pub fn no_truncate(mut self) -> Self {
+        self.truncate_overflow = false;
+        self
+    }
+
+    pub fn truncate(mut self) -> Self {
+        self.truncate_overflow = true;
+        self
+    }
+
     fn estimate_size(&self) -> (f32, f32) {
         let mut w = 0.0f32;
         for ch in self.content.chars() {
             w += if ch.is_ascii() {
-                self.font_size * 0.56
+                if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+                    self.font_size * 0.64
+                } else {
+                    self.font_size * 0.56
+                }
             } else {
                 self.font_size
             };
+        }
+        if self.font_weight >= 600 {
+            w *= 1.04;
         }
         let h = (self.font_size * self.line_height_multiplier).ceil();
         (w.ceil().max(1.0), h.max(1.0))
     }
 }
 
+fn truncate_to_width(
+    painter: &mut dyn Painter,
+    content: &str,
+    max_width: f32,
+    font_size: f32,
+    font_family: &str,
+    font_weight: u16,
+    italic: bool,
+) -> String {
+    let ellipsis = "…";
+    let ellipsis_w =
+        painter.measure_text_family_styled(ellipsis, font_size, font_family, font_weight, italic);
+    if max_width <= ellipsis_w {
+        return String::new();
+    }
+    let boundaries: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
+    let mut lo = 0usize;
+    let mut hi = boundaries.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let byte_end = if mid == boundaries.len() {
+            content.len()
+        } else {
+            boundaries[mid]
+        };
+        let mut candidate = String::with_capacity(byte_end + ellipsis.len());
+        candidate.push_str(&content[..byte_end]);
+        candidate.push_str(ellipsis);
+        let cw = painter.measure_text_family_styled(
+            &candidate,
+            font_size,
+            font_family,
+            font_weight,
+            italic,
+        );
+        if cw <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 {
+        ellipsis.to_string()
+    } else {
+        let byte_end = if lo == boundaries.len() {
+            content.len()
+        } else {
+            boundaries[lo]
+        };
+        format!("{}{ellipsis}", &content[..byte_end])
+    }
+}
+
 impl Element for TextElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = f32;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -101,24 +173,32 @@ impl Element for TextElement {
         _id: Option<&ElementId>,
         window: &mut Window,
         _cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, f32) {
         let (w, h) = self.estimate_size();
         let style = taffy::Style {
             size: taffy::Size {
                 width: taffy::Dimension::Length(w),
                 height: taffy::Dimension::Length(h),
             },
-            flex_shrink: 0.0,
+            max_size: taffy::Size {
+                width: taffy::Dimension::Percent(1.0),
+                height: taffy::Dimension::Auto,
+            },
+            min_size: taffy::Size {
+                width: taffy::Dimension::Length(0.0),
+                height: taffy::Dimension::Length(h),
+            },
+            flex_shrink: 1.0,
             ..Default::default()
         };
-        (window.request_layout(style, &[]), ())
+        (window.request_layout(style, &[]), w)
     }
 
     fn prepaint(
         &mut self,
         id: Option<&ElementId>,
         bounds: Rect,
-        _request_layout: &mut (),
+        _request_layout: &mut f32,
         window: &mut Window,
         _cx: &mut App,
     ) {
@@ -142,15 +222,43 @@ impl Element for TextElement {
         &mut self,
         _id: Option<&ElementId>,
         bounds: Rect,
-        _request_layout: &mut (),
+        est_w: &mut f32,
         _prepaint: &mut (),
         _window: &mut Window,
         _cx: &mut App,
         painter: &mut dyn Painter,
     ) {
-        if self.content.is_empty() {
+        if self.content.is_empty() || bounds.size.x <= 0.0 || bounds.size.y <= 0.0 {
             return;
         }
+        let mut owned_truncated: Option<String> = None;
+        let should_clip =
+            self.truncate_overflow && bounds.size.x > 1.0 && bounds.size.x + 2.0 < *est_w;
+        if should_clip {
+            let full_w = painter.measure_text_family_styled(
+                &self.content,
+                self.font_size,
+                &self.font_family,
+                self.font_weight,
+                self.italic,
+            );
+            if full_w > bounds.size.x {
+                let shortened = truncate_to_width(
+                    painter,
+                    &self.content,
+                    bounds.size.x,
+                    self.font_size,
+                    &self.font_family,
+                    self.font_weight,
+                    self.italic,
+                );
+                if shortened.is_empty() {
+                    return;
+                }
+                owned_truncated = Some(shortened);
+            }
+        }
+        let draw_str = owned_truncated.as_deref().unwrap_or(&self.content);
         let core_color = jian_core::scene::Color::rgba(
             (self.color.r.clamp(0.0, 1.0) * 255.0).round() as u8,
             (self.color.g.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -158,7 +266,7 @@ impl Element for TextElement {
             (self.color.a.clamp(0.0, 1.0) * 255.0).round() as u8,
         );
         let layout = TextLayout::single_run(
-            &self.content,
+            draw_str,
             &self.font_family,
             self.font_size,
             core_color,
@@ -169,7 +277,7 @@ impl Element for TextElement {
         let mut draw_origin = bounds.origin;
         if painter.text_origin_is_baseline() {
             draw_origin.y += painter.text_first_baseline(&jian_widgets::TextBaselineRequest {
-                text: &self.content,
+                text: draw_str,
                 font_family: &self.font_family,
                 font_size: self.font_size,
                 font_weight: self.font_weight,
@@ -177,7 +285,14 @@ impl Element for TextElement {
                 line_height: 0.0,
             });
         }
-        painter.draw_text(&layout, draw_origin);
+        if owned_truncated.is_some() {
+            painter.save();
+            painter.clip_rect(bounds);
+            painter.draw_text(&layout, draw_origin);
+            painter.restore();
+        } else {
+            painter.draw_text(&layout, draw_origin);
+        }
     }
 }
 
@@ -292,5 +407,43 @@ impl IntoElement for Deferred {
 
     fn into_element(self) -> Self {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+    use crate::TestAppContext;
+
+    #[derive(Clone)]
+    struct FixedCardView;
+
+    impl Render for FixedCardView {
+        fn render(&mut self, _win: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .id("card")
+                .w(200.0)
+                .p(12.0)
+                .child(
+                    text("Very long document description that exceeds 200 logical pixels easily")
+                        .id("clamped-label")
+                        .size(14.0),
+                )
+        }
+    }
+
+    #[test]
+    fn text_element_clamps_to_constrained_container() {
+        let mut cx = TestAppContext::new(400.0, 300.0);
+        let view = cx.app.new_entity(|_| FixedCardView);
+        let snap = cx.render_view(&view).expect("render fixed card");
+        let card = snap.bounds("card").expect("card bounds");
+        let lbl = snap.bounds("clamped-label").expect("label bounds");
+        assert!(
+            lbl.size.x <= card.size.x - 24.0 + 0.5,
+            "label width {} exceeded inner card width {}",
+            lbl.size.x,
+            card.size.x - 24.0
+        );
     }
 }

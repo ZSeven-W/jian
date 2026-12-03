@@ -118,6 +118,7 @@ pub struct Toolbar {
     id: ElementId,
     label: String,
     vertical: bool,
+    avoid_display_occlusions: bool,
     children: Vec<AnyElement>,
     theme: Theme,
 }
@@ -128,6 +129,7 @@ impl Toolbar {
             id: id.into(),
             label: accessible_label.into(),
             vertical: false,
+            avoid_display_occlusions: false,
             children: Vec::new(),
             theme: Theme::default(),
         }
@@ -135,6 +137,11 @@ impl Toolbar {
 
     pub fn vertical(mut self, vertical: bool) -> Self {
         self.vertical = vertical;
+        self
+    }
+
+    pub fn avoid_display_occlusions(mut self, avoid: bool) -> Self {
+        self.avoid_display_occlusions = avoid;
         self
     }
 
@@ -161,10 +168,24 @@ impl Toolbar {
 }
 
 impl RenderOnce for Toolbar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let base_pad = self.theme.density.padding_y();
+        let mut pl = base_pad;
+        let mut pr = base_pad;
+        if !self.vertical && self.avoid_display_occlusions {
+            let (vw, _) = window.viewport_size();
+            let dm = window.display_metrics();
+            let sa = dm.effective_safe_area();
+            let (lead_occ, trail_occ) = dm.top_occlusion_insets(vw, 56.0);
+            pl = pl.max(sa.left).max(lead_occ);
+            pr = pr.max(sa.right).max(trail_occ);
+        }
         let base = if self.vertical { v_flex() } else { h_flex() };
         base.id(self.id)
-            .p(self.theme.density.padding_y())
+            .pt(base_pad)
+            .pb(base_pad)
+            .pl(pl)
+            .pr(pr)
             .gap(self.theme.density.gap())
             .items_center()
             .bg(self.theme.surface)
@@ -513,5 +534,438 @@ impl IntoElement for Separator {
 
     fn into_element(self) -> Component<Self> {
         Component::new(self)
+    }
+}
+
+/// Container that applies 4-edge safe-area, curved-corner, and optional top occlusion insets
+/// from `window.display_metrics()`.
+pub struct SafeAreaView {
+    id: ElementId,
+    child: AnyElement,
+    edges_top: bool,
+    edges_right: bool,
+    edges_bottom: bool,
+    edges_left: bool,
+    avoid_top_occlusion: bool,
+    top_band_height: f32,
+    bg: Option<Color>,
+}
+
+impl SafeAreaView {
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            child: child.into_any_element(),
+            edges_top: true,
+            edges_right: true,
+            edges_bottom: true,
+            edges_left: true,
+            avoid_top_occlusion: false,
+            top_band_height: 56.0,
+            bg: None,
+        }
+    }
+
+    pub fn edges(mut self, top: bool, right: bool, bottom: bool, left: bool) -> Self {
+        self.edges_top = top;
+        self.edges_right = right;
+        self.edges_bottom = bottom;
+        self.edges_left = left;
+        self
+    }
+
+    pub fn avoid_top_occlusion(mut self, avoid: bool) -> Self {
+        self.avoid_top_occlusion = avoid;
+        self
+    }
+
+    pub fn top_band_height(mut self, height: f32) -> Self {
+        self.top_band_height = height.max(0.0);
+        self
+    }
+
+    pub fn bg(mut self, color: Color) -> Self {
+        self.bg = Some(color);
+        self
+    }
+}
+
+impl RenderOnce for SafeAreaView {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let dm = window.display_metrics();
+        let sa = dm.effective_safe_area();
+        let (vw, _) = window.viewport_size();
+        let (lead_occ, trail_occ) = if self.avoid_top_occlusion {
+            dm.top_occlusion_insets(vw, self.top_band_height)
+        } else {
+            (0.0, 0.0)
+        };
+        let pt = if self.edges_top { sa.top } else { 0.0 };
+        let pb = if self.edges_bottom { sa.bottom } else { 0.0 };
+        let pl = if self.edges_left {
+            sa.left.max(lead_occ)
+        } else {
+            0.0
+        };
+        let pr = if self.edges_right {
+            sa.right.max(trail_occ)
+        } else {
+            0.0
+        };
+
+        v_flex()
+            .id(self.id)
+            .size_full()
+            .overflow_hidden()
+            .when_some(self.bg, |d, c| d.bg(c))
+            .pt(pt)
+            .pb(pb)
+            .pl(pl)
+            .pr(pr)
+            .child(self.child)
+    }
+}
+
+impl IntoElement for SafeAreaView {
+    type Element = Component<Self>;
+
+    fn into_element(self) -> Component<Self> {
+        Component::new(self)
+    }
+}
+
+/// Placement mode selected by [`AdaptiveAccessoryShell`] for an accessory toolbar or navigation bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessoryPlacement {
+    BottomBar,
+    LeadingRail,
+    TrailingRail,
+}
+
+type ToolbarBuilder = Box<dyn FnOnce(AccessoryPlacement, Option<SideAccessorySlot>) -> AnyElement>;
+
+/// Adaptive shell that places primary navigation / accessory toolbars into a blank
+/// [`SideAccessorySlot`] (e.g. iPhone Duo's trailing column below the hardware pill)
+/// when present, and falls back to a safe-area-inset bottom bar otherwise.
+pub struct AdaptiveAccessoryShell {
+    id: ElementId,
+    content: AnyElement,
+    toolbar_builder: ToolbarBuilder,
+    overlays: Vec<AnyElement>,
+    theme: Theme,
+    bg: Option<Color>,
+    rail_bg: Option<Color>,
+    border_color: Option<Color>,
+    fallback_safe_area: DisplaySafeArea,
+}
+
+impl AdaptiveAccessoryShell {
+    pub fn new(
+        id: impl Into<ElementId>,
+        content: impl IntoElement,
+        toolbar_builder: impl FnOnce(AccessoryPlacement, Option<SideAccessorySlot>) -> AnyElement
+            + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            content: content.into_any_element(),
+            toolbar_builder: Box::new(toolbar_builder),
+            overlays: Vec::new(),
+            theme: Theme::default(),
+            bg: None,
+            rail_bg: None,
+            border_color: None,
+            fallback_safe_area: DisplaySafeArea::default(),
+        }
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    pub fn bg(mut self, color: Color) -> Self {
+        self.bg = Some(color);
+        self
+    }
+
+    pub fn rail_bg(mut self, color: Color) -> Self {
+        self.rail_bg = Some(color);
+        self
+    }
+
+    pub fn border_color(mut self, color: Color) -> Self {
+        self.border_color = Some(color);
+        self
+    }
+
+    pub fn fallback_safe_area(mut self, sa: DisplaySafeArea) -> Self {
+        self.fallback_safe_area = sa;
+        self
+    }
+
+    pub fn overlay(mut self, overlay: impl IntoElement) -> Self {
+        self.overlays.push(overlay.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for AdaptiveAccessoryShell {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let dm = window.display_metrics().clone();
+        let sa = dm.effective_safe_area();
+        let fb = self.fallback_safe_area;
+        let top = if sa.top > 0.0 { sa.top } else { fb.top };
+        let bottom = if sa.bottom > 0.0 { sa.bottom } else { fb.bottom };
+        let left = if sa.left > 0.0 { sa.left } else { fb.left };
+        let right = if sa.right > 0.0 { sa.right } else { fb.right };
+
+        let (vw, vh) = window.viewport_size();
+        let bg = self.bg.unwrap_or(self.theme.background);
+        let rail_bg = self.rail_bg.unwrap_or(self.theme.surface);
+        let border = self.border_color.unwrap_or(self.theme.border);
+
+        match dm.side_accessory_slot(vw, vh) {
+            Some(slot) if slot.edge == SideAccessoryEdge::Trailing => h_flex()
+                .id(self.id)
+                .size_full()
+                .bg(bg)
+                .child(
+                    v_flex()
+                        .id("adaptive-shell-content")
+                        .flex_1()
+                        .min_w(0.0)
+                        .h_full()
+                        .pt(top)
+                        .pb(bottom)
+                        .pl(left)
+                        .overflow_hidden()
+                        .child(self.content),
+                )
+                .child(
+                    v_flex()
+                        .id("adaptive-shell-rail")
+                        .w(slot.width)
+                        .h_full()
+                        .pt(slot.y)
+                        .pb(bottom)
+                        .bg(rail_bg)
+                        .child(
+                            h_flex()
+                                .size_full()
+                                .child(div().w(1.0).h_full().bg(border))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .pl(4.0)
+                                        .pr(8.0)
+                                        .overflow_hidden()
+                                        .child((self.toolbar_builder)(
+                                            AccessoryPlacement::TrailingRail,
+                                            Some(slot),
+                                        )),
+                                ),
+                        ),
+                )
+                .children(self.overlays),
+            Some(slot) if slot.edge == SideAccessoryEdge::Leading => h_flex()
+                .id(self.id)
+                .size_full()
+                .bg(bg)
+                .child(
+                    v_flex()
+                        .id("adaptive-shell-rail")
+                        .w(slot.width)
+                        .h_full()
+                        .pt(slot.y)
+                        .pb(bottom)
+                        .bg(rail_bg)
+                        .child(
+                            h_flex()
+                                .size_full()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .pl(8.0)
+                                        .pr(4.0)
+                                        .overflow_hidden()
+                                        .child((self.toolbar_builder)(
+                                            AccessoryPlacement::LeadingRail,
+                                            Some(slot),
+                                        )),
+                                )
+                                .child(div().w(1.0).h_full().bg(border)),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .id("adaptive-shell-content")
+                        .flex_1()
+                        .min_w(0.0)
+                        .h_full()
+                        .pt(top)
+                        .pb(bottom)
+                        .pr(right)
+                        .overflow_hidden()
+                        .child(self.content),
+                )
+                .children(self.overlays),
+            _ => v_flex()
+                .id(self.id)
+                .size_full()
+                .bg(bg)
+                .pt(top)
+                .pb(bottom)
+                .pl(left)
+                .pr(right)
+                .child(
+                    div()
+                        .id("adaptive-shell-content")
+                        .w_full()
+                        .flex_1()
+                        .min_h(0.0)
+                        .overflow_hidden()
+                        .child(self.content),
+                )
+                .child(div().w_full().h(1.0).bg(border))
+                .child((self.toolbar_builder)(
+                    AccessoryPlacement::BottomBar,
+                    None,
+                ))
+                .children(self.overlays),
+        }
+    }
+}
+
+impl IntoElement for AdaptiveAccessoryShell {
+    type Element = Component<Self>;
+
+    fn into_element(self) -> Component<Self> {
+        Component::new(self)
+    }
+}
+
+#[cfg(test)]
+mod safe_area_tests {
+    use super::*;
+    use jian_ui::{DisplayMetrics, DisplaySafeArea, ReservedRegion, TestAppContext};
+
+    struct DuoSafeAreaHarness {
+        dm: DisplayMetrics,
+    }
+
+    impl Render for DuoSafeAreaHarness {
+        fn render(&mut self, win: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            win.set_display_metrics(self.dm.clone());
+            SafeAreaView::new(
+                "duo-safe-root",
+                div().id("duo-safe-child").size_full(),
+            )
+            .avoid_top_occlusion(true)
+        }
+    }
+
+    #[test]
+    fn safe_area_view_applies_corner_and_occlusion_insets() {
+        let mut cx = TestAppContext::new(466.0, 678.0);
+        let view = cx.app.new_entity(|_| DuoSafeAreaHarness {
+            dm: DisplayMetrics {
+                safe_area: DisplaySafeArea::new(16.0, 0.0, 24.0, 0.0),
+                corner_safe_area: DisplaySafeArea::new(16.0, 12.0, 24.0, 14.0),
+                occlusion_rects: vec![ReservedRegion::new(380.0, 12.0, 74.0, 120.0)],
+                division_rects: vec![],
+            },
+        });
+        let snap = cx.render_view(&view).expect("render safe area harness");
+        let root = snap.bounds("duo-safe-root").expect("root");
+        let child = snap.bounds("duo-safe-child").expect("child");
+        assert!((child.origin.x - 14.0).abs() < 0.5);
+        assert!((child.origin.y - 16.0).abs() < 0.5);
+        assert!((root.origin.x + root.size.x) - (child.origin.x + child.size.x) >= 93.0);
+        assert!(
+            ((root.origin.y + root.size.y) - (child.origin.y + child.size.y) - 24.0).abs() < 0.5
+        );
+    }
+
+    struct AdaptiveShellHarness {
+        dm: DisplayMetrics,
+    }
+
+    impl Render for AdaptiveShellHarness {
+        fn render(&mut self, win: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            win.set_display_metrics(self.dm.clone());
+            AdaptiveAccessoryShell::new(
+                "adaptive-root",
+                div().id("adaptive-body").size_full(),
+                |placement, _| {
+                    let is_rail = matches!(
+                        placement,
+                        AccessoryPlacement::LeadingRail | AccessoryPlacement::TrailingRail
+                    );
+                    div()
+                        .id(if is_rail {
+                            "adaptive-toolbar-rail"
+                        } else {
+                            "adaptive-toolbar-bottom"
+                        })
+                        .when(is_rail, |d| d.size_full())
+                        .when(!is_rail, |d| d.w_full().h(56.0))
+                        .into_any_element()
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn adaptive_accessory_shell_docks_toolbar_in_duo_trailing_gutter() {
+        let mut cx = TestAppContext::new(466.0, 678.0);
+        let view = cx.app.new_entity(|_| AdaptiveShellHarness {
+            dm: DisplayMetrics {
+                safe_area: DisplaySafeArea::new(0.0, 84.0, 34.0, 0.0),
+                corner_safe_area: DisplaySafeArea::new(17.3, 84.0, 34.0, 2.3),
+                occlusion_rects: vec![
+                    ReservedRegion::new(399.67, 29.33, 37.0, 37.0),
+                    ReservedRegion::new(382.0, 0.0, 84.0, 174.0),
+                ],
+                division_rects: vec![],
+            },
+        });
+        let snap = cx.render_view(&view).expect("render adaptive shell duo");
+        assert!(snap.bounds("adaptive-toolbar-bottom").is_none());
+        let rail = snap
+            .bounds("adaptive-toolbar-rail")
+            .expect("trailing rail toolbar");
+        assert!(rail.origin.x >= 382.0, "rail x={} should start >= 382", rail.origin.x);
+        assert!(rail.origin.y >= 182.0, "rail y={} should start below pill", rail.origin.y);
+        assert!(
+            rail.origin.y + rail.size.y <= 644.5,
+            "rail bottom {} should respect 34pt bottom safe area",
+            rail.origin.y + rail.size.y
+        );
+        let body = snap
+            .bounds("adaptive-body")
+            .expect("adaptive body");
+        assert!((body.size.y - (678.0 - 17.3 - 34.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn adaptive_accessory_shell_uses_bottom_bar_on_standard_phone() {
+        let mut cx = TestAppContext::new(393.0, 852.0);
+        let view = cx.app.new_entity(|_| AdaptiveShellHarness {
+            dm: DisplayMetrics {
+                safe_area: DisplaySafeArea::new(59.0, 0.0, 34.0, 0.0),
+                corner_safe_area: DisplaySafeArea::new(59.0, 0.0, 34.0, 0.0),
+                occlusion_rects: vec![ReservedRegion::new(0.0, 0.0, 393.0, 59.0)],
+                division_rects: vec![],
+            },
+        });
+        let snap = cx.render_view(&view).expect("render adaptive shell phone");
+        assert!(snap.bounds("adaptive-toolbar-rail").is_none());
+        let bar = snap
+            .bounds("adaptive-toolbar-bottom")
+            .expect("bottom toolbar");
+        assert!((bar.origin.y + bar.size.y - (852.0 - 34.0)).abs() < 1.0);
     }
 }

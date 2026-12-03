@@ -157,6 +157,10 @@ fn wgpu_window_host_renders_offscreen_handles_resize_input_and_device_lost_recov
     assert_eq!(host.device_recovery_count(), 1);
     assert!(!host.is_device_lost());
     assert_eq!(rgba2.len(), 400 * 240 * 4);
+    // A logical point (150, 75) is part of the banner background. At
+    // 2x it must paint at physical (300, 150) instead of leaving a margin clear.
+    let background = (150 * 400 + 300) * 4;
+    assert_eq!(&rgba2[background..background + 4], &[18, 24, 36, 255]);
     assert!(rgba2.chunks_exact(4).any(|px| px[1] > 140 && px[0] < 80));
 }
 
