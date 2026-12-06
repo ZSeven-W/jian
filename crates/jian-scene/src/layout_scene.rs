@@ -203,7 +203,21 @@ pub enum Effect {
     /// Blur the already-painted backdrop within the node silhouette.
     BackgroundBlur {
         radius: f32,
+        /// Liquid glass: also refract the backdrop through the silhouette.
+        glass: Option<GlassRefractionEffect>,
     },
+}
+
+/// Liquid-glass refraction of a [`Effect::BackgroundBlur`], in doc px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassRefractionEffect {
+    /// Rim displacement; negative bends the other way.
+    pub refraction: f32,
+    /// Depth of the bending band measured in from the rim; `None` = a third
+    /// of the shape's shorter side.
+    pub width: Option<f32>,
+    /// 0..1 chromatic split.
+    pub dispersion: f32,
 }
 
 /// A paint-only, layout-resolved render scene.

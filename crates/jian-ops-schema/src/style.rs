@@ -424,13 +424,29 @@ pub enum PenEffect {
     Shadow(ShadowBody),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "export-ts", ts(export, export_to = "ops.ts"))]
 pub struct BlurBody {
     pub radius: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
+    /// Liquid glass (`background_blur` only): how far, in px, the rim bends
+    /// the backdrop. Negative bends it the other way. Renderers without
+    /// refraction keep the plain frosted backdrop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refraction: Option<f32>,
+    /// Depth in px, measured in from the rim, of the band that bends
+    /// (default: a third of the shape's shorter side).
+    #[serde(
+        default,
+        rename = "refractionWidth",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refraction_width: Option<f32>,
+    /// 0..1 chromatic split of the bent backdrop (red and blue fringes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispersion: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -452,6 +468,23 @@ pub struct ShadowBody {
 #[cfg(test)]
 mod effect_visibility_tests {
     use super::{BlurBody, ShadowBody};
+
+    #[test]
+    fn liquid_glass_fields_are_optional_and_round_trip() {
+        let plain: BlurBody = serde_json::from_str(r#"{"radius":20}"#).unwrap();
+        assert_eq!(plain.refraction, None);
+        assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"radius":20.0}"#);
+
+        let glass: BlurBody = serde_json::from_str(
+            r#"{"radius":12,"refraction":10,"refractionWidth":14,"dispersion":0.4}"#,
+        )
+        .unwrap();
+        assert_eq!(glass.refraction, Some(10.0));
+        assert_eq!(glass.refraction_width, Some(14.0));
+        assert_eq!(glass.dispersion, Some(0.4));
+        let json = serde_json::to_string(&glass).unwrap();
+        assert!(json.contains(r#""refractionWidth":14.0"#), "{json}");
+    }
 
     #[test]
     fn effect_visibility_is_optional_and_round_trips() {
