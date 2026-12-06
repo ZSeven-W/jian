@@ -331,6 +331,13 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Make this element liquid glass: it frosts and refracts what is
+    /// painted behind it (see [`crate::GlassStyle`]).
+    fn glass(mut self, glass: crate::glass_style::GlassStyle) -> Self {
+        self.style().glass = Some(glass);
+        self
+    }
+
     fn shadow_md(self) -> Self {
         self.shadow(BoxShadow {
             offset_x: 0.0,

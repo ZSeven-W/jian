@@ -500,6 +500,9 @@ impl Element for Div {
                 painter.fill_rect(bounds, color);
             }
         }
+        if let Some(glass) = &style.glass {
+            crate::glass_style::open_glass(painter, glass, bounds, radii, opacity);
+        }
 
         let clip = matches!(style.overflow_x, Overflow::Hidden | Overflow::Scroll)
             || matches!(style.overflow_y, Overflow::Hidden | Overflow::Scroll);
@@ -522,6 +525,9 @@ impl Element for Div {
 
         if clip {
             painter.restore();
+        }
+        if let Some(glass) = &style.glass {
+            crate::glass_style::close_glass(painter, glass, bounds, radii, opacity);
         }
 
         if style.border_width > 0.0 {

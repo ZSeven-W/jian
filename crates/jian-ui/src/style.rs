@@ -208,6 +208,9 @@ pub struct Style {
     pub border_width: f32,
     pub corner_radii: Corners,
     pub box_shadows: Vec<BoxShadow>,
+    /// Liquid-glass material: frost and refract the backdrop (see
+    /// [`crate::GlassStyle`]).
+    pub glass: Option<crate::glass_style::GlassStyle>,
     pub opacity: f32,
     pub cursor: Option<CursorStyle>,
     pub text_color: Option<Color>,
@@ -248,6 +251,7 @@ impl Default for Style {
             border_width: 0.0,
             corner_radii: Corners::ZERO,
             box_shadows: Vec::new(),
+            glass: None,
             opacity: 1.0,
             cursor: None,
             text_color: None,
