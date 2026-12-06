@@ -11,7 +11,7 @@ fn snapshot_liquid_glass_tab() {
     let Ok(path) = std::env::var("JIAN_GALLERY_SNAPSHOT") else {
         return;
     };
-    let scale = 1.0;
+    let scale = 2.0;
     let (w, h) = (1180u32, 820u32);
     let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
     let mut host = WgpuWindowHost::new_offscreen(pw, ph, scale).expect("headless host");

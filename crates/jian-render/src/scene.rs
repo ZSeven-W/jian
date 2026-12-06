@@ -185,4 +185,19 @@ impl RenderScene {
     pub fn pop_layer(&mut self) {
         self.ops.push(SceneOp::PopLayer);
     }
+
+    /// This scene recorded in logical px, scaled to a `dpi`-times larger
+    /// physical target (a Retina window is `dpi == 2`). A scale of 1 (or a
+    /// non-finite one) returns the scene unchanged.
+    pub fn into_dpi_scaled(self, dpi: f32) -> RenderScene {
+        if !dpi.is_finite() || (dpi - 1.0).abs() <= 1e-4 {
+            return self;
+        }
+        let mut scaled = RenderScene::new(self.clear_color);
+        scaled.save();
+        scaled.concat_transform(Affine2D::scale(dpi, dpi));
+        scaled.ops.extend(self.ops);
+        scaled.restore();
+        scaled
+    }
 }

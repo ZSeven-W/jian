@@ -511,7 +511,8 @@ impl WgpuWindowHost {
         let deferred_portal_count = self
             .window
             .render_root_view(&mut self.app, &mut self.painter)?;
-        let scene = self.painter.take_scene();
+        // Views lay out and paint in logical px; the targets are physical.
+        let scene = self.painter.take_scene().into_dpi_scaled(self.scale_factor);
         self.frame_count += 1;
         let report = FrameReport {
             frame_index: self.frame_count,
