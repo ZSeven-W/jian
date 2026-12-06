@@ -438,11 +438,8 @@ pub struct BlurBody {
     pub refraction: Option<f32>,
     /// Depth in px, measured in from the rim, of the band that bends
     /// (default: a third of the shape's shorter side).
-    #[serde(
-        default,
-        rename = "refractionWidth",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(rename = "refractionWidth")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refraction_width: Option<f32>,
     /// 0..1 chromatic split of the bent backdrop (red and blue fringes).
     #[serde(default, skip_serializing_if = "Option::is_none")]

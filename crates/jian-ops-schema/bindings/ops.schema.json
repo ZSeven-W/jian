@@ -9791,6 +9791,30 @@
                 "boolean",
                 "null"
               ]
+            },
+            "refraction": {
+              "description": "Liquid glass (`background_blur` only): how far, in px, the rim bends the backdrop. Negative bends it the other way. Renderers without refraction keep the plain frosted backdrop.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "refractionWidth": {
+              "description": "Depth in px, measured in from the rim, of the band that bends (default: a third of the shape's shorter side).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "dispersion": {
+              "description": "0..1 chromatic split of the bent backdrop (red and blue fringes).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
             }
           }
         },
@@ -9816,6 +9840,30 @@
                 "boolean",
                 "null"
               ]
+            },
+            "refraction": {
+              "description": "Liquid glass (`background_blur` only): how far, in px, the rim bends the backdrop. Negative bends it the other way. Renderers without refraction keep the plain frosted backdrop.",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "refractionWidth": {
+              "description": "Depth in px, measured in from the rim, of the band that bends (default: a third of the shape's shorter side).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "dispersion": {
+              "description": "0..1 chromatic split of the bent backdrop (red and blue fringes).",
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
             }
           }
         },

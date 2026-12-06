@@ -65,7 +65,22 @@ export type AxisLock = "auto" | "horizontal" | "vertical";
 
 export type BlendMode = "normal" | "darken" | "multiply" | "screen" | "overlay" | "lighten" | "difference" | "hue" | "saturation" | "color" | "luminosity" | "soft_light" | "color_dodge" | "color_burn" | "hard_light" | "exclusion";
 
-export type BlurBody = { radius: number, visible: boolean | null, };
+export type BlurBody = { radius: number, visible: boolean | null,
+/**
+ * Liquid glass (`background_blur` only): how far, in px, the rim bends
+ * the backdrop. Negative bends it the other way. Renderers without
+ * refraction keep the plain frosted backdrop.
+ */
+refraction: number | null,
+/**
+ * Depth in px, measured in from the rim, of the band that bends
+ * (default: a third of the shape's shorter side).
+ */
+refractionWidth: number | null,
+/**
+ * 0..1 chromatic split of the bent backdrop (red and blue fringes).
+ */
+dispersion: number | null, };
 
 /**
  * Boolean that may also be an expression.
