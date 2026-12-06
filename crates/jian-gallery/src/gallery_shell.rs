@@ -16,6 +16,7 @@ use jian_ui::UiResult;
 use crate::op_demo::{build_gallery_op_view, GALLERY_OP_DEMO_V1, GALLERY_OP_DEMO_V2};
 use crate::tab_controls::{render_controls_tab, ControlsTabState};
 use crate::tab_forms::{render_forms_tab, FormsTabState};
+use crate::tab_glass::{render_glass_tab, GlassTabState};
 use crate::tab_overlays::{render_overlays_tab, OverlayActions, OverlaysTabState};
 use crate::tab_workspace::{render_workspace_tab, WorkspaceTabState};
 
@@ -28,15 +29,17 @@ pub enum GalleryTab {
     Overlays,
     Workspace,
     OpDsl,
+    LiquidGlass,
 }
 
 impl GalleryTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Controls,
         Self::Forms,
         Self::Overlays,
         Self::Workspace,
         Self::OpDsl,
+        Self::LiquidGlass,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -46,6 +49,7 @@ impl GalleryTab {
             Self::Overlays => "tab-overlays",
             Self::Workspace => "tab-workspace",
             Self::OpDsl => "tab-op-dsl",
+            Self::LiquidGlass => "tab-liquid-glass",
         }
     }
 
@@ -56,6 +60,7 @@ impl GalleryTab {
             Self::Overlays => "Overlays & Portals",
             Self::Workspace => "Workspace",
             Self::OpDsl => "Live .op DSL",
+            Self::LiquidGlass => "Liquid Glass",
         }
     }
 }
@@ -85,6 +90,7 @@ pub struct Gallery2App {
     pub forms: FormsTabState,
     pub overlays: OverlaysTabState,
     pub workspace: WorkspaceTabState,
+    pub glass: GlassTabState,
     pub op_view: Entity<OpDslView>,
     pub op_is_v2: bool,
     pub op_notify_count: usize,
@@ -117,6 +123,7 @@ impl Gallery2App {
             forms,
             overlays,
             workspace,
+            glass: GlassTabState::default(),
             op_view,
             op_is_v2: false,
             op_notify_count: 0,
@@ -432,6 +439,7 @@ impl Render for Gallery2App {
             ),
             GalleryTab::Workspace => render_workspace_tab(&self.workspace, theme),
             GalleryTab::OpDsl => self.render_op_dsl_tab(theme, cx),
+            GalleryTab::LiquidGlass => render_glass_tab(host, &self.glass, theme),
         };
 
         v_flex()

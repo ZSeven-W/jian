@@ -9,6 +9,7 @@ Interactive 7-platform showcase application built on [`jian-ui`](../jian-ui/READ
 3. **Overlays & Portals**: `Popover`, `DropdownMenu`, `ContextMenu`, `Dialog` (modal focus trap + Escape dismiss), `Sheet` (side/bottom drawer), `Tooltip`, `Toast` / `ToastStack` (`LiveAnnounceQueue`).
 4. **Workspace**: `SplitPane`, `DockArea`, `VirtualList` (100,000 rows, O(visible)), `VirtualTree`, `ScrollArea`, `CanvasSurface` (custom GPU paint + `22px` touch handle hook), `TimelineView`.
 5. **Live `.op` (`OpDslView`)**: Runs real `.op` DSL side-by-side with Rust `jian-kit` host controls, exercising one-way `.op` `$app.taps` Signal -> `cx.notify()`, state-preserving `Hot Reload .op`, and `.op` `semantics` -> `accesskit::TreeUpdate` projection.
+6. **Liquid Glass**: 20 glass components (Button, Action Button, Tabs, Badge, Slide to Confirm, Card, Slider, Switch, Checkbox, Select, Button Group, Dropdown Menu, Popover, Menu, Search, Input, Dialog, Accordion, Toast, Sweep) on colourful stages, built with `jian-ui`'s `Styled::glass(GlassStyle)`: the backdrop is frosted and bent at the rim through `Painter::push_glass_layer`. Tabs, Switch, Checkbox, Slider, Accordion and Button respond to clicks. Snapshot it with `JIAN_GALLERY_SNAPSHOT=/tmp/glass.png cargo test -p jian-gallery --test glass_snapshot -- --ignored`.
 
 ## Runtime Controls
 

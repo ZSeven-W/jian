@@ -80,7 +80,7 @@ fn assert_valid_a11y_tree(update: &jian_a11y::accesskit::TreeUpdate, context: &s
 }
 
 #[test]
-fn wgpu_host_renders_all_five_gallery2_tabs_with_a11y_and_op_dsl_hot_reload() {
+fn wgpu_host_renders_all_gallery2_tabs_with_a11y_and_op_dsl_hot_reload() {
     let (width, height) = (1180u32, 820u32);
     let mut host = WgpuWindowHost::new_offscreen(width, height, 1.0)
         .expect("initialize headless 4x MSAA WgpuWindowHost");
@@ -226,10 +226,20 @@ fn wgpu_host_renders_all_five_gallery2_tabs_with_a11y_and_op_dsl_hot_reload() {
                 );
                 assert!(non_black_pixel_count(&v2_rgba) > 10_000);
             }
+            GalleryTab::LiquidGlass => {
+                // Frosted, refracting glass on bright stages: a light frame.
+                assert!(mean_luma(&rgba8) > 120.0, "liquid glass tab too dark");
+                let checked = host.read_entity(&gallery, |g| g.glass.checked);
+                assert!(host.click(center_of(element_bounds(&host, "lg-check-box"))));
+                let _ = host
+                    .render_offscreen_rgba8()
+                    .expect("checkbox toggled frame");
+                assert_eq!(host.read_entity(&gallery, |g| g.glass.checked), !checked);
+            }
         }
     }
 
-    // All 5 showcase tabs must render visually distinct GPU frames.
+    // Every showcase tab must render a visually distinct GPU frame.
     for i in 0..tab_checksums.len() {
         for j in (i + 1)..tab_checksums.len() {
             assert_ne!(

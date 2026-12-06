@@ -2795,6 +2795,7 @@ dependencies = [
 name = "jian-gallery"
 version = "0.0.1"
 dependencies = [
+ "image",
  "jian-a11y",
  "jian-core",
  "jian-gpu",

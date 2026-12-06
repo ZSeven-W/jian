@@ -16,7 +16,7 @@ fn center_of(rect: jian_ui::Rect) -> (f32, f32) {
 }
 
 #[test]
-fn gallery2_renders_all_five_tabs_and_25_kit_components_via_wgpu() {
+fn gallery2_renders_all_tabs_and_25_kit_components_via_wgpu() {
     let mut cx = TestAppContext::new(1180.0, 820.0);
     let gallery = cx.new_entity(|ctx| Gallery2App::new(ctx).expect("build Gallery2App"));
     cx.mount_root_view(&gallery);
@@ -64,7 +64,7 @@ fn gallery2_renders_all_five_tabs_and_25_kit_components_via_wgpu() {
     let _ = cx.render_frame().expect("hc frame");
     assert!(cx.window.a11y_preferences().prefers_high_contrast);
 
-    // Cycle through ALL 5 tabs, asserting key components layout, emit AccessKit nodes,
+    // Cycle through every tab, asserting key components layout, emit AccessKit nodes,
     // and paint non-blank RGBA8 pixels through headless wgpu!
     for tab in GalleryTab::ALL {
         let cur = cx.render_frame().expect("pre-tab frame");
@@ -134,6 +134,26 @@ fn gallery2_renders_all_five_tabs_and_25_kit_components_via_wgpu() {
             GalleryTab::OpDsl => {
                 assert!(tab_snap.bounds("gallery-op-dsl-view").is_some());
                 assert!(tab_snap.bounds("btn-hot-reload-op").is_some());
+            }
+            GalleryTab::LiquidGlass => {
+                // All 20 glass components lay out on their stages.
+                for i in 0..20 {
+                    assert!(
+                        tab_snap.bounds(format!("lg-stage-{i}")).is_some(),
+                        "stage {i}"
+                    );
+                }
+                assert!(tab_snap.bounds("lg-card").is_some());
+                // Clicks reach the glass: the Switch flips, a Tabs segment selects.
+                let on = cx.read_entity(&gallery, |g| g.glass.switch_on);
+                let (sx, sy) = center_of(tab_snap.bounds("lg-switch-knob").unwrap());
+                assert!(cx.click(sx, sy));
+                let glass_snap = cx.render_frame().expect("switch flipped frame");
+                assert_eq!(cx.read_entity(&gallery, |g| g.glass.switch_on), !on);
+                let (tx, ty) = center_of(glass_snap.bounds("lg-tab-3").unwrap());
+                assert!(cx.click(tx, ty));
+                let _ = cx.render_frame().expect("tab selected frame");
+                assert_eq!(cx.read_entity(&gallery, |g| g.glass.tab), 3);
             }
         }
     }

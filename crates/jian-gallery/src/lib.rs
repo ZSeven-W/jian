@@ -17,6 +17,8 @@ pub mod gallery_shell;
 pub mod op_demo;
 pub mod tab_controls;
 pub mod tab_forms;
+pub mod tab_glass;
+mod tab_glass_parts;
 pub mod tab_overlays;
 pub mod tab_workspace;
 pub mod touch;
@@ -28,6 +30,7 @@ pub use jian_kit::{
     Density as GalleryDensity, Theme as GalleryTheme, ThemeMode as GalleryThemeMode,
 };
 pub use op_demo::{build_gallery_op_view, GALLERY_OP_DEMO_V1, GALLERY_OP_DEMO_V2};
+pub use tab_glass::GlassTabState;
 pub use touch::{GalleryGesture, TouchArena, TouchInput, TouchPhase};
 pub use web::WebGalleryHost;
 
