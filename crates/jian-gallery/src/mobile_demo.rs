@@ -11,7 +11,7 @@
 use jian_ui::prelude::*;
 
 use crate::mobile_demo_cards::{self as cards, CARDS, CARD_H, CARD_W};
-use crate::mobile_demo_motion::{dwell_scroll, lerp, ramp};
+use crate::mobile_demo_motion::{dwell_scroll, lerp, ramp, squash, velocity};
 use crate::tab_glass_parts::{glass, label_text, FG, MUTED};
 
 /// Logical size of the phone screen.
@@ -74,37 +74,23 @@ fn header() -> Div {
         .h(HEADER_H)
         .px(20.0)
         .items_center()
-        .justify_between()
         .bg(Color::rgba_u8(250, 250, 251, 0.92))
         .child(text("LiquidGlass").size(19.0).weight(700).color(FG))
-        .child(
-            h_flex()
-                .gap(16.0)
-                .items_center()
-                .child(text("★ 852").size(12.5).weight(600).color(MUTED))
-                .child(
-                    div()
-                        .w(14.0)
-                        .h(14.0)
-                        .rounded(7.0)
-                        .border_1()
-                        .border_color(MUTED),
-                )
-                .child(
-                    div()
-                        .w(16.0)
-                        .h(12.0)
-                        .rounded(3.0)
-                        .border_1()
-                        .border_color(MUTED),
-                ),
-        )
 }
 
 fn hero(t: f32) -> Div {
     let track_w = 320.0;
     let thumb = 66.0;
-    let slid = ramp(t, SLIDE.0, SLIDE.1 - SLIDE.0);
+    let slide_at = |t: f32| ramp(t, SLIDE.0, SLIDE.1 - SLIDE.0);
+    let slid = slide_at(t);
+    // Grabbed, the thumb swells; dragged, it stretches along the track.
+    let travel = track_w - thumb - 12.0;
+    let grab = ramp(t, SLIDE.0 - 0.15, 0.15) * (1.0 - ramp(t, SLIDE.1, 0.15));
+    let (along, across) = squash(velocity(|t| slide_at(t) * travel, t), 0.0011);
+    let (tw, th) = (
+        thumb * (1.0 + 0.14 * grab) * along,
+        thumb * (1.0 + 0.14 * grab) * across,
+    );
     let opening = t > SLIDE.1 + 0.15;
     let blue = ramp(t, SLIDE.1 + 0.6, 0.35);
     let control = if opening {
@@ -154,17 +140,11 @@ fn hero(t: f32) -> Div {
                     ),
             )
             .child(
-                glass(
-                    "m-hero-thumb",
-                    GlassStyle::regular(),
-                    thumb,
-                    thumb,
-                    thumb / 2.0,
-                )
-                .absolute()
-                .top(6.0)
-                .left(6.0 + (track_w - thumb - 12.0) * slid)
-                .child(label_text("›", 22.0, FG)),
+                glass("m-hero-thumb", GlassStyle::regular(), tw, th, th / 2.0)
+                    .absolute()
+                    .top(39.0 - th / 2.0)
+                    .left(6.0 + travel * slid + thumb / 2.0 - tw / 2.0)
+                    .child(label_text("›", 22.0, FG)),
             )
     };
     v_flex()

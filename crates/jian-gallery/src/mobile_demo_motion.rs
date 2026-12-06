@@ -70,6 +70,29 @@ pub fn dwell_scroll(t: f32, stops: &[f32], starts: &[f32], travel: f32) -> f32 {
     y
 }
 
+/// A damped jelly wobble set off at `at`: 1 at the start, oscillating at
+/// `freq` Hz and dying away at `damp` per second. 0 before `at`.
+pub fn wobble(t: f32, at: f32, freq: f32, damp: f32) -> f32 {
+    if t < at {
+        return 0.0;
+    }
+    let x = t - at;
+    (-damp * x).exp() * (std::f32::consts::TAU * freq * x).cos()
+}
+
+/// Rate of change of `f` at `t`, per second.
+pub fn velocity(f: impl Fn(f32) -> f32, t: f32) -> f32 {
+    let h = 1.0 / 240.0;
+    (f(t + h) - f(t - h)) / (2.0 * h)
+}
+
+/// Squash and stretch of a glass body moving at `speed` px/s: how much
+/// longer it gets along the motion and how much thinner across it.
+pub fn squash(speed: f32, k: f32) -> (f32, f32) {
+    let s = (speed.abs() * k).min(0.55);
+    (1.0 + s, 1.0 / (1.0 + s * 0.55))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +113,16 @@ mod tests {
         assert_eq!(press(0.9, 1.0, 0.2, 0.3), 0.0);
         assert!((press(1.2, 1.0, 0.2, 0.3) - 1.0).abs() < 1e-3);
         assert_eq!(press(1.6, 1.0, 0.2, 0.3), 0.0);
+    }
+
+    #[test]
+    fn glass_stretches_with_speed_and_jelly_dies_down() {
+        assert_eq!(squash(0.0, 0.001), (1.0, 1.0));
+        let (along, across) = squash(400.0, 0.001);
+        assert!(along > 1.3 && across < 1.0);
+        assert!((wobble(0.0, 0.0, 3.0, 6.0) - 1.0).abs() < 1e-6);
+        assert!(wobble(1.5, 0.0, 3.0, 6.0).abs() < 0.01);
+        assert!((velocity(|t| 3.0 * t, 1.0) - 3.0).abs() < 1e-2);
     }
 
     #[test]
