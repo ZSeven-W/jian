@@ -4,8 +4,8 @@
 
 use crate::types::{
     Affine2D, AtlasSpritePrimitive, BlendMode, ClipShape, Color4, CustomShaderPrimitive,
-    ImageQuadPrimitive, LinePrimitive, MaskMode, MeshGradientPrimitive, RectF, SdfQuadPrimitive,
-    ShadowPrimitive, VectorPathPrimitive,
+    GlassParams, ImageQuadPrimitive, LinePrimitive, MaskMode, MeshGradientPrimitive, RectF,
+    SdfQuadPrimitive, ShadowPrimitive, VectorPathPrimitive,
 };
 
 /// Single scene operation in painter's order.
@@ -41,6 +41,8 @@ pub enum SceneOp {
     },
     PushBackdropBlurLayer {
         sigma: f32,
+        /// Refract the blurred backdrop through this glass shape.
+        glass: Option<GlassParams>,
     },
     PushMaskSourceLayer {
         mode: MaskMode,
@@ -165,7 +167,15 @@ impl RenderScene {
     }
 
     pub fn push_backdrop_blur_layer(&mut self, sigma: f32) {
-        self.ops.push(SceneOp::PushBackdropBlurLayer { sigma });
+        self.ops
+            .push(SceneOp::PushBackdropBlurLayer { sigma, glass: None });
+    }
+
+    pub fn push_glass_layer(&mut self, sigma: f32, glass: GlassParams) {
+        self.ops.push(SceneOp::PushBackdropBlurLayer {
+            sigma,
+            glass: Some(glass),
+        });
     }
 
     pub fn push_mask_source_layer(&mut self, mode: MaskMode) {

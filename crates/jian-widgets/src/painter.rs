@@ -2,7 +2,8 @@
 
 use crate::geometry::{fold_alpha, Color, Point2D, Rect};
 pub use crate::painter_types::{
-    ImageAdjustments, ImageBlendMode, ImageDrawMode, TextBaselineRequest, TextLayout, TextMetrics,
+    GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, TextBaselineRequest,
+    TextLayout, TextMetrics,
 };
 
 /// Backend abstraction used by cross-platform widgets.
@@ -276,6 +277,14 @@ pub trait Painter {
     fn push_backdrop_blur_layer(&mut self, sigma: f32) {
         let _ = sigma;
         self.save();
+    }
+
+    /// Like [`Painter::push_backdrop_blur_layer`], with the blurred backdrop
+    /// also refracted through `glass`. Backends without refraction keep the
+    /// plain frosted backdrop.
+    fn push_glass_layer(&mut self, sigma: f32, glass: GlassRefraction) {
+        let _ = glass;
+        self.push_backdrop_blur_layer(sigma);
     }
 
     fn fill_oval(&mut self, bounds: Rect, color: Color) {

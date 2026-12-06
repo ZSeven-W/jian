@@ -191,3 +191,19 @@ impl TextLayout {
         }
     }
 }
+
+/// Refraction for a glass backdrop layer (see [`crate::Painter::push_glass_layer`]):
+/// the backdrop under `rect` is resampled as if seen through a lens whose rim
+/// bends it. `strength` is the displacement at the rim in device px (negative
+/// pulls from outside instead of inside), `width` the depth in device px of
+/// the band that bends, and `dispersion` (0..1) splits red and blue apart by
+/// that fraction of the displacement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassRefraction {
+    pub rect: crate::geometry::Rect,
+    /// Corner radii, clockwise from top-left, in device px.
+    pub radii: [f32; 4],
+    pub strength: f32,
+    pub width: f32,
+    pub dispersion: f32,
+}

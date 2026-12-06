@@ -12,10 +12,11 @@ use jian_gpu::{wgpu, GpuContext, TransientTexture};
 
 use crate::error::RenderError;
 use crate::flush::PendingDraw;
+use crate::glass_pass::{run_glass_refract_pass, GlassUniform};
 use crate::render_pass_graph::{blit_layer_over_target, run_dual_kawase_blur, BlitMode};
 use crate::renderer::{ActiveLayer, ActiveLayerKind, GpuRenderer, StencilClipEntry};
 use crate::renderer_layers::DirtyState;
-use crate::types::{Affine2D, CornerRadii, PathSeg, RectF};
+use crate::types::{Affine2D, CornerRadii, GlassParams, PathSeg, RectF};
 
 /// Pixel rect `(x, y, w, h)` inside a target.
 type PxRect = (u32, u32, u32, u32);
@@ -114,6 +115,45 @@ fn padded(region: PxRect, pad: u32, target: (u32, u32)) -> PxRect {
     (x0, y0, x1 - x0, y1 - y0)
 }
 
+/// A [`GlassParams`] mapped into parent pixels through the push-time transform.
+#[derive(Clone, Copy)]
+struct GlassPx {
+    shape: [f32; 4],
+    radii: [f32; 4],
+    strength: f32,
+    width: f32,
+    dispersion: f32,
+}
+
+impl GlassPx {
+    fn new(g: GlassParams, xf: Affine2D) -> Self {
+        let r = g.rect;
+        let mut b = None;
+        for (x, y) in [
+            (r.x, r.y),
+            (r.x + r.w, r.y),
+            (r.x, r.y + r.h),
+            (r.x + r.w, r.y + r.h),
+        ] {
+            grow(&mut b, xf.transform_point(x, y));
+        }
+        let [x0, y0, x1, y1] = b.unwrap_or([0.0; 4]);
+        let s = xf.max_scale();
+        Self {
+            shape: [x0, y0, x1 - x0, y1 - y0],
+            radii: g.radii.0.map(|v| v * s),
+            strength: g.strength * s,
+            width: g.width * s,
+            dispersion: g.dispersion,
+        }
+    }
+
+    /// Farthest a refracted sample can land from its pixel.
+    fn reach(self) -> u32 {
+        (self.strength.abs() * (1.0 + self.dispersion)).ceil() as u32 + 2
+    }
+}
+
 impl GpuRenderer {
     /// Flush the active target and push a `BackdropBlur` layer initialised
     /// with the Dual-Kawase blurred parent backdrop under the active clip.
@@ -137,6 +177,7 @@ impl GpuRenderer {
         format: wgpu::TextureFormat,
         sample_count: u32,
         sigma: f32,
+        glass: Option<GlassParams>,
     ) -> Result<(), RenderError> {
         let (vw, vh) = root_viewport;
         self.flush_current(
@@ -167,17 +208,33 @@ impl GpuRenderer {
             ),
         };
         let parent_size = (parent_bbox.2, parent_bbox.3);
+        let glass = glass.map(|g| GlassPx::new(g, *cur_transform));
+        let blur_reach = if sigma > 0.0 {
+            backdrop_blur_reach(sigma)
+        } else {
+            0
+        };
+        let pad = glass.map_or(blur_reach, |g| blur_reach.max(g.reach()));
 
-        // Region the layer covers, in parent pixels, and the source rect it blurs.
+        // Region the layer covers, in parent pixels, and the source rect it reads.
         let region = clip_pixel_bounds(*analytic_clip, stencil_stack, parent_size)
             .filter(|r| (r.2, r.3) != parent_size);
+        // A swapchain parent may forbid sampling (no TEXTURE_BINDING) yet allow
+        // copies; an sRGB swapchain copies into its non-sRGB twin just fine.
+        let sampleable = src_texture
+            .usage()
+            .contains(wgpu::TextureUsages::TEXTURE_BINDING);
         let copyable = src_texture.usage().contains(wgpu::TextureUsages::COPY_SRC)
-            && src_texture.sample_count() == 1;
+            && src_texture.sample_count() == 1
+            && src_texture.format().remove_srgb_suffix() == format.remove_srgb_suffix();
         let region = region.filter(|_| copyable);
+        let whole = (0, 0, parent_size.0, parent_size.1);
         let (layer_rect, source) = match region {
             Some(r) if r.2 == 0 || r.3 == 0 => (r, None),
-            Some(r) => (r, Some(padded(r, backdrop_blur_reach(sigma), parent_size))),
-            None => ((0, 0, parent_size.0, parent_size.1), None),
+            Some(r) => (r, Some(padded(r, pad, parent_size))),
+            // No usable clip: copy the whole parent when it cannot be sampled.
+            None if copyable && !sampleable => (whole, Some(whole)),
+            None => (whole, None),
         };
         let (lx, ly, lw, lh) = layer_rect;
 
@@ -185,15 +242,18 @@ impl GpuRenderer {
             .pipelines
             .get(&(format, sample_count))
             .expect("pipeline");
-        let blurred: Option<(TransientTexture, (u32, u32))> = if lw == 0 || lh == 0 {
-            None
-        } else if let Some((sx, sy, sw, sh)) = source {
+        // The pixels the layer is built from: an owned (copied and/or blurred)
+        // texture, or the parent itself; with their parent-space origin and size.
+        let mut owned: Option<TransientTexture> = None;
+        let mut src_origin = (0u32, 0u32);
+        let mut src_extent = parent_size;
+        if let (Some((sx, sy, sw, sh)), true) = (source, lw > 0 && lh > 0) {
             let copy = self.transient_pool.acquire(ctx, sw, sh, 1, false)?;
-            if copy.color_texture.format() != src_texture.format() {
-                // Formats differ (e.g. an sRGB swapchain): blur through a
-                // sampled draw of the whole parent instead.
+            if copy.color_texture.format().remove_srgb_suffix()
+                != src_texture.format().remove_srgb_suffix()
+            {
+                // Not copy-compatible after all: read the whole parent instead.
                 self.transient_pool.release(copy);
-                None
             } else {
                 encoder.copy_texture_to_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -214,74 +274,112 @@ impl GpuRenderer {
                         depth_or_array_layers: 1,
                     },
                 );
-                let out = run_dual_kawase_blur(
-                    ctx,
-                    encoder,
-                    pipelines,
-                    &mut self.frame_arena,
-                    &mut self.transient_pool,
-                    &self.linear_sampler,
-                    &copy.color_view,
-                    (copy.bucket.width, copy.bucket.height),
-                    (sw, sh),
-                    sigma,
-                )?;
-                self.transient_pool.release(copy);
-                Some((out, (lx - sx, ly - sy)))
+                owned = Some(if sigma > 0.0 {
+                    let out = run_dual_kawase_blur(
+                        ctx,
+                        encoder,
+                        pipelines,
+                        &mut self.frame_arena,
+                        &mut self.transient_pool,
+                        &self.linear_sampler,
+                        &copy.color_view,
+                        (copy.bucket.width, copy.bucket.height),
+                        (sw, sh),
+                        sigma,
+                    )?;
+                    self.transient_pool.release(copy);
+                    out
+                } else {
+                    copy
+                });
+                src_origin = (sx, sy);
+                src_extent = (sw, sh);
             }
-        } else {
-            None
-        };
-        // Fallback: blur the whole parent and keep only the layer's rect.
-        let (blurred, src_origin) = match blurred {
-            Some(b) => b,
-            None => {
-                let out = run_dual_kawase_blur(
-                    ctx,
-                    encoder,
-                    pipelines,
-                    &mut self.frame_arena,
-                    &mut self.transient_pool,
-                    &self.linear_sampler,
-                    src_view,
-                    src_bucket,
-                    parent_size,
-                    sigma,
-                )?;
-                (out, (lx, ly))
-            }
+        }
+        // Fallback: blur the whole parent (or, unblurred glass, read it directly).
+        // A parent that can be neither copied nor sampled leaves the backdrop
+        // unread: the layer starts transparent rather than failing the frame.
+        if owned.is_none() && sigma > 0.0 && sampleable {
+            owned = Some(run_dual_kawase_blur(
+                ctx,
+                encoder,
+                pipelines,
+                &mut self.frame_arena,
+                &mut self.transient_pool,
+                &self.linear_sampler,
+                src_view,
+                src_bucket,
+                parent_size,
+                sigma,
+            )?);
+        }
+        let (view, bucket) = match &owned {
+            Some(t) => (&t.color_view, (t.bucket.width, t.bucket.height)),
+            None => (src_view, src_bucket),
         };
 
         let tex = self
             .transient_pool
             .acquire(ctx, lw.max(1), lh.max(1), sample_count, true)?;
-        let (bw, bh) = (blurred.bucket.width as f32, blurred.bucket.height as f32);
-        blit_layer_over_target(
-            ctx,
-            encoder,
-            pipelines,
-            &mut self.frame_arena,
-            &self.linear_sampler,
-            &blurred.color_view,
-            [src_origin.0 as f32 / bw, src_origin.1 as f32 / bh],
-            [lw as f32 / bw, lh as f32 / bh],
-            &self.transparent_view,
-            tex.render_view(),
-            tex.resolve_target(),
-            tex.depth_stencil_view.as_ref(),
-            (0, 0, lw, lh),
-            1.0,
-            BlitMode::Normal,
-            true,
-        );
-        self.transient_pool.release(blurred);
+        let (bw, bh) = (bucket.0 as f32, bucket.1 as f32);
+        let readable = owned.is_some() || sampleable;
+        if !readable {
+            // Nothing to draw from: the layer is cleared on first use below.
+        } else if let Some(g) = glass {
+            let uniform = GlassUniform {
+                shape: g.shape,
+                radii: g.radii,
+                params: [g.strength, g.width, g.dispersion, 0.0],
+                layer_origin: [lx as f32, ly as f32],
+                src_origin: [src_origin.0 as f32, src_origin.1 as f32],
+                src_size: [bw, bh],
+                src_extent: [src_extent.0 as f32, src_extent.1 as f32],
+            };
+            run_glass_refract_pass(
+                ctx,
+                encoder,
+                pipelines,
+                &mut self.frame_arena,
+                &self.linear_sampler,
+                &self.transparent_view,
+                view,
+                &tex,
+                (lw, lh),
+                &uniform,
+            );
+        } else {
+            blit_layer_over_target(
+                ctx,
+                encoder,
+                pipelines,
+                &mut self.frame_arena,
+                &self.linear_sampler,
+                view,
+                [
+                    (lx - src_origin.0) as f32 / bw,
+                    (ly - src_origin.1) as f32 / bh,
+                ],
+                [lw as f32 / bw, lh as f32 / bh],
+                &self.transparent_view,
+                tex.render_view(),
+                tex.resolve_target(),
+                tex.depth_stencil_view.as_ref(),
+                (0, 0, lw, lh),
+                1.0,
+                BlitMode::Normal,
+                true,
+            );
+        }
+        if let Some(t) = owned {
+            self.transient_pool.release(t);
+        }
         let saved_transform = *cur_transform;
         *cur_transform = Affine2D::translation(-(lx as f32), -(ly as f32)).concat(saved_transform);
         layer_stack.push(ActiveLayer {
             kind: ActiveLayerKind::BackdropBlur,
             texture: tex,
             bbox: (parent_bbox.0 + lx, parent_bbox.1 + ly, lw, lh),
-            needs_clear: false,
+            needs_clear: !readable,
             saved_transform,
             saved_stencil_stack: std::mem::take(stencil_stack),
             saved_analytic_clip: analytic_clip.take(),

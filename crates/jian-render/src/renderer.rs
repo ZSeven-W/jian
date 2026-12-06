@@ -618,7 +618,7 @@ impl GpuRenderer {
                         saved_dirty: std::mem::take(&mut dirty),
                     });
                 }
-                SceneOp::PushBackdropBlurLayer { sigma } => {
+                SceneOp::PushBackdropBlurLayer { sigma, glass } => {
                     self.push_backdrop_blur_layer(
                         ctx,
                         &mut encoder,
@@ -637,6 +637,7 @@ impl GpuRenderer {
                         format,
                         sample_count,
                         *sigma,
+                        *glass,
                     )?;
                 }
                 SceneOp::PushMaskSourceLayer { mode } => {

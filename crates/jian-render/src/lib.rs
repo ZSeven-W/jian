@@ -25,6 +25,7 @@ pub mod error;
 mod flush;
 mod flush_prepare;
 mod frame_buffers;
+mod glass_pass;
 pub mod gradient_atlas;
 pub mod image_cache;
 pub mod offscreen;
@@ -77,9 +78,9 @@ pub use text_engine::JianTextEngine;
 pub use text_fallback::{FallbackTextRasterizer, TextRasterizer};
 pub use types::{
     Affine2D, AtlasSpritePrimitive, AtlasUpload, BlendMode, ClipShape, Color4, CornerRadii,
-    CustomShaderPrimitive, CustomShaderSource, FillRule, GradientStopF, ImageColorAdjustments,
-    ImageFitMode, ImageQuadPrimitive, LinePrimitive, LinearGradientDef, MaskMode,
-    MeshGradientPrimitive, PathSeg, QuadFill, RadialGradientDef, RectF, SdfQuadPrimitive,
+    CustomShaderPrimitive, CustomShaderSource, FillRule, GlassParams, GradientStopF,
+    ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, LinePrimitive, LinearGradientDef,
+    MaskMode, MeshGradientPrimitive, PathSeg, QuadFill, RadialGradientDef, RectF, SdfQuadPrimitive,
     ShaderUniformBinding, ShadowKind, ShadowPrimitive, SpriteFormat, StrokeCap, StrokeJoin,
     StrokeStyle, VectorPathPrimitive,
 };
@@ -110,6 +111,10 @@ mod shader_invariant_tests {
             ("turbulence.wgsl", include_str!("shaders/turbulence.wgsl")),
             ("composite.wgsl", include_str!("shaders/composite.wgsl")),
             ("kawase_blur.wgsl", include_str!("shaders/kawase_blur.wgsl")),
+            (
+                "glass_refract.wgsl",
+                include_str!("shaders/glass_refract.wgsl"),
+            ),
         ];
         for (name, src) in shaders {
             assert!(

@@ -63,6 +63,8 @@ pub struct PipelineSet {
     pub composite_plus: wgpu::RenderPipeline,
     pub kawase_down: wgpu::RenderPipeline,
     pub kawase_up: wgpu::RenderPipeline,
+    /// Liquid-glass refraction of a backdrop into a layer (composite bind layout).
+    pub glass_refract: wgpu::RenderPipeline,
 }
 
 impl PipelineSet {
@@ -118,6 +120,21 @@ impl PipelineSet {
         let kawase_mod = load(
             "jian-kawase-blur-wgsl",
             include_str!("shaders/kawase_blur.wgsl"),
+        );
+        let glass_mod = load(
+            "jian-glass-refract-wgsl",
+            include_str!("shaders/glass_refract.wgsl"),
+        );
+        let glass_refract = build_fullscreen_pipeline(
+            device,
+            "glass-refract",
+            &composite_bgl,
+            &glass_mod,
+            "fs_main",
+            format,
+            sample_count,
+            None,
+            true,
         );
 
         let sdf_quad = build_stencil_pair(
@@ -368,6 +385,7 @@ impl PipelineSet {
             composite_plus,
             kawase_down,
             kawase_up,
+            glass_refract,
         }
     }
 }

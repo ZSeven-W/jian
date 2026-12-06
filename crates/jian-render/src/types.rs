@@ -596,3 +596,18 @@ pub enum ClipShape {
         fill_rule: FillRule,
     },
 }
+
+/// Refraction applied to a backdrop-blur layer, in the coordinate space of
+/// the scene op that pushes it (mapped through the current transform).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassParams {
+    /// The glass shape whose rim bends the backdrop.
+    pub rect: RectF,
+    pub radii: CornerRadii,
+    /// Displacement at the rim; negative samples from outside the shape.
+    pub strength: f32,
+    /// Depth of the band, measured in from the rim, that bends.
+    pub width: f32,
+    /// 0..1: red and blue sample this fraction further / nearer than green.
+    pub dispersion: f32,
+}
