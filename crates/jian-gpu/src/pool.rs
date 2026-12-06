@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::context::GpuContext;
 use crate::error::GpuError;
-use crate::format::{assert_non_srgb_format, SurfaceFormat};
+use crate::format::assert_non_srgb_format;
 
 /// Number of idle frames before an unused bucket entry is released.
 const MAX_IDLE_FRAMES: u64 = 16;
@@ -82,6 +82,9 @@ pub struct TransientTexturePool {
     free_buckets: HashMap<PoolBucketKey, Vec<TransientTexture>>,
     allocations_total: u64,
     reuses_total: u64,
+    /// Colour format of new textures: the format the frame renders in, so
+    /// layers match the pipelines that draw into them.
+    format: wgpu::TextureFormat,
 }
 
 impl TransientTexturePool {
@@ -93,7 +96,24 @@ impl TransientTexturePool {
             free_buckets: HashMap::new(),
             allocations_total: 0,
             reuses_total: 0,
+            format: wgpu::TextureFormat::Rgba8Unorm,
         }
+    }
+
+    /// Set the colour format of the textures handed out from now on. Pooled
+    /// textures of another format are dropped. A swapchain frame renders in
+    /// its own format (often `Bgra8Unorm`), and every layer drawn with that
+    /// frame's pipelines must share it.
+    pub fn set_format(&mut self, format: wgpu::TextureFormat) {
+        if format != self.format {
+            self.free_buckets.clear();
+            self.format = format;
+        }
+    }
+
+    /// Colour format of the textures this pool hands out.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
     }
 
     /// Sync with the current `device_epoch` (clearing stale textures if changed)
@@ -145,7 +165,7 @@ impl TransientTexturePool {
             }
         }
 
-        let format = assert_non_srgb_format(SurfaceFormat::Rgba8Unorm.to_wgpu())?;
+        let format = assert_non_srgb_format(self.format)?;
         let extent = wgpu::Extent3d {
             width: bucket.width,
             height: bucket.height,

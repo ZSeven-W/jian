@@ -257,6 +257,7 @@ impl GpuRenderer {
         let queue = ctx.queue();
 
         self.transient_pool.begin_frame(ctx.device_epoch());
+        self.transient_pool.set_format(format);
         self.tile_cache.begin_frame(ctx.device_epoch());
         self.image_cache.begin_frame(device, ctx.device_epoch());
         self.path_cache.begin_frame();
