@@ -202,6 +202,7 @@ pub fn blit_layer_over_target(
     arena: &mut FrameBufferArena,
     linear_sampler: &wgpu::Sampler,
     src_view: &wgpu::TextureView,
+    src_uv_offset: [f32; 2],
     src_uv_scale: [f32; 2],
     transparent_view: &wgpu::TextureView,
     target_render_view: &wgpu::TextureView,
@@ -217,7 +218,7 @@ pub fn blit_layer_over_target(
         return;
     }
     let uniform = CompositeUniform {
-        src_uv_offset: [0.0, 0.0],
+        src_uv_offset,
         src_uv_scale,
         dst_uv_offset: [0.0, 0.0],
         dst_uv_scale: [1.0, 1.0],

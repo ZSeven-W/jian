@@ -9,11 +9,10 @@ use crate::flush::{
     flush_pending as dispatch_flush, FlushContext, LayerBlitCmd, LayerBlitSource, PendingDraw,
 };
 use crate::render_pass_graph::{
-    blend_mode_code, blit_layer_over_target, mask_mode_code, run_composite_pass,
-    run_dual_kawase_blur, BlitMode,
+    blend_mode_code, mask_mode_code, run_composite_pass, run_dual_kawase_blur, BlitMode,
 };
-use crate::renderer::{ActiveLayer, ActiveLayerKind, GpuRenderer, StencilClipEntry};
-use crate::types::{Affine2D, BlendMode, Color4, CornerRadii, RectF};
+use crate::renderer::{ActiveLayer, ActiveLayerKind, GpuRenderer};
+use crate::types::{Affine2D, BlendMode, Color4, RectF};
 
 /// Tracks which regions of the active render target have unflushed draws in `pending`.
 #[derive(Default)]
@@ -621,105 +620,6 @@ impl GpuRenderer {
             self.transient_pool.release(bd);
         }
         res
-    }
-
-    /// Flush active target and push a `BackdropBlur` layer initialized with the
-    /// Dual-Kawase blurred parent backdrop.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn push_backdrop_blur_layer(
-        &mut self,
-        ctx: &GpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-        pending: &mut Vec<PendingDraw>,
-        dirty: &mut DirtyState,
-        layer_stack: &mut Vec<ActiveLayer>,
-        cur_transform: Affine2D,
-        stencil_stack: &mut Vec<StencilClipEntry>,
-        analytic_clip: &mut Option<(Affine2D, RectF, CornerRadii)>,
-        root_color_view: &wgpu::TextureView,
-        root_render_view: &wgpu::TextureView,
-        root_resolve_view: Option<&wgpu::TextureView>,
-        root_depth_stencil_view: &wgpu::TextureView,
-        root_viewport: (u32, u32),
-        format: wgpu::TextureFormat,
-        sample_count: u32,
-        sigma: f32,
-    ) -> Result<(), RenderError> {
-        let (vw, vh) = root_viewport;
-        self.flush_current(
-            ctx,
-            encoder,
-            pending,
-            layer_stack,
-            root_render_view,
-            root_resolve_view,
-            root_depth_stencil_view,
-            (vw, vh),
-            format,
-            sample_count,
-        )?;
-        dirty.clear();
-        let (src_view, src_bucket, parent_bbox) = match layer_stack.last() {
-            Some(p) => (
-                &p.texture.color_view,
-                (p.texture.bucket.width, p.texture.bucket.height),
-                p.bbox,
-            ),
-            None => (root_color_view, (vw, vh), (0, 0, vw, vh)),
-        };
-        let (bw, bh) = (parent_bbox.2, parent_bbox.3);
-        let pipelines = self
-            .pipelines
-            .get(&(format, sample_count))
-            .expect("pipeline");
-        let blurred = run_dual_kawase_blur(
-            ctx,
-            encoder,
-            pipelines,
-            &mut self.frame_arena,
-            &mut self.transient_pool,
-            &self.linear_sampler,
-            src_view,
-            src_bucket,
-            (bw, bh),
-            sigma,
-        )?;
-        let tex = self
-            .transient_pool
-            .acquire(ctx, bw, bh, sample_count, true)?;
-        blit_layer_over_target(
-            ctx,
-            encoder,
-            pipelines,
-            &mut self.frame_arena,
-            &self.linear_sampler,
-            &blurred.color_view,
-            [
-                bw as f32 / blurred.bucket.width as f32,
-                bh as f32 / blurred.bucket.height as f32,
-            ],
-            &self.transparent_view,
-            tex.render_view(),
-            tex.resolve_target(),
-            tex.depth_stencil_view.as_ref(),
-            (0, 0, bw, bh),
-            1.0,
-            BlitMode::Normal,
-            true,
-        );
-        self.transient_pool.release(blurred);
-        layer_stack.push(ActiveLayer {
-            kind: ActiveLayerKind::BackdropBlur,
-            texture: tex,
-            bbox: parent_bbox,
-            needs_clear: false,
-            saved_transform: cur_transform,
-            saved_stencil_stack: std::mem::take(stencil_stack),
-            saved_analytic_clip: analytic_clip.take(),
-            saved_pending: std::mem::take(pending),
-            saved_dirty: std::mem::take(dirty),
-        });
-        Ok(())
     }
 }
 

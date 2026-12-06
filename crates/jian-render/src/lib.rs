@@ -36,6 +36,7 @@ pub mod pipeline_types;
 pub mod pipelines;
 pub mod render_pass_graph;
 pub mod renderer;
+mod renderer_backdrop;
 mod renderer_layer_clip;
 mod renderer_layers;
 mod renderer_prep;

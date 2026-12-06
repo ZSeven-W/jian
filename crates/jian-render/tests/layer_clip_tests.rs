@@ -172,3 +172,62 @@ fn backdrop_blur_only_changes_pixels_under_its_clip() {
     assert!(left[0] > 245, "left of edge below the pill={left:?}");
     assert!(is_black(right), "right of edge below the pill={right:?}");
 }
+
+/// Vertical white/black stripes, 16 px wide, then a backdrop blur under `clip`.
+fn striped_backdrop(clip: ClipShape, nested_in_layer: bool) -> Vec<u8> {
+    // Nested: the stripes live inside an outer layer, which is then the
+    // backdrop the blur reads. The layer gets an opaque ground: a backdrop
+    // blur composites over the sharp original, so only an opaque backdrop
+    // is fully replaced by its blurred copy.
+    let mut scene = RenderScene::new(Color4::BLACK);
+    if nested_in_layer {
+        scene.push_composite_layer(None, 1.0, BlendMode::Normal);
+        fill(
+            &mut scene,
+            RectF::new(0.0, 0.0, W as f32, W as f32),
+            Color4::BLACK,
+        );
+    }
+    for i in 0..(W / 32) {
+        fill(
+            &mut scene,
+            RectF::new(i as f32 * 32.0, 0.0, 16.0, W as f32),
+            Color4::from_rgba_u8(255, 255, 255, 255),
+        );
+    }
+    scene.save();
+    scene.push_clip(clip);
+    scene.push_backdrop_blur_layer(6.0);
+    scene.pop_layer();
+    scene.restore();
+    if nested_in_layer {
+        scene.pop_layer();
+    }
+    render(&scene)
+}
+
+#[test]
+fn bounded_backdrop_blur_matches_a_whole_target_blur_inside_its_clip() {
+    // A small pill blurs only its own bounds plus the blur's reach; inside the
+    // pill the result must match blurring the whole target.
+    for nested in [false, true] {
+        let whole = striped_backdrop(round_clip(0.0, 0.0, W as f32, W as f32, 0.0), nested);
+        let pill = striped_backdrop(round_clip(36.0, 44.0, 56.0, 40.0, 20.0), nested);
+        for (x, y) in [(64, 64), (50, 64), (78, 60), (64, 50)] {
+            let (a, b) = (px(&whole, x, y), px(&pill, x, y));
+            let diff = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+            assert!(
+                diff <= 10,
+                "nested={nested} ({x},{y}) whole={a:?} pill={b:?}"
+            );
+        }
+        // And it really is blurred: stripes average out to grey under the pill.
+        let mid = px(&pill, 64, 64);
+        assert!(mid[0] > 40 && mid[0] < 215, "nested={nested} mid={mid:?}");
+        // Outside the pill the stripes stay sharp.
+        assert!(
+            px(&pill, 8, 8)[0] > 245 && is_black(px(&pill, 24, 8)),
+            "nested={nested}"
+        );
+    }
+}
