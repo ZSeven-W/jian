@@ -4,6 +4,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// How many uncaptured errors per device are echoed to stderr.
+const MAX_REPORTED_ERRORS: u64 = 5;
+
 /// Host callback run when the device is lost (see
 /// [`crate::GpuContext::set_device_lost_notifier`]).
 pub type DeviceLostNotifier = Arc<dyn Fn() + Send + Sync>;
@@ -40,7 +43,13 @@ pub(crate) fn install_error_hooks(device: &wgpu::Device, hooks: &DeviceLossHooks
     let lost_flag = Arc::clone(hooks.device_lost);
     let err_slot = Arc::clone(hooks.last_error);
     let notifier = Arc::clone(hooks.notifier);
+    let reported = Arc::new(AtomicU64::new(0));
     device.on_uncaptured_error(Arc::new(move |err| {
+        // A validation error invalidates the whole submit, so the frame
+        // silently comes out blank. Say so on stderr, a few times only.
+        if reported.fetch_add(1, Ordering::Relaxed) < MAX_REPORTED_ERRORS {
+            eprintln!("jian-gpu: uncaptured wgpu error: {err}");
+        }
         if let Ok(mut guard) = err_slot.lock() {
             *guard = Some(err.to_string());
         }
