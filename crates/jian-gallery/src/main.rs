@@ -8,7 +8,12 @@
     ))
 ))]
 fn main() -> Result<(), winit::error::EventLoopError> {
-    jian_gallery::desktop::run()
+    // `jian-gallery --mobile` plays the Liquid Glass mobile demo instead.
+    if std::env::args().any(|a| a == "--mobile") {
+        jian_gallery::desktop::run_mobile()
+    } else {
+        jian_gallery::desktop::run()
+    }
 }
 
 #[cfg(not(all(

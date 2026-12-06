@@ -11,6 +11,18 @@ Interactive 7-platform showcase application built on [`jian-ui`](../jian-ui/READ
 5. **Live `.op` (`OpDslView`)**: Runs real `.op` DSL side-by-side with Rust `jian-kit` host controls, exercising one-way `.op` `$app.taps` Signal -> `cx.notify()`, state-preserving `Hot Reload .op`, and `.op` `semantics` -> `accesskit::TreeUpdate` projection.
 6. **Liquid Glass**: 20 glass components (Button, Action Button, Tabs, Badge, Slide to Confirm, Card, Slider, Switch, Checkbox, Select, Button Group, Dropdown Menu, Popover, Menu, Search, Input, Dialog, Accordion, Toast, Sweep) on colourful stages, built with `jian-ui`'s `Styled::glass(GlassStyle)`: the backdrop is frosted and bent at the rim through `Painter::push_glass_layer`. Tabs, Switch, Checkbox, Slider, Accordion and Button respond to clicks. Snapshot it with `JIAN_GALLERY_SNAPSHOT=/tmp/glass.png cargo test -p jian-gallery --test glass_snapshot -- --ignored`.
 
+## Liquid Glass mobile demo
+
+A 390 x 844 phone screen that plays a scripted tour after the liquid-glass kit's own site on a phone: a hero whose glass thumb is slid to explore, a refracting glass band sweeping to the component page, then the page scrolling card by card while each card's glass component (Button, Action Button, Tabs, Badge, Slide to Confirm, Card, Slider, Switch, Checkbox, Select, Button Group, Menu) plays its demo, with a touch dot on every tap. The view (`MobileDemo`) is a pure function of its time, so recordings are frame-exact.
+
+```bash
+# play it live in a phone-sized window
+cargo run --release -p jian-gallery -- --mobile
+# record the tour as an H.264 MP4 (needs ffmpeg); JIAN_MOBILE_SCALE / JIAN_MOBILE_FPS tune it
+JIAN_MOBILE_VIDEO=/tmp/liquid-glass-mobile.mp4 JIAN_MOBILE_SCALE=2 \
+  cargo test --release -p jian-gallery --test record_mobile_demo -- --ignored
+```
+
 ## Runtime Controls
 
 - **Theme Switcher**: `Dark`, `Light`, `HighContrastDark`, and `HighContrastLight` (WCAG AAA `>= 7:1` + `2px` focus rings).

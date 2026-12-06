@@ -2,6 +2,7 @@
 //! (`jian-ui` + all 25 `jian-kit` components + live `OpDslView`).
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use jian_gpu::{GpuConfig, PhysicalSize};
 use jian_ui::{Modifiers, MouseButton as UiMouseButton, Point2D, WgpuHostError, WgpuWindowHost};
@@ -15,6 +16,8 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
 use crate::gallery_shell::Gallery2App;
+use crate::mobile_demo::{self, MobileDemo};
+use jian_ui::Entity;
 
 #[derive(Debug, Error)]
 enum DesktopGalleryError {
@@ -27,12 +30,21 @@ enum DesktopGalleryError {
 /// Launch the interactive desktop Gallery 2.0 window backed by [`WgpuWindowHost`].
 pub fn run() -> Result<(), winit::error::EventLoopError> {
     let event_loop = EventLoop::new()?;
-    let mut app = DesktopGallery::new();
+    let mut app = DesktopGallery::new(None);
+    event_loop.run_app(&mut app)
+}
+
+/// Launch the Liquid Glass mobile demo in a phone-sized window, looping its tour.
+pub fn run_mobile() -> Result<(), winit::error::EventLoopError> {
+    let event_loop = EventLoop::new()?;
+    let mut app = DesktopGallery::new(Some(Instant::now()));
     event_loop.run_app(&mut app)
 }
 
 struct DesktopGallery {
     host: Option<WgpuWindowHost>,
+    /// Mobile demo mode: when its tour started, and the mounted demo.
+    mobile: Option<(Instant, Option<Entity<MobileDemo>>)>,
     window: Option<Rc<Window>>,
     size: (u32, u32),
     scale: f64,
@@ -40,9 +52,10 @@ struct DesktopGallery {
 }
 
 impl DesktopGallery {
-    fn new() -> Self {
+    fn new(mobile_since: Option<Instant>) -> Self {
         Self {
             host: None,
+            mobile: mobile_since.map(|start| (start, None)),
             window: None,
             size: (1180, 820),
             scale: 1.0,
@@ -70,9 +83,16 @@ impl DesktopGallery {
         let mut config = GpuConfig::headless();
         config.label = "jian-gallery2-wgpu".to_owned();
         let mut host = WgpuWindowHost::new_native(config, width, height, scale)?;
-        let root = host
-            .new_entity(|cx| Gallery2App::new(cx).expect("load built-in Gallery 2.0 .op showcase"));
-        host.mount_root_view(&root);
+        if let Some((_, demo)) = self.mobile.as_mut() {
+            let root = host.new_entity(|_| MobileDemo::default());
+            host.mount_root_view(&root);
+            *demo = Some(root);
+        } else {
+            let root = host.new_entity(|cx| {
+                Gallery2App::new(cx).expect("load built-in Gallery 2.0 .op showcase")
+            });
+            host.mount_root_view(&root);
+        }
 
         let win_handle = window
             .window_handle()
@@ -103,6 +123,17 @@ impl DesktopGallery {
         let Some(host) = self.host.as_mut() else {
             return;
         };
+        // The mobile demo plays on the clock and keeps asking for frames.
+        if let Some((start, Some(demo))) = self.mobile.as_ref() {
+            let t = start.elapsed().as_secs_f32() % mobile_demo::duration();
+            host.update_entity(demo, |d, cx| {
+                d.t = t;
+                cx.notify();
+            });
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
         let window_ref = self.window.as_deref();
         if let Err(err) = host.present_surface_frame(|| {
             if let Some(win) = window_ref {
@@ -120,9 +151,19 @@ impl ApplicationHandler for DesktopGallery {
             return;
         }
         event_loop.set_control_flow(ControlFlow::Wait);
-        let attrs = Window::default_attributes()
-            .with_title("Jian Gallery 2.0 (jian-ui + jian-kit + OpDslView)")
-            .with_inner_size(LogicalSize::new(1180.0, 820.0));
+        let attrs = if self.mobile.is_some() {
+            Window::default_attributes()
+                .with_title("Liquid Glass — Jian mobile demo")
+                .with_inner_size(LogicalSize::new(
+                    f64::from(mobile_demo::SCREEN.0),
+                    f64::from(mobile_demo::SCREEN.1),
+                ))
+                .with_resizable(false)
+        } else {
+            Window::default_attributes()
+                .with_title("Jian Gallery 2.0 (jian-ui + jian-kit + OpDslView)")
+                .with_inner_size(LogicalSize::new(1180.0, 820.0))
+        };
         let window = event_loop
             .create_window(attrs)
             .expect("create jian-gallery window");

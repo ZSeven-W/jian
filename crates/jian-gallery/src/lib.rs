@@ -14,6 +14,9 @@ pub mod app;
 ))]
 pub mod desktop;
 pub mod gallery_shell;
+pub mod mobile_demo;
+mod mobile_demo_cards;
+pub mod mobile_demo_motion;
 pub mod op_demo;
 pub mod tab_controls;
 pub mod tab_forms;
@@ -29,6 +32,7 @@ pub use gallery_shell::{Gallery2App, GalleryTab, GALLERY_DENSITIES, GALLERY_THEM
 pub use jian_kit::{
     Density as GalleryDensity, Theme as GalleryTheme, ThemeMode as GalleryThemeMode,
 };
+pub use mobile_demo::MobileDemo;
 pub use op_demo::{build_gallery_op_view, GALLERY_OP_DEMO_V1, GALLERY_OP_DEMO_V2};
 pub use tab_glass::GlassTabState;
 pub use touch::{GalleryGesture, TouchArena, TouchInput, TouchPhase};
