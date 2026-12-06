@@ -668,6 +668,24 @@ impl GpuRenderer {
                     if layer_stack.is_empty() {
                         continue;
                     }
+                    self.mask_layer_to_saved_clip(
+                        ctx,
+                        &mut encoder,
+                        &mut pending,
+                        &mut dirty,
+                        &mut layer_stack,
+                        &mut cur_transform,
+                        &mut stencil_stack,
+                        &mut analytic_clip,
+                        root_color_texture,
+                        root_render_view,
+                        root_resolve_view,
+                        root_depth_stencil_view,
+                        (vw, vh),
+                        root_is_opaque,
+                        format,
+                        sample_count,
+                    )?;
                     if matches!(
                         layer_stack.last().map(|l| &l.kind),
                         Some(ActiveLayerKind::ScratchComposite { .. })

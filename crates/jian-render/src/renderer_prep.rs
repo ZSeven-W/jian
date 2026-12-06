@@ -122,7 +122,7 @@ impl GpuRenderer {
         }
     }
 
-    fn push_stencil_entry(
+    pub(crate) fn push_stencil_entry(
         &mut self,
         segments: Vec<PathSeg>,
         fill_rule: FillRule,
