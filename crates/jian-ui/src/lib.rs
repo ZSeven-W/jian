@@ -27,6 +27,7 @@ mod entity_handle;
 pub mod error;
 pub mod focus;
 mod glass_style;
+mod icon;
 mod op_dsl_paint;
 pub mod op_dsl_view;
 pub mod style;
@@ -47,6 +48,7 @@ pub use entity::{AnyEntity, AnyView, App, Context, Entity, EntityId, Subscriptio
 pub use error::{UiError, UiResult};
 pub use focus::{FocusHandle, FocusId, FocusTracker};
 pub use glass_style::GlassStyle;
+pub use icon::{icon, IconElement};
 pub use jian_a11y::{accesskit, A11yPreferences, LiveAnnounceQueue};
 pub use jian_widgets::{Color, Painter, Point2D, Rect};
 pub use op_dsl_view::{OpDslElement, OpDslView};
@@ -72,6 +74,7 @@ pub mod prelude {
     pub use crate::entity::{AnyView, App, Context, Entity, Subscription, WeakEntity};
     pub use crate::focus::FocusHandle;
     pub use crate::glass_style::GlassStyle;
+    pub use crate::icon::{icon, IconElement};
     pub use crate::op_dsl_view::OpDslView;
     pub use crate::style::{BoxShadow, CursorStyle, Styled};
     pub use crate::window::Window;
