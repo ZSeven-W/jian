@@ -16,10 +16,10 @@ const WHITE: Color = Color::rgb_u8(255, 255, 255);
 pub(crate) fn lift(el: Div) -> Div {
     el.shadow(BoxShadow {
         offset_x: 0.0,
-        offset_y: 8.0,
-        blur_radius: 22.0,
-        spread_radius: -6.0,
-        color: Color::rgba_u8(0, 0, 0, 0.14),
+        offset_y: 10.0,
+        blur_radius: 24.0,
+        spread_radius: -9.0,
+        color: Color::rgba_u8(0, 0, 0, 0.13),
     })
     .shadow(BoxShadow {
         offset_x: 0.0,

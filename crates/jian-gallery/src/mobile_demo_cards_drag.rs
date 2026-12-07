@@ -3,6 +3,7 @@
 
 use jian_ui::prelude::*;
 
+use crate::glass_icons as ic;
 use crate::mobile_demo_cards::{caption, ORANGE, RED, WHITE};
 use crate::mobile_demo_motion::{ease_in_out, lerp, ramp, spring, squash, velocity, wobble};
 use crate::tab_glass_parts::{glass, label_text, lift, BLUE, FG, MUTED};
@@ -31,7 +32,7 @@ pub fn slide_to_confirm(lt: f32) -> Div {
             .bg(Color::rgb_u8(28, 28, 30))
             .items_center()
             .justify_center()
-            .child(label_text("OK", 13.0, WHITE))
+            .child(icon(ic::CHECK).size(22.0).color(WHITE).stroke(2.5))
     } else {
         glass("m-slide-thumb", GlassStyle::regular(), tw, th, th / 2.0)
             .child(div().w(14.0).h(14.0).rounded(3.0).bg(FG))
@@ -114,7 +115,7 @@ pub fn slider(lt: f32) -> Div {
             h_flex()
                 .gap(12.0)
                 .items_center()
-                .child(label_text("−", 14.0, MUTED))
+                .child(icon(ic::MOON).size(15.0).color(MUTED))
                 .child(
                     div()
                         .relative()
@@ -147,7 +148,7 @@ pub fn slider(lt: f32) -> Div {
                                 .left(fill - tw / 2.0),
                         ),
                 )
-                .child(label_text("+", 14.0, MUTED)),
+                .child(icon(ic::SUN).size(16.0).color(MUTED)),
         )
 }
 
@@ -208,13 +209,8 @@ pub fn checkbox(lt: f32) -> Div {
     let mark = |id: &str, on: bool, round: bool| {
         let r = if round { 13.0 } else { 8.0 };
         if on {
-            glass(id, GlassStyle::tinted(BLUE), 26.0, 26.0, r).child(
-                div()
-                    .w(10.0)
-                    .h(10.0)
-                    .rounded(if round { 5.0 } else { 3.0 })
-                    .bg(WHITE),
-            )
+            glass(id, GlassStyle::tinted(BLUE), 26.0, 26.0, r)
+                .child(icon(ic::CHECK).size(16.0).color(WHITE).stroke(3.0))
         } else {
             glass(id, GlassStyle::clear(), 26.0, 26.0, r)
         }
@@ -316,56 +312,103 @@ pub fn select(lt: f32) -> Div {
                 14.0,
                 FG,
             ))
-            .child(label_text("›", 14.0, MUTED)),
+            .child(icon(ic::CHEVRON_DOWN).size(14.0).color(MUTED)),
         )
         .child(list.absolute().top(76.0).left(110.0 - list_w / 2.0))
 }
 
 pub fn button_group(lt: f32) -> Div {
+    // Tap the flag at 0.5: "Report" slides out beside it and the body makes
+    // room. Tap the dots at 1.35: their glass swells down into a menu.
     let reveal = spring(lt, 0.5, 0.45);
-    let report_w = lerp(0.0, 52.0, reveal.clamp(0.0, 1.2));
-    h_flex()
-        .gap(10.0)
+    let report_w = lerp(0.0, 50.0, reveal.clamp(0.0, 1.2)).max(0.0);
+    let open = spring(lt, 1.4, 0.5).max(0.0);
+    let show = ramp(open, 0.6, 0.4);
+    let pair = glass(
+        "m-group-pair",
+        GlassStyle::regular(),
+        84.0 + report_w,
+        40.0,
+        20.0,
+    )
+    .gap(12.0)
+    .child(icon(ic::ARCHIVE).size(15.0).color(FG))
+    .child(icon(ic::FLAG).size(15.0).color(FG))
+    .child(
+        div()
+            .w(report_w)
+            .overflow_hidden()
+            .child(label_text("Report", 13.0, FG).size(13.0)),
+    );
+    let row = h_flex()
+        .gap(8.0)
         .items_center()
         .child(
-            glass("m-group-back", GlassStyle::tinted(FG), 44.0, 44.0, 22.0)
-                .child(label_text("←", 15.0, WHITE)),
+            glass("m-group-back", GlassStyle::tinted(FG), 40.0, 40.0, 20.0)
+                .child(icon(ic::ARROW_LEFT).size(16.0).color(WHITE)),
+        )
+        .child(pair)
+        .child(
+            glass("m-group-snooze", GlassStyle::clear(), 40.0, 40.0, 20.0)
+                .child(icon(ic::CLOCK).size(15.0).color(FG)),
         )
         .child(
-            glass(
-                "m-group-pair",
-                GlassStyle::regular(),
-                96.0 + report_w,
-                44.0,
-                22.0,
-            )
-            .gap(12.0)
-            .child(label_text("Archive", 13.0, FG))
-            .child(div().w(1.0).h(18.0).bg(Color::rgba_u8(0, 0, 0, 0.1)))
-            .child(
-                div()
-                    .w(report_w.max(14.0))
-                    .overflow_hidden()
-                    .child(label_text(
-                        if reveal > 0.4 { "Report" } else { "…" },
-                        13.0,
-                        FG,
-                    )),
-            ),
-        )
-        .child(
-            glass("m-group-more", GlassStyle::clear(), 44.0, 44.0, 22.0)
-                .child(label_text("⋯", 15.0, FG)),
-        )
+            glass("m-group-more", GlassStyle::regular(), 40.0, 40.0, 20.0)
+                .opacity(1.0 - 0.6 * open.min(1.0))
+                .child(icon(ic::MORE).size(16.0).color(FG).stroke(3.0)),
+        );
+    let mut s = div()
+        .relative()
+        .w(300.0)
+        .h(200.0)
+        .child(row.absolute().top(24.0).left(0.0));
+    if open > 0.02 {
+        let rows = [
+            (ic::MAIL, "Mark as read", FG),
+            (ic::FLAG, "Add label", FG),
+            (ic::BELL, "Mute thread", FG),
+            (ic::TRASH, "Delete", RED),
+        ];
+        let mut menu = lift(
+            v_flex()
+                .id("m-group-menu")
+                .w(lerp(40.0, 170.0, open))
+                .h(lerp(40.0, 150.0, open))
+                .p(6.0)
+                .gap(1.0)
+                .rounded(lerp(20.0, 20.0, open))
+                .glass(GlassStyle::regular())
+                .overflow_hidden(),
+        );
+        for (d, label, color) in rows {
+            menu = menu.child(
+                h_flex()
+                    .w_full()
+                    .h(33.0)
+                    .px(10.0)
+                    .gap(10.0)
+                    .items_center()
+                    .opacity(show)
+                    .child(icon(d).size(14.0).color(color))
+                    .child(label_text(label, 13.0, color)),
+            );
+        }
+        s = s.child(
+            menu.absolute()
+                .top(70.0)
+                .left(lerp(260.0, 130.0, open.min(1.0))),
+        );
+    }
+    s
 }
 
 pub fn menu(lt: f32) -> Div {
     let open = spring(lt, 0.5, 0.5);
     let items = [
-        ("Save to library", FG),
-        ("Share", FG),
-        ("Download", FG),
-        ("Delete", RED),
+        (ic::HEART, "Save to library", FG),
+        (ic::SHARE, "Share", FG),
+        (ic::DOWNLOAD, "Download", FG),
+        (ic::TRASH, "Delete", RED),
     ];
     let h = 156.0 * open.max(0.0);
     let mut panel = lift(
@@ -380,13 +423,15 @@ pub fn menu(lt: f32) -> Div {
             .overflow_hidden()
             .opacity(open.clamp(0.0, 1.0)),
     );
-    for (label, color) in items {
+    for (d, label, color) in items {
         panel = panel.child(
             h_flex()
                 .w_full()
                 .h(34.0)
                 .px(12.0)
                 .items_center()
+                .gap(10.0)
+                .child(icon(d).size(14.0).color(color))
                 .child(label_text(label, 14.0, color)),
         );
     }
@@ -400,7 +445,7 @@ pub fn menu(lt: f32) -> Div {
                 .top(18.0)
                 .left(0.0)
                 .opacity(1.0 - open.clamp(0.0, 1.0) * 0.6)
-                .child(label_text("⋯", 16.0, FG)),
+                .child(icon(ic::MORE).size(17.0).color(FG).stroke(3.0)),
         )
         .child(panel.absolute().top(18.0).left(56.0))
 }

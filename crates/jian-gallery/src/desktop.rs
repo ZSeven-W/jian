@@ -73,7 +73,14 @@ impl DesktopGallery {
         };
         let width = self.size.0.max(1);
         let height = self.size.1.max(1);
-        let scale = self.scale.max(0.25) as f32;
+        // The mobile demo is a fixed 390 x 844 screen: scale it to fit the window
+        // macOS actually gave us (it shrinks windows taller than the display).
+        let scale = if self.mobile.is_some() {
+            let (sw, sh) = mobile_demo::SCREEN;
+            (width as f32 / sw).min(height as f32 / sh).max(0.25)
+        } else {
+            self.scale.max(0.25) as f32
+        };
 
         if let Some(host) = self.host.as_mut() {
             host.resize(width, height, scale)?;
@@ -86,6 +93,7 @@ impl DesktopGallery {
         if let Some((_, demo)) = self.mobile.as_mut() {
             let root = host.new_entity(|_| MobileDemo::default());
             host.mount_root_view(&root);
+            host.set_clear_color(jian_ui::Color::rgb_u8(248, 248, 249));
             *demo = Some(root);
         } else {
             let root = host.new_entity(|cx| {

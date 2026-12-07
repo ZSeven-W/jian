@@ -14,9 +14,11 @@ pub mod app;
 ))]
 pub mod desktop;
 pub mod gallery_shell;
+mod glass_icons;
 pub mod mobile_demo;
 mod mobile_demo_cards;
 mod mobile_demo_cards_drag;
+mod mobile_demo_cards_more;
 mod mobile_demo_cards_press;
 pub mod mobile_demo_motion;
 pub mod op_demo;

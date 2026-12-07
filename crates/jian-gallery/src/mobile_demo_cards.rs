@@ -5,8 +5,9 @@
 use jian_ui::prelude::*;
 
 use crate::mobile_demo_cards_drag as drag;
+use crate::mobile_demo_cards_more as more;
 use crate::mobile_demo_cards_press as press;
-use crate::tab_glass_parts::{label_text, FG, MUTED};
+use crate::tab_glass_parts::{FG, MUTED};
 
 pub const CARD_W: f32 = 358.0;
 pub const STAGE_H: f32 = 224.0;
@@ -57,7 +58,7 @@ const fn drag(at: f32, until: f32, from: (f32, f32), to: (f32, f32)) -> Tap {
 }
 
 /// Name, one-line description and taps of each card, in page order.
-pub const CARDS: [(&str, &str, &[Tap]); 12] = [
+pub const CARDS: [(&str, &str, &[Tap]); 18] = [
     (
         "Button",
         "Swells under the pointer; bends the page behind it.",
@@ -114,9 +115,39 @@ pub const CARDS: [(&str, &str, &[Tap]); 12] = [
         &[tap(0.5, 147.0, 112.0)],
     ),
     (
+        "Dropdown Menu",
+        "Its button swells out into the menu, then folds back.",
+        &[tap(0.45, 179.0, 112.0), tap(1.45, 179.0, 88.0)],
+    ),
+    (
+        "Popover",
+        "A small surface its button unfolds into, right where it is.",
+        &[tap(0.45, 179.0, 112.0), tap(1.55, 179.0, 129.0)],
+    ),
+    (
         "Menu",
         "The button's own glass pours down into the menu.",
         &[tap(0.45, 92.0, 64.0)],
+    ),
+    (
+        "Search",
+        "Layers bud off its end as droplets; typing grows the results.",
+        &[tap(0.4, 153.0, 112.0)],
+    ),
+    (
+        "Dialog",
+        "A pane of glass rises over the page while the page dims.",
+        &[tap(0.45, 179.0, 112.0), tap(1.75, 259.0, 165.0)],
+    ),
+    (
+        "Accordion",
+        "One pill grows into a card while the others make room.",
+        &[tap(0.5, 122.0, 90.0)],
+    ),
+    (
+        "Toast",
+        "Toasts arrive from the top and pile up behind the newest.",
+        &[tap(0.4, 179.0, 150.0), tap(1.3, 179.0, 150.0)],
     ),
 ];
 
@@ -195,7 +226,7 @@ pub fn card(index: usize, demo: Div) -> Div {
                         .bg(Color::rgba_u8(0, 0, 0, 0.05))
                         .items_center()
                         .justify_center()
-                        .child(label_text("→", 13.0, FG)),
+                        .child(icon(crate::glass_icons::ARROW_RIGHT).size(15.0).color(FG)),
                 ),
         )
 }
@@ -225,6 +256,12 @@ pub fn demo(index: usize, lt: f32) -> Div {
         8 => drag::checkbox(lt),
         9 => drag::select(lt),
         10 => drag::button_group(lt),
-        _ => drag::menu(lt),
+        11 => more::dropdown_menu(lt),
+        12 => more::popover(lt),
+        13 => drag::menu(lt),
+        14 => more::search(lt),
+        15 => more::dialog(lt),
+        16 => more::accordion(lt),
+        _ => more::toast(lt),
     }
 }

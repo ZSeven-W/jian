@@ -3,6 +3,7 @@
 
 use jian_ui::prelude::*;
 
+use crate::glass_icons as ic;
 use crate::mobile_demo_cards::{caption, working_dots, CARD_W, GREEN, PILLS, STAGE_H, WHITE};
 use crate::mobile_demo_motion::{ease_in_out, lerp, ramp, spring, squash, velocity, wobble};
 use crate::tab_glass_parts::{glass, label_text, lift, BLUE, FG, MUTED};
@@ -17,7 +18,9 @@ pub fn button(lt: f32) -> Div {
         wobble(lt, 0.66, 2.6, 5.0)
     };
     let (w, h) = (108.0 * (1.0 + 0.2 * swell), 44.0 * (1.0 + 0.1 * swell));
-    glass("m-button-play", GlassStyle::regular(), w, h, h / 2.0).child(label_text("Play", 15.0, FG))
+    glass("m-button-play", GlassStyle::regular(), w, h, h / 2.0)
+        .child(icon(ic::PLAY).size(14.0).color(FG))
+        .child(label_text("Play", 15.0, FG))
 }
 
 pub fn action_button(lt: f32) -> Div {
@@ -73,7 +76,7 @@ pub fn action_button(lt: f32) -> Div {
                 .absolute()
                 .top((ch - dh) / 2.0)
                 .left(dx)
-                .child(label_text("→", 15.0, WHITE)),
+                .child(icon(ic::ARROW_RIGHT).size(16.0).color(WHITE)),
         );
     }
     let mut body = glass(
@@ -87,6 +90,9 @@ pub fn action_button(lt: f32) -> Div {
     .top((ch - body_h) / 2.0)
     .left(body_x)
     .child(label_text(label, 14.0, WHITE));
+    if done {
+        body = body.child(icon(ic::CHECK).size(15.0).color(WHITE).stroke(2.5));
+    }
     if working {
         body = body.child(working_dots(lt, WHITE));
     }
@@ -94,7 +100,13 @@ pub fn action_button(lt: f32) -> Div {
         .items_center()
         .gap(10.0)
         .child(stage.child(body))
-        .child(caption("Start over", 12.0))
+        .child(
+            h_flex()
+                .gap(6.0)
+                .items_center()
+                .child(icon(ic::ROTATE_CCW).size(12.0).color(MUTED))
+                .child(caption("Start over", 12.0)),
+        )
 }
 
 const TAB_LABELS: [&str; 4] = ["Day", "Week", "Month", "Year"];

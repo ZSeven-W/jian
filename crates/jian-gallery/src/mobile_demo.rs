@@ -144,7 +144,7 @@ fn hero(t: f32) -> Div {
                     .absolute()
                     .top(39.0 - th / 2.0)
                     .left(6.0 + travel * slid + thumb / 2.0 - tw / 2.0)
-                    .child(label_text("›", 22.0, FG)),
+                    .child(icon(crate::glass_icons::CHEVRON_RIGHT).size(20.0).color(FG)),
             )
     };
     v_flex()
