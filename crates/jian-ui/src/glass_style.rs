@@ -40,25 +40,25 @@ impl GlassStyle {
     /// The kit's default: white, frosted glass.
     pub fn regular() -> Self {
         Self {
-            frost: 8.0,
-            refraction: 16.0,
+            frost: 3.0,
+            refraction: 20.0,
             refraction_width: None,
-            dispersion: 0.3,
-            body: (white(0.5), white(0.2)),
-            sheen: 0.65,
-            rim_glow: white(0.55),
-            rim: (white(0.9), 1.5),
+            dispersion: 0.35,
+            body: (white(0.8), white(0.55)),
+            sheen: 0.55,
+            rim_glow: white(0.5),
+            rim: (white(1.0), 1.25),
         }
     }
 
     /// Clear glass: barely frosted, strongly bending.
     pub fn clear() -> Self {
         Self {
-            frost: 1.0,
-            refraction: 20.0,
+            frost: 0.0,
+            refraction: 24.0,
             refraction_width: None,
             dispersion: 0.5,
-            body: (white(0.12), white(0.03)),
+            body: (white(0.16), white(0.04)),
             sheen: 0.75,
             rim_glow: white(0.7),
             rim: (white(0.85), 1.5),
