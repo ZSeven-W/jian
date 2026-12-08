@@ -101,6 +101,19 @@ impl NavigationHistory {
     pub fn last_transition(&self) -> Option<ScreenTransitionSpec> {
         self.inner.borrow().last_transition.clone()
     }
+
+    /// The route state a history-backed [`Router::current`] reports: the top
+    /// of the stack (or `/`), the whole stack, and no params or query.
+    pub fn route_state(&self) -> RouteState {
+        let stack = self.paths();
+        let path = stack.last().cloned().unwrap_or_else(|| "/".to_owned());
+        RouteState {
+            path,
+            params: BTreeMap::new(),
+            query: BTreeMap::new(),
+            stack,
+        }
+    }
 }
 
 #[cfg(test)]

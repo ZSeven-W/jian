@@ -293,14 +293,7 @@ impl PlatformService for WeChatServiceBridge {
 
 impl Router for WeChatServiceBridge {
     fn current(&self) -> RouteState {
-        let stack = self.history.paths();
-        let path = stack.last().cloned().unwrap_or_else(|| "/".to_owned());
-        RouteState {
-            path,
-            params: BTreeMap::new(),
-            query: BTreeMap::new(),
-            stack,
-        }
+        self.history.route_state()
     }
 
     fn push(&self, path: &str) {

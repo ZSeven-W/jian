@@ -8,7 +8,6 @@
 use jian_core::action::services::router::NavigationHistory;
 use jian_core::action::services::{RouteState, Router};
 use jian_core::motion::screen_transition::ScreenTransitionSpec;
-use std::collections::BTreeMap;
 
 pub struct HistoryRouter {
     history: NavigationHistory,
@@ -34,14 +33,7 @@ impl Default for HistoryRouter {
 
 impl Router for HistoryRouter {
     fn current(&self) -> RouteState {
-        let stack = self.history.paths();
-        let path = stack.last().cloned().unwrap_or_else(|| "/".to_owned());
-        RouteState {
-            path,
-            params: BTreeMap::new(),
-            query: BTreeMap::new(),
-            stack,
-        }
+        self.history.route_state()
     }
 
     fn push(&self, path: &str) {
