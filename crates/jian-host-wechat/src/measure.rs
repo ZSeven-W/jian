@@ -3,7 +3,7 @@
 //! WASM C-ABI boundary, with deterministic fallback to `EstimateBackend`.
 
 use jian_core::layout::measure::{EstimateBackend, MeasureBackend, MeasureRequest, MeasureResult};
-use jian_core::text_wrap::is_wide;
+use jian_core::text_wrap::{is_wide, tokenize as tokenize_for_wrap};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -300,29 +300,4 @@ fn count_wrapped_lines(
         }
     }
     lines
-}
-
-fn tokenize_for_wrap(seg: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut buf = String::new();
-    let mut buf_space = false;
-    for c in seg.chars() {
-        if is_wide(c) {
-            if !buf.is_empty() {
-                tokens.push(std::mem::take(&mut buf));
-            }
-            tokens.push(c.to_string());
-            continue;
-        }
-        let is_space = c == ' ' || c == '\t';
-        if !buf.is_empty() && is_space != buf_space {
-            tokens.push(std::mem::take(&mut buf));
-        }
-        buf_space = is_space;
-        buf.push(c);
-    }
-    if !buf.is_empty() {
-        tokens.push(buf);
-    }
-    tokens
 }

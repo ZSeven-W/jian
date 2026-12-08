@@ -82,8 +82,9 @@ fn wrap_segment(seg: &str, max_cols: usize, out: &mut Vec<String>) {
 
 /// Split a `\n`-free segment into breakable tokens: each wide glyph is
 /// its own token; Latin runs and whitespace runs are grouped so words
-/// don't split mid-run.
-fn tokenize(seg: &str) -> Vec<String> {
+/// don't split mid-run. Shared by hosts that run their own width-aware
+/// greedy wrap over the same tokens.
+pub fn tokenize(seg: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut buf = String::new();
     let mut buf_space = false;
