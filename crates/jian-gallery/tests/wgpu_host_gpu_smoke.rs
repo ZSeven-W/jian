@@ -35,7 +35,9 @@ fn element_bounds(host: &WgpuWindowHost, id: &str) -> Rect {
 
 fn non_black_pixel_count(rgba8: &[u8]) -> usize {
     rgba8
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[3] > 0 && (px[0] > 18 || px[1] > 18 || px[2] > 18))
         .count()
 }
@@ -43,7 +45,7 @@ fn non_black_pixel_count(rgba8: &[u8]) -> usize {
 fn mean_luma(rgba8: &[u8]) -> f64 {
     let mut sum = 0.0f64;
     let mut count = 0usize;
-    for px in rgba8.chunks_exact(4) {
+    for px in rgba8.as_chunks::<4>().0 {
         sum += 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
         count += 1;
     }

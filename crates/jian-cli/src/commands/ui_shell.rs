@@ -146,7 +146,9 @@ pub fn run(args: &PlayerArgs) -> Result<ExitCode> {
     }
 
     let non_blank_pixels = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] != 0 || px[1] != 0 || px[2] != 0)
         .count();
     let notify_gen = host.read_entity(&op_view, OpDslView::notify_generation);

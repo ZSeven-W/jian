@@ -223,7 +223,9 @@ mod tests {
             .expect("render gallery via wgpu");
         let rgba = target.readback_rgba8(&ctx).expect("readback rgba8");
         assert!(rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0));
     }
 }

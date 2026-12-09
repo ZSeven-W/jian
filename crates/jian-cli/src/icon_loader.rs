@@ -112,7 +112,7 @@ impl AppIconLoader for FsIconLoader {
                 // 2 bytes / pixel → 4 bytes / pixel: replicate luma,
                 // preserve original alpha byte.
                 let mut out = Vec::with_capacity(buf.len() * 2);
-                for chunk in buf.chunks_exact(2) {
+                for chunk in buf.as_chunks::<2>().0 {
                     let g = chunk[0];
                     let a = chunk[1];
                     out.extend_from_slice(&[g, g, g, a]);
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(icon.height(), 4);
         assert_eq!(icon.rgba().len(), 4 * 4 * 4);
         // Every pixel red, full alpha.
-        for chunk in icon.rgba().chunks_exact(4) {
+        for chunk in icon.rgba().as_chunks::<4>().0 {
             assert_eq!(chunk, &[0xff, 0x00, 0x00, 0xff]);
         }
     }
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(icon.width(), 4);
         assert_eq!(icon.height(), 4);
         assert_eq!(icon.rgba().len(), 4 * 4 * 4);
-        for chunk in icon.rgba().chunks_exact(4) {
+        for chunk in icon.rgba().as_chunks::<4>().0 {
             assert_eq!(chunk, &[0x80, 0x80, 0x80, 0xff]);
         }
     }
@@ -418,7 +418,7 @@ mod tests {
         let loader = FsIconLoader::new(tmp.path());
         let icon = loader.load("ga.png").expect("grayscale+alpha decodes");
         assert_eq!(icon.rgba().len(), 2 * 2 * 4);
-        for chunk in icon.rgba().chunks_exact(4) {
+        for chunk in icon.rgba().as_chunks::<4>().0 {
             assert_eq!(chunk, &[0x40, 0x40, 0x40, 0x80]);
         }
     }

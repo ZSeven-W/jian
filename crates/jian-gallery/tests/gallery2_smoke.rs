@@ -79,7 +79,9 @@ fn gallery2_renders_all_tabs_and_25_kit_components_via_wgpu() {
         assert!(
             frame
                 .rgba8
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|px| px[0] > 20 || px[1] > 20 || px[2] > 20),
             "tab {tab:?} rendered blank frame"
         );
