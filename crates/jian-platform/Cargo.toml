@@ -16,7 +16,7 @@ name       = "ohos_spike_s1"
 crate-type = ["cdylib"]
 
 [dependencies]
-jian-a11y         = { path = "../jian-a11y", version = "0.1.0" }
+jian-a11y         = { path = "../jian-a11y", version = "0.1.1" }
 raw-window-handle = "0.6"
 serde             = { workspace = true }
 thiserror         = { workspace = true }

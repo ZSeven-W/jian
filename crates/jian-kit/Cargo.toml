@@ -8,10 +8,10 @@ rust-version.workspace = true
 description = "25 core GPUI-style pure-Rust UI components on jian-ui, jian-a11y, and jian-text"
 
 [dependencies]
-jian-a11y = { path = "../jian-a11y", version = "0.1.0" }
-jian-core = { path = "../jian-core", version = "0.1.0" }
-jian-text = { path = "../jian-text", version = "0.1.0" }
-jian-ui = { path = "../jian-ui", version = "0.1.0" }
-jian-widgets = { path = "../jian-widgets", version = "0.1.0" }
+jian-a11y = { path = "../jian-a11y", version = "0.1.1" }
+jian-core = { path = "../jian-core", version = "0.1.1" }
+jian-text = { path = "../jian-text", version = "0.1.1" }
+jian-ui = { path = "../jian-ui", version = "0.1.1" }
+jian-widgets = { path = "../jian-widgets", version = "0.1.1" }
 taffy = "0.5"
 thiserror.workspace = true

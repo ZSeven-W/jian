@@ -26,8 +26,8 @@ web    = []
 
 [dependencies]
 accesskit       = "0.24"
-jian-core       = { path = "../jian-core", version = "0.1.0" }
-jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.0" }
+jian-core       = { path = "../jian-core", version = "0.1.1" }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.1" }
 thiserror       = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

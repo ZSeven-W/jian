@@ -39,13 +39,13 @@ prod-asp = [
 ]
 
 [dependencies]
-jian-core        = { path = "../jian-core", version = "0.1.0" }
-jian-ops-schema  = { path = "../jian-ops-schema", version = "0.1.0" }
-jian-host-desktop = { path = "../jian-host-desktop", version = "0.1.0", optional = true, default-features = false }
-jian-ui          = { path = "../jian-ui", version = "0.1.0", optional = true }
-jian-action-surface = { path = "../jian-action-surface", version = "0.1.0", optional = true, features = ["mcp"] }
+jian-core        = { path = "../jian-core", version = "0.1.1" }
+jian-ops-schema  = { path = "../jian-ops-schema", version = "0.1.1" }
+jian-host-desktop = { path = "../jian-host-desktop", version = "0.1.1", optional = true, default-features = false }
+jian-ui          = { path = "../jian-ui", version = "0.1.1", optional = true }
+jian-action-surface = { path = "../jian-action-surface", version = "0.1.1", optional = true, features = ["mcp"] }
 # Plan 18 ASP prod mode (C4): only pulled in when `prod-asp` is on.
-jian-asp         = { path = "../jian-asp", version = "0.1.0", optional = true, default-features = false, features = ["prod-asp"] }
+jian-asp         = { path = "../jian-asp", version = "0.1.1", optional = true, default-features = false, features = ["prod-asp"] }
 clap             = { version = "4", features = ["derive"] }
 anyhow           = "1"
 serde            = { workspace = true }
@@ -64,7 +64,7 @@ png              = "0.17"
 
 [dev-dependencies]
 assert_cmd      = "2"
-jian-ui         = { path = "../jian-ui", version = "0.1.0" }
+jian-ui         = { path = "../jian-ui", version = "0.1.1" }
 predicates      = "3"
 tempfile        = "3"
 

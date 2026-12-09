@@ -24,10 +24,10 @@ textlayout = []
 debug-hooks = []
 
 [dependencies]
-jian-core = { path = "../jian-core", version = "0.1.0" }
-jian-gpu = { path = "../jian-gpu", version = "0.1.0" }
-jian-render = { path = "../jian-render", version = "0.1.0" }
-jian-text = { path = "../jian-text", version = "0.1.0" }
+jian-core = { path = "../jian-core", version = "0.1.1" }
+jian-gpu = { path = "../jian-gpu", version = "0.1.1" }
+jian-render = { path = "../jian-render", version = "0.1.1" }
+jian-text = { path = "../jian-text", version = "0.1.1" }
 async-trait = "0.1"
 futures = "0.3"
 serde_json = { workspace = true }

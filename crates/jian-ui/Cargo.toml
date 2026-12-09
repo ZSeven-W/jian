@@ -9,13 +9,13 @@ description = "GPUI-style pure-Rust UI framework for Jian, OpenPencil, and Zode 
 
 [dependencies]
 bitflags = "2.6"
-jian-a11y = { path = "../jian-a11y", version = "0.1.0" }
-jian-core = { path = "../jian-core", version = "0.1.0" }
-jian-gpu = { path = "../jian-gpu", version = "0.1.0" }
-jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.0" }
-jian-render = { path = "../jian-render", version = "0.1.0" }
-jian-text = { path = "../jian-text", version = "0.1.0" }
-jian-widgets = { path = "../jian-widgets", version = "0.1.0" }
+jian-a11y = { path = "../jian-a11y", version = "0.1.1" }
+jian-core = { path = "../jian-core", version = "0.1.1" }
+jian-gpu = { path = "../jian-gpu", version = "0.1.1" }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.1" }
+jian-render = { path = "../jian-render", version = "0.1.1" }
+jian-text = { path = "../jian-text", version = "0.1.1" }
+jian-widgets = { path = "../jian-widgets", version = "0.1.1" }
 taffy = "0.5"
 thiserror.workspace = true
 

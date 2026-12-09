@@ -8,11 +8,11 @@ authors     = { workspace = true }
 description = "Unified two-tier WGSL GPU renderer (zero compute shaders) with RenderBackend and Painter adapters."
 
 [dependencies]
-jian-core         = { path = "../jian-core", version = "0.1.0" }
-jian-widgets      = { path = "../jian-widgets", version = "0.1.0" }
-jian-gpu          = { path = "../jian-gpu", version = "0.1.0" }
-jian-text         = { path = "../jian-text", version = "0.1.0" }
-jian-ops-schema   = { path = "../jian-ops-schema", version = "0.1.0" }
+jian-core         = { path = "../jian-core", version = "0.1.1" }
+jian-widgets      = { path = "../jian-widgets", version = "0.1.1" }
+jian-gpu          = { path = "../jian-gpu", version = "0.1.1" }
+jian-text         = { path = "../jian-text", version = "0.1.1" }
+jian-ops-schema   = { path = "../jian-ops-schema", version = "0.1.1" }
 thiserror         = { workspace = true }
 bytemuck          = { version = "1.25", features = ["derive"] }
 half              = "2.7"
