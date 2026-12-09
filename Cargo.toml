@@ -1,11 +1,11 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/*", "packaging/ios-spike"]
 
 [workspace.package]
 version = "0.1.1"
 edition = "2021"
-rust-version = "1.78"
+rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/zseven-w/jian"
 authors = ["Jian contributors"]

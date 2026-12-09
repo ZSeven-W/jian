@@ -2,7 +2,7 @@
 name         = "jian-text"
 version      = { workspace = true }
 edition      = { workspace = true }
-rust-version = "1.88"
+rust-version.workspace = true
 license      = { workspace = true }
 repository   = { workspace = true }
 authors      = { workspace = true }

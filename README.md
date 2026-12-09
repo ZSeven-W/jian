@@ -11,7 +11,7 @@ hot-reloading, AI-controllable application — without a JS runtime, without a
 DOM, without an Electron tax.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Rust](https://img.shields.io/badge/rust-1.78%2B-orange.svg)
+![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
 ![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)
 ![Workspace](https://img.shields.io/badge/version-0.0.1-purple.svg)
 ![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-supported-success)

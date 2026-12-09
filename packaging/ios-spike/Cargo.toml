@@ -2,7 +2,7 @@
 name = "jian-ios-spike"
 version = "0.1.1"
 edition = "2021"
-rust-version = "1.78"
+rust-version.workspace = true
 publish = false
 
 [lib]
