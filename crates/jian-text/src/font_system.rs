@@ -352,6 +352,30 @@ impl FontSystem {
         self.context.collection.family_id(family).is_some()
     }
 
+    /// Bytes and collection index of `family`'s regular (normal style,
+    /// weight 400) face, or the closest face it has. `None` when no
+    /// registered, imported, or installed face carries that family name.
+    pub fn regular_face_data(
+        &mut self,
+        family: &str,
+    ) -> Option<(crate::icon_glyph::SharedFontData, u32)> {
+        self.sync_global_registry();
+        let context = &mut self.context;
+        let id = context.collection.family_id(family)?;
+        let info = context.collection.family(id)?;
+        let font = info
+            .match_font(
+                fontique::FontWidth::NORMAL,
+                fontique::FontStyle::Normal,
+                fontique::FontWeight::NORMAL,
+                false,
+            )
+            .or_else(|| info.default_font())?;
+        let blob = font.load(Some(&mut context.source_cache))?;
+        let (data, _id) = blob.into_raw_parts();
+        Some((data, font.index()))
+    }
+
     /// Whether system font discovery is enabled for this instance.
     pub fn system_fonts_enabled(&self) -> bool {
         self.system_fonts_enabled

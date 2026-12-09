@@ -2977,6 +2977,7 @@ name = "jian-text"
 version = "0.0.1"
 dependencies = [
  "fontique",
+ "harfrust",
  "jian-core",
  "jian-ops-schema",
  "js-sys",

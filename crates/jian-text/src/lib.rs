@@ -13,6 +13,7 @@ pub mod font_registry;
 pub mod font_stack;
 pub mod font_system;
 pub mod geometry;
+pub mod icon_glyph;
 pub mod intl_segmenter;
 pub mod layout;
 pub mod layout_freeze;
@@ -36,6 +37,11 @@ pub use font_stack::{
 };
 pub use font_system::{FontFaceInfo, FontFaceRef, FontSystem};
 pub use geometry::{JianTextField, JianTextGeometry};
+pub use icon_glyph::{
+    icon_square, parse_icon_code_point, resolve_icon_glyph, IconFontFace, IconGlyph,
+    IconGlyphLookup, IconGlyphResolver, SharedFontData, MISSING_ICON_ALPHA, MISSING_ICON_PATH,
+    MISSING_ICON_VIEWBOX,
+};
 pub use intl_segmenter::{
     is_browser_intl_segmenter_available, requires_dictionary_segmenter, IntlSegmenterBridge,
     LineBreakOpportunity, SegmentGranularity, SegmentResult, SegmenterSource, TextSegment,

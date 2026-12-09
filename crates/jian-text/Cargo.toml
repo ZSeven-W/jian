@@ -34,6 +34,9 @@ thiserror            = { workspace = true }
 parley               = { version = "0.13", default-features = false, features = ["std"] }
 fontique             = { version = "0.13", default-features = false, features = ["std"] }
 skrifa               = { version = "0.49", default-features = false, features = ["std"] }
+# Already in the tree through `parley_engine`; used directly to apply an icon
+# font's ligatures (`home` -> one Material Symbols glyph) in `icon_glyph`.
+harfrust             = { version = "0.15", default-features = false, features = ["std"] }
 zeno                 = { version = "0.3", default-features = false, features = ["std", "eval"], optional = true }
 png                  = { version = "0.18", default-features = false, optional = true }
 unicode-segmentation = "1.13"
