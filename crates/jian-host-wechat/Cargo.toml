@@ -11,8 +11,8 @@ description = "DOM-free pure-WASM Jian runtime host for WeChat Mini Program Canv
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-jian-core = { path = "../jian-core", default-features = false }
-jian-ops-schema = { path = "../jian-ops-schema" }
+jian-core = { path = "../jian-core", version = "0.1.0", default-features = false }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.0" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

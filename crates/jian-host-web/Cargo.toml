@@ -18,11 +18,11 @@ default = ["wgpu-backend"]
 wgpu-backend = []
 
 [dependencies]
-jian-core = { path = "../jian-core", default-features = false }
-jian-gpu = { path = "../jian-gpu" }
-jian-render = { path = "../jian-render" }
-jian-text = { path = "../jian-text" }
-jian-platform = { path = "../jian-platform", features = ["web-dom"] }
+jian-core = { path = "../jian-core", version = "0.1.0", default-features = false }
+jian-gpu = { path = "../jian-gpu", version = "0.1.0" }
+jian-render = { path = "../jian-render", version = "0.1.0" }
+jian-text = { path = "../jian-text", version = "0.1.0" }
+jian-platform = { path = "../jian-platform", version = "0.1.0", features = ["web-dom"] }
 thiserror = { workspace = true }
 async-trait = "0.1"
 base64 = "0.22"

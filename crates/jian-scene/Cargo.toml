@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Jian render scene: laid-out node tree, hit testing, and path geometry."
 
 [features]
 # Compile the find-visit instrumentation (otherwise #[cfg(test)]-only) so a
@@ -11,7 +13,7 @@ license.workspace = true
 test-support = []
 
 [dependencies]
-jian-core = { path = "../jian-core" }
-jian-ops-schema = { path = "../jian-ops-schema" }
+jian-core = { path = "../jian-core", version = "0.1.0" }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.0" }
 serde_json = { workspace = true }
-jian-widgets = { path = "../jian-widgets" }
+jian-widgets = { path = "../jian-widgets", version = "0.1.0" }

@@ -71,8 +71,8 @@ serde_json = { workspace = true, optional = true }
 # Selector resolver (`selector/resolve.rs`) walks the runtime
 # document tree to map a `Selector` → `Vec<NodeKey>`. Optional so
 # the no-feature build stays empty.
-jian-core       = { path = "../jian-core", optional = true }
-jian-ops-schema = { path = "../jian-ops-schema", optional = true }
+jian-core       = { path = "../jian-core", version = "0.1.0", optional = true }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.0", optional = true }
 
 # Plan 18 ASP prod mode (C4 follow-up B): Windows Named Pipe
 # transport. `windows-sys` is already in the workspace via winit /
