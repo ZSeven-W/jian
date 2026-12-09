@@ -317,7 +317,7 @@ impl CapabilityBridge {
         }
         if request
             .payload_bytes()
-            .map_or(true, |size| size > CAPABILITY_CAP)
+            .is_none_or(|size| size > CAPABILITY_CAP)
         {
             return Err("capability request payload exceeds 64 MiB".into());
         }
@@ -346,7 +346,7 @@ impl CapabilityBridge {
         }
         if request
             .payload_bytes()
-            .map_or(true, |size| size > CAPABILITY_CAP)
+            .is_none_or(|size| size > CAPABILITY_CAP)
         {
             return Err("capability request payload exceeds 64 MiB".into());
         }

@@ -153,7 +153,7 @@ impl FocusTracker {
             .nodes
             .iter()
             .filter(|n| n.tab_index >= 0)
-            .filter(|n| trap.map_or(true, |root| n.trap_root == Some(root) || n.id == root))
+            .filter(|n| trap.is_none_or(|root| n.trap_root == Some(root) || n.id == root))
             .collect();
 
         // Standard tab-order: positive tab_index ascending first, then 0 in paint order.

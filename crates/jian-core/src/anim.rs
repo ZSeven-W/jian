@@ -29,7 +29,7 @@ pub fn blink_visible(now_ms: u64, anchor_ms: u64, period_ms: u64) -> bool {
         return true;
     }
     let delta = now_ms.saturating_sub(anchor_ms);
-    (delta / period_ms) % 2 == 0
+    (delta / period_ms).is_multiple_of(2)
 }
 
 /// Return the next `now_ms` value at which [`blink_visible`] will

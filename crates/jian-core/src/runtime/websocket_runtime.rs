@@ -54,11 +54,11 @@ impl Runtime {
                 continue;
             };
             for message in messages {
-                if !self
+                if self
                     .ws_sessions
                     .borrow()
                     .get(&id)
-                    .is_some_and(|handle| handle.generation == generation)
+                    .is_none_or(|handle| handle.generation != generation)
                 {
                     break;
                 }

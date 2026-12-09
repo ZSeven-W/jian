@@ -254,7 +254,7 @@ impl WidgetStateStore {
                         .get("options")
                         .and_then(|options| options.as_array())
                         .is_some_and(|options| {
-                            value.as_ref().map_or(true, |selected| {
+                            value.as_ref().is_none_or(|selected| {
                                 options.iter().any(|option| {
                                     option.get("value").and_then(|value| value.as_str())
                                         == Some(selected)
@@ -272,7 +272,7 @@ impl WidgetStateStore {
                         .get("tabs")
                         .and_then(|tabs| tabs.as_array())
                         .is_some_and(|tabs| {
-                            active.as_ref().map_or(true, |selected| {
+                            active.as_ref().is_none_or(|selected| {
                                 tabs.iter().any(|tab| {
                                     tab.get("value").and_then(|value| value.as_str())
                                         == Some(selected)

@@ -248,7 +248,7 @@ impl Runtime {
             .and_then(|document| document.schema.state.as_ref());
         for (key, value) in &live_state {
             let runtime_born = !declared_state.contains_key(key)
-                && previously_declared.map_or(true, |previous| !previous.contains_key(key));
+                && previously_declared.is_none_or(|previous| !previous.contains_key(key));
             if runtime_born {
                 merged_state.insert(key.clone(), value.clone());
             }

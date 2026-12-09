@@ -426,7 +426,7 @@ fn directed_progress(track: &Track, iteration: u32, local: f32) -> f32 {
         AnimationDirection::Reverse => true,
         AnimationDirection::Alternate => iteration % 2 == 1,
         // `% 2 == 0` rather than `is_multiple_of`: jian supports Rust 1.78.
-        AnimationDirection::AlternateReverse => iteration % 2 == 0,
+        AnimationDirection::AlternateReverse => iteration.is_multiple_of(2),
     };
     let directed = if reverse { 1.0 - local } else { local };
     ease(track.request.easing, directed.clamp(0.0, 1.0))

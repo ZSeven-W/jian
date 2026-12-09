@@ -291,8 +291,7 @@ mod tests {
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header().unwrap();
-            let pixels: Vec<u8> = std::iter::repeat(pixel)
-                .take(width as usize * height as usize)
+            let pixels: Vec<u8> = std::iter::repeat_n(pixel, width as usize * height as usize)
                 .flatten()
                 .collect();
             writer.write_image_data(&pixels).unwrap();
@@ -407,7 +406,7 @@ mod tests {
         let icon_path = tmp.path().join("ga.png");
         // 2 bytes/pixel: luma + alpha. Use luma=0x40, alpha=0x80
         // for every pixel of a 2×2 image.
-        let pixels: Vec<u8> = std::iter::repeat([0x40, 0x80]).take(4).flatten().collect();
+        let pixels: Vec<u8> = std::iter::repeat_n([0x40, 0x80], 4).flatten().collect();
         write_png(
             &icon_path,
             2,
