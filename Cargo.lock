@@ -2981,6 +2981,7 @@ dependencies = [
  "jian-core",
  "jian-ops-schema",
  "js-sys",
+ "parlance",
  "parley",
  "png 0.18.1",
  "serde",
