@@ -128,7 +128,11 @@ fn cpu_frame_validates_buffer_stride_length_and_overflow_before_selecting_mode()
         JianStatus::Ok
     );
     for row in output.chunks_exact(stride) {
-        assert!(row[..16].chunks_exact(4).all(|pixel| pixel == [255; 4]));
+        assert!(row[..16]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [255; 4]));
         assert_eq!(&row[16..], &[0x7f; 4]);
     }
 
