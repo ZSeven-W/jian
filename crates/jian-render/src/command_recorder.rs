@@ -328,7 +328,7 @@ fn append_non_text_draw_op(scene: &mut RenderScene, op: &DrawOp) {
                 rect: RectF::from_jian(*rect),
                 radii: CornerRadii::from_jian(*radii),
                 fill: QuadFill::LinearGradient(LinearGradientDef {
-                    angle_deg: gradient.angle_deg,
+                    angle_deg: gradient.screen_angle_deg(),
                     stops,
                     opacity: gradient.opacity,
                 }),

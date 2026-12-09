@@ -17,9 +17,9 @@ pub mod widget_style;
 
 pub use commands::{affine_to_array, paint_scene_commands, RenderCommand, ScenePaintCommand};
 pub use paint::{
-    BorderRadii, DrawOp, GradientStop, ImageSource, LinearGradient, MeshGradient, Paint,
-    PathCommand, RadialGradient, ShaderSpec, ShaderUniform, ShadowSpec, StrokeOp, TextAlign,
-    TextRun,
+    op_angle_to_screen_deg, BorderRadii, DrawOp, GradientStop, ImageSource, LinearGradient,
+    MeshGradient, Paint, PathCommand, RadialGradient, ShaderSpec, ShaderUniform, ShadowSpec,
+    StrokeOp, TextAlign, TextRun,
 };
 pub use scene::WidgetRenderCtx;
 pub use scene::{collect_draws, collect_draws_with_state, collect_rich_draws_with_state};

@@ -149,13 +149,35 @@ pub struct GradientStop {
     pub color: Color,
 }
 
-/// Gradient fill description — a linear sweep across the target rect
-/// at `angle_deg` (0° = left-to-right, 90° = top-to-bottom).
+/// Gradient fill description — a linear sweep across the target rect.
+///
+/// `angle_deg` is the canonical `.op` angle, carried as authored:
+/// 0° = bottom→top, 90° = left→right, 180° = top→bottom (CSS
+/// `linear-gradient` convention). Paint backends that take a screen
+/// angle convert through [`LinearGradient::screen_angle_deg`]; hosts
+/// that forward the `.op` angle (the WeChat canvas protocol) send it
+/// unchanged.
 #[derive(Debug, Clone)]
 pub struct LinearGradient {
     pub angle_deg: f32,
     pub stops: Vec<GradientStop>,
     pub opacity: f32,
+}
+
+impl LinearGradient {
+    /// The gradient direction as a screen angle (0° = left→right,
+    /// 90° = top→bottom, y down), the convention of `jian-render` and
+    /// of the widget `Painter` gradient calls.
+    pub fn screen_angle_deg(&self) -> f32 {
+        op_angle_to_screen_deg(self.angle_deg)
+    }
+}
+
+/// Convert a canonical `.op` linear-gradient angle (0° = bottom→top,
+/// 90° = left→right) into a screen angle (0° = left→right, 90° =
+/// top→bottom).
+pub fn op_angle_to_screen_deg(op_angle_deg: f32) -> f32 {
+    op_angle_deg - 90.0
 }
 
 /// Radial gradient description.

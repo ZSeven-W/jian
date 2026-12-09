@@ -99,7 +99,8 @@ fn offscreen_renderer_draw_ops_and_validation() {
             rect: rect(80.0, 8.0, 64.0, 44.0),
             radii: BorderRadii::uniform(6.0),
             gradient: LinearGradient {
-                angle_deg: 0.0,
+                // Canonical `.op` angle: 90° runs left → right.
+                angle_deg: 90.0,
                 stops: vec![
                     GradientStop {
                         offset: 0.0,

@@ -156,7 +156,7 @@ fn paint_draw_op(painter: &mut dyn Painter, op: &DrawOp) {
                 wrect,
                 r,
                 &stops,
-                gradient.angle_deg,
+                gradient.screen_angle_deg(),
                 gradient.opacity,
             );
             if let Some(st) = stroke {
