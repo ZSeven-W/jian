@@ -298,11 +298,44 @@ fn paint_draw_op(painter: &mut dyn Painter, op: &DrawOp) {
                 }
             }
         }
-        DrawOp::Icon { rect, color, .. } => {
-            let wrect = to_widget_rect(*rect);
-            painter.fill_round_rect(wrect, 2.0, to_widget_color(*color, 1.0));
-        }
+        DrawOp::Icon {
+            rect,
+            name,
+            family,
+            color,
+        } => paint_icon(painter, *rect, name, family.as_deref(), *color),
     }
+}
+
+/// Icon fonts paint their resolved glyph (or the dimmed "missing icon" box
+/// when the family or glyph is unavailable); SVG-catalog families keep the
+/// rounded-square stand-in.
+fn paint_icon(
+    painter: &mut dyn Painter,
+    rect: jian_core::geometry::Rect,
+    name: &str,
+    family: Option<&str>,
+    color: jian_core::scene::Color,
+) {
+    let wrect = to_widget_rect(rect);
+    if jian_ops_schema::node::icon_font::is_svg_catalog_icon_family(family) {
+        painter.fill_round_rect(wrect, 2.0, to_widget_color(color, 1.0));
+        return;
+    }
+    let (x, y, side) =
+        jian_text::icon_square(wrect.origin.x, wrect.origin.y, wrect.size.x, wrect.size.y);
+    if side <= 0.0 {
+        return;
+    }
+    let lookup = jian_text::resolve_icon_glyph(family.unwrap_or_default(), name);
+    let (d, viewbox, alpha) = lookup.paint_path();
+    painter.fill_svg_path(
+        d,
+        Point2D::new(x, y),
+        side,
+        viewbox,
+        to_widget_color(color, alpha),
+    );
 }
 
 fn paint_stroke(
