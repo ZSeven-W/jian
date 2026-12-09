@@ -1,6 +1,6 @@
 {
   "name": "@zseven-w/jian-web",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "CanvasKit web host for Jian documents",
   "license": "MIT",
