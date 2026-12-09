@@ -69,6 +69,10 @@ jobs:
           New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" `
             -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
       - uses: actions/checkout@v4
+        with:
+          # A manual dispatch rebuilds an existing tag with this (current)
+          # workflow, so a tag cut before a runner fix can still ship assets.
+          ref: ${{ github.event_name != 'workflow_dispatch' && github.ref || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) }}
       # Linux native libs required for system font discovery (fontique).
       - if: runner.os == 'Linux'
         run: |
@@ -136,7 +140,7 @@ jobs:
   release:
     name: publish release assets
     needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -146,7 +150,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="${GITHUB_REF#refs/tags/}"
+          else
+            v="${{ inputs.version }}"
+            tag="v${v#v}"
+          fi
           # Idempotent create — `gh release create` errors when the
           # release already exists, so probe first. Without this step
           # `gh release upload` fails the moment the workflow runs
