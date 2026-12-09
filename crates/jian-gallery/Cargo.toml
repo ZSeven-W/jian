@@ -13,14 +13,14 @@ default = ["desktop"]
 desktop = ["dep:winit"]
 
 [dependencies]
-jian-a11y       = { path = "../jian-a11y", version = "0.1.1" }
-jian-core       = { path = "../jian-core", version = "0.1.1" }
-jian-gpu        = { path = "../jian-gpu", version = "0.1.1" }
-jian-kit        = { path = "../jian-kit", version = "0.1.1" }
-jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.1" }
-jian-render     = { path = "../jian-render", version = "0.1.1" }
-jian-ui         = { path = "../jian-ui", version = "0.1.1" }
-jian-widgets    = { path = "../jian-widgets", version = "0.1.1" }
+jian-a11y       = { path = "../jian-a11y", version = "0.1.2" }
+jian-core       = { path = "../jian-core", version = "0.1.2" }
+jian-gpu        = { path = "../jian-gpu", version = "0.1.2" }
+jian-kit        = { path = "../jian-kit", version = "0.1.2" }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.2" }
+jian-render     = { path = "../jian-render", version = "0.1.2" }
+jian-ui         = { path = "../jian-ui", version = "0.1.2" }
+jian-widgets    = { path = "../jian-widgets", version = "0.1.2" }
 serde_json      = { workspace = true }
 thiserror       = { workspace = true }
 

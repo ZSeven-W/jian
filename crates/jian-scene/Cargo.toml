@@ -13,7 +13,7 @@ description = "Jian render scene: laid-out node tree, hit testing, and path geom
 test-support = []
 
 [dependencies]
-jian-core = { path = "../jian-core", version = "0.1.1" }
-jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.1" }
+jian-core = { path = "../jian-core", version = "0.1.2" }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.2" }
 serde_json = { workspace = true }
-jian-widgets = { path = "../jian-widgets", version = "0.1.1" }
+jian-widgets = { path = "../jian-widgets", version = "0.1.2" }
