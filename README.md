@@ -147,24 +147,34 @@ drift gate pins the estimate path against it on every CI run.
 ## 🚀 Quick Start
 
 ```bash
-# 1. clone + build
-git clone https://github.com/zseven-w/jian && cd jian
-cargo build --release
+# 1. install the CLI from crates.io (Rust 1.90+)
+cargo install jian --locked
 
-# 2. scaffold
-cargo run -p jian -- new my-app && cd my-app
+# 2. scaffold (templates: counter, form, wechat)
+jian new my-app && cd my-app
 
 # 3. validate a document
-cargo run -p jian -- check app.op
+jian check app.op
 
 # 4. run it in a real window
-cargo run -p jian -- player app.op
+jian player app.op
 
 # 5. author loop — hot-reload on every save, runtime state survives
-cargo run -p jian -- dev app.op
+jian dev app.op
 
 # 6. AI in the loop — same as `dev`, plus stdio MCP for tools/list + tools/call
-cargo run -p jian --features mcp -- dev app.op --mcp
+#    (needs the `mcp` feature: cargo install jian --locked --features mcp)
+jian dev app.op --mcp
+```
+
+Working from a clone instead: `git clone https://github.com/zseven-w/jian`,
+then replace `jian` with `cargo run -p jian --` in the commands above.
+
+Depending on the crates from your own project:
+
+```toml
+[dependencies]
+jian-core = "0.1"
 ```
 
 Embedding the runtime directly:
