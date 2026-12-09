@@ -9,5 +9,5 @@ authors      = { workspace = true }
 description  = "Cross-platform shadcn-style widget library painting through the Painter trait"
 
 [dependencies]
-jian-core = { path = "../jian-core", version = "0.0.1" }
+jian-core = { path = "../jian-core", version = "0.1.0" }
 glam      = { version = "0.29", default-features = false, features = ["std"] }

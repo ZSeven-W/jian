@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "packaging/ios-spike"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.78"
 license = "MIT"
