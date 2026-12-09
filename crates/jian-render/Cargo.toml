@@ -12,6 +12,7 @@ jian-core         = { path = "../jian-core" }
 jian-widgets      = { path = "../jian-widgets" }
 jian-gpu          = { path = "../jian-gpu" }
 jian-text         = { path = "../jian-text" }
+jian-ops-schema   = { path = "../jian-ops-schema" }
 thiserror         = { workspace = true }
 bytemuck          = { version = "1.25", features = ["derive"] }
 half              = "2.7"
@@ -21,6 +22,3 @@ lyon_tessellation = "1.0"
 naga              = { version = "29", features = ["wgsl-in", "glsl-in", "wgsl-out"] }
 image             = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 base64            = "0.22"
-
-[dev-dependencies]
-jian-ops-schema   = { path = "../jian-ops-schema" }

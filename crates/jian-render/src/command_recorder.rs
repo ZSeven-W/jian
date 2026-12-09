@@ -17,7 +17,7 @@ use jian_core::render::{
 use jian_core::Runtime;
 
 use crate::image_cache::GpuImageCache;
-use crate::path_cache::parse_svg_path_in_rect;
+use crate::path_cache::{parse_svg_path_in_rect, parse_svg_path_scaled};
 use crate::scene::RenderScene;
 use crate::text_engine::JianTextEngine;
 use crate::text_fallback::TextRasterizer;
@@ -430,14 +430,14 @@ fn append_non_text_draw_op(scene: &mut RenderScene, op: &DrawOp) {
         DrawOp::Icon {
             rect,
             name,
-            family: _,
+            family,
             color,
         } => {
             let r = RectF::from_jian(*rect);
-            if let Ok(segments) = parse_svg_path_in_rect(icon_fallback_svg(name), r) {
+            if let Some((segments, alpha)) = icon_segments(r, name, family.as_deref()) {
                 scene.push_path(VectorPathPrimitive {
                     segments,
-                    fill: QuadFill::Solid(Color4::from_jian_color(*color)),
+                    fill: QuadFill::Solid(Color4::from_jian_color(*color).with_opacity(alpha)),
                     fill_rule: FillRule::NonZero,
                     stroke: None,
                     opacity: 1.0,
@@ -518,6 +518,28 @@ fn resolve_image_source(source: &ImageSource) -> (String, Option<Arc<Vec<u8>>>) 
     }
 }
 
+/// Path segments (and an alpha multiplier) for an `icon_font` node.
+///
+/// Icon *fonts* (any family outside the SVG catalogs, e.g. Material
+/// Symbols) resolve `name` through the font's ligature / code point tables
+/// and paint the real glyph; when the family or glyph is unavailable they
+/// paint the dimmed "missing icon" box instead of nothing. Catalog families
+/// (lucide, feather) keep the stub glyphs below.
+fn icon_segments(rect: RectF, name: &str, family: Option<&str>) -> Option<(Vec<PathSeg>, f32)> {
+    let (x, y, side) = jian_text::icon_square(rect.x, rect.y, rect.w, rect.h);
+    if side <= 0.0 {
+        return None;
+    }
+    if jian_ops_schema::node::icon_font::is_svg_catalog_icon_family(family) {
+        let segments = parse_svg_path_in_rect(icon_fallback_svg(name), rect).ok()?;
+        return Some((segments, 1.0));
+    }
+    let lookup = jian_text::resolve_icon_glyph(family.unwrap_or_default(), name);
+    let (d, viewbox, alpha) = lookup.paint_path();
+    let segments = parse_svg_path_scaled(d, [x, y], side, viewbox).ok()?;
+    Some((segments, alpha))
+}
+
 fn icon_fallback_svg(name: &str) -> &'static str {
     match name {
         "check" => "M3 12 L9 18 L21 6 L19 4 L9 14 L5 10 Z",
@@ -558,5 +580,84 @@ mod tests {
         recorder.end_frame(&mut ());
 
         assert!(scene.ops.len() >= 4);
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    const FIXTURE: &[u8] = include_bytes!("../../jian-text/tests/fixtures/icon_ligature_test.ttf");
+
+    fn bounds(segments: &[PathSeg]) -> (f32, f32, f32, f32) {
+        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut add = |[x, y]: [f32; 2]| {
+            b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+        };
+        for seg in segments {
+            match *seg {
+                PathSeg::MoveTo(p) | PathSeg::LineTo(p) => add(p),
+                PathSeg::QuadTo(c, p) => {
+                    add(c);
+                    add(p);
+                }
+                PathSeg::CubicTo(c0, c1, p) => {
+                    add(c0);
+                    add(c1);
+                    add(p);
+                }
+                PathSeg::Close => {}
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn icon_font_glyph_scales_into_the_node_square() {
+        jian_text::register_imported_font(FIXTURE.to_vec()).expect("register fixture");
+        let rect = RectF {
+            x: 10.0,
+            y: 20.0,
+            w: 48.0,
+            h: 24.0,
+        };
+        let (segments, alpha) =
+            icon_segments(rect, "home", Some("Jian Icon Test")).expect("home glyph");
+        assert_eq!(alpha, 1.0);
+        // 24px square centred in the 48×24 box (x 22..46); the fixture's
+        // house spans 80..880 of a 960 em, i.e. 2..22 px of the square.
+        let (x0, y0, x1, y1) = bounds(&segments);
+        assert!(
+            (x0 - 24.0).abs() < 0.01 && (x1 - 44.0).abs() < 0.01,
+            "{x0}..{x1}"
+        );
+        assert!(
+            (y0 - 22.0).abs() < 0.01 && (y1 - 42.0).abs() < 0.01,
+            "{y0}..{y1}"
+        );
+    }
+
+    #[test]
+    fn unavailable_icon_fonts_paint_the_missing_icon_box() {
+        let rect = RectF {
+            x: 0.0,
+            y: 0.0,
+            w: 24.0,
+            h: 24.0,
+        };
+        for (name, family) in [
+            ("home", "Jian Icon Font Not Installed"),
+            ("no_such_icon", "Jian Icon Test"),
+        ] {
+            if family == "Jian Icon Test" {
+                jian_text::register_imported_font(FIXTURE.to_vec()).expect("register fixture");
+            }
+            let (segments, alpha) = icon_segments(rect, name, Some(family)).expect("fallback");
+            assert_eq!(alpha, jian_text::MISSING_ICON_ALPHA, "{family}");
+            assert_eq!(bounds(&segments), (3.0, 3.0, 21.0, 21.0), "{family}");
+        }
+        // Catalog families keep their stub glyphs at full strength.
+        let (_, alpha) = icon_segments(rect, "check", Some("lucide")).expect("stub");
+        assert_eq!(alpha, 1.0);
     }
 }
