@@ -40,14 +40,14 @@ menus = ["dep:muda"]
 mcp = ["dep:jian-action-surface"]
 
 [dependencies]
-jian-core       = { path = "../jian-core", version = "0.1.3" }
-jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.3" }
-jian-gpu        = { path = "../jian-gpu", version = "0.1.3" }
-jian-render     = { path = "../jian-render", version = "0.1.3" }
-jian-text       = { path = "../jian-text", version = "0.1.3" }
+jian-core       = { path = "../jian-core", version = "0.1.4" }
+jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.4" }
+jian-gpu        = { path = "../jian-gpu", version = "0.1.4" }
+jian-render     = { path = "../jian-render", version = "0.1.4" }
+jian-text       = { path = "../jian-text", version = "0.1.4" }
 thiserror       = { workspace = true }
-jian-action-surface = { path = "../jian-action-surface", version = "0.1.3", optional = true, features = ["mcp"] }
-jian-asp        = { path = "../jian-asp", version = "0.1.3", optional = true, default-features = false }
+jian-action-surface = { path = "../jian-action-surface", version = "0.1.4", optional = true, features = ["mcp"] }
+jian-asp        = { path = "../jian-asp", version = "0.1.4", optional = true, default-features = false }
 winit           = "0.30"
 async-trait     = "0.1"
 serde           = { workspace = true }
