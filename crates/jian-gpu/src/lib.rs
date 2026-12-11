@@ -6,6 +6,7 @@
 //! non-linear sRGB byte formats (`Bgra8Unorm` / `Rgba8Unorm`, NEVER `*-Srgb`),
 //! with Premultiplied Alpha blending in sRGB Gamma space.
 
+mod adapter_select;
 pub mod backend;
 pub mod context;
 mod device_hooks;
