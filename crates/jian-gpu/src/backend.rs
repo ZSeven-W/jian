@@ -98,9 +98,11 @@ impl PlatformKind {
 /// Configuration for creating a [`crate::GpuContext`].
 #[derive(Debug, Clone)]
 pub struct GpuConfig {
-    /// Override `wgpu::Backends`. `None` uses [`PlatformKind::current`].
+    /// Override `wgpu::Backends`. `None` uses the `WGPU_BACKEND` environment
+    /// variable when set, else [`PlatformKind::current`].
     pub backends: Option<wgpu::Backends>,
-    /// Power preference when multiple hardware adapters exist.
+    /// Power preference when multiple hardware adapters exist
+    /// (`WGPU_POWER_PREF` overrides it at selection time).
     pub power_preference: wgpu::PowerPreference,
     /// Require a software fallback adapter (e.g. Windows WARP, Linux lavapipe).
     pub force_fallback_adapter: bool,
@@ -144,6 +146,7 @@ impl GpuConfig {
         let platform = PlatformKind::current();
         let primary = self
             .backends
+            .or_else(wgpu::Backends::from_env)
             .unwrap_or_else(|| platform.preferred_backends());
         let mut attempts = Vec::new();
         if self.force_fallback_adapter {
