@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use jian_gpu::{GpuContext, OffscreenTarget};
+use jian_gpu::{wgpu, GpuContext, OffscreenTarget};
 
 use crate::error::RenderError;
 use crate::renderer::GpuRenderer;
@@ -21,7 +21,12 @@ use crate::scene::{LayerRender, RenderScene, SceneOp};
 const MAX_CACHED_LAYERS: usize = 2;
 
 /// Frames a layer may go undrawn before it is released.
-const MAX_IDLE_FRAMES: u64 = 600;
+const MAX_IDLE_FRAMES: u64 = 240;
+
+/// Frames without a layer build before the multisampled build target is
+/// released. It is the large allocation (MSAA color + depth/stencil); the
+/// resident layers keep only their resolved RGBA texture.
+const SCRATCH_IDLE_FRAMES: u64 = 120;
 
 const IMAGE_KEY_PREFIX: &str = "\u{1}jian-cached-layer:";
 
@@ -34,15 +39,28 @@ fn parse_cached_layer_image_key(image_key: &str) -> Option<u64> {
     u64::from_str_radix(image_key.strip_prefix(IMAGE_KEY_PREFIX)?, 16).ok()
 }
 
+struct LayerTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
 struct CachedLayer {
-    target: OffscreenTarget,
+    texture: LayerTexture,
     last_used_frame: u64,
 }
 
-/// Persistent layer targets owned by [`GpuRenderer`].
+/// Persistent layer textures owned by [`GpuRenderer`].
 #[derive(Default)]
 pub(crate) struct CachedLayerStore {
     layers: HashMap<u64, CachedLayer>,
+    /// Multisampled target layers render into before their resolve is
+    /// copied out; reused while consecutive builds keep the same size.
+    scratch: Option<OffscreenTarget>,
+    last_build_frame: u64,
+    /// An evicted layer's texture, recycled by the next same-sized build.
+    spare: Option<LayerTexture>,
     frame: u64,
     /// Set while a layer's own scene renders, so that nested pass neither
     /// builds layers nor ages the store.
@@ -68,7 +86,10 @@ impl GpuRenderer {
         for key in self.cached_layers.keys() {
             self.image_cache.release(&cached_layer_image_key(key));
         }
-        self.cached_layers.layers.clear();
+        self.cached_layers = CachedLayerStore {
+            frame: self.cached_layers.frame,
+            ..CachedLayerStore::default()
+        };
     }
 
     /// Build the layers `scene` records and age out the ones it no longer
@@ -90,11 +111,12 @@ impl GpuRenderer {
                     self.cached_layers.building = true;
                     let built = self.build_cached_layer(ctx, layer);
                     self.cached_layers.building = false;
-                    let target = built?;
+                    let texture = built?;
+                    self.cached_layers.last_build_frame = frame;
                     self.cached_layers.layers.insert(
                         layer.key,
                         CachedLayer {
-                            target,
+                            texture,
                             last_used_frame: frame,
                         },
                     );
@@ -109,7 +131,14 @@ impl GpuRenderer {
                 _ => {}
             }
         }
-        if !self.cached_layers.layers.is_empty() {
+        let store = &mut self.cached_layers;
+        if store.scratch.is_some()
+            && frame.wrapping_sub(store.last_build_frame) > SCRATCH_IDLE_FRAMES
+        {
+            store.scratch = None;
+            store.spare = None;
+        }
+        if !store.layers.is_empty() {
             self.evict_cached_layers(frame);
         }
         Ok(())
@@ -119,30 +148,86 @@ impl GpuRenderer {
         &mut self,
         ctx: &GpuContext,
         layer: &LayerRender,
-    ) -> Result<OffscreenTarget, RenderError> {
-        let reuse = self
-            .cached_layers
-            .layers
-            .remove(&layer.key)
-            .map(|cached| cached.target)
-            .filter(|target| {
-                target.width() == layer.width_px
-                    && target.height() == layer.height_px
-                    && target.device_epoch() == ctx.device_epoch()
-            });
-        let target = match reuse {
+    ) -> Result<LayerTexture, RenderError> {
+        let (width, height) = (layer.width_px, layer.height_px);
+        let scratch = match self.cached_layers.scratch.take().filter(|target| {
+            target.width() == width
+                && target.height() == height
+                && target.device_epoch() == ctx.device_epoch()
+        }) {
             Some(target) => target,
-            None => OffscreenTarget::new(ctx, layer.width_px, layer.height_px)?,
+            None => OffscreenTarget::new(ctx, width, height)?,
         };
-        self.render_to_offscreen(ctx, &target, &layer.scene)?;
+        let rendered = self.render_to_offscreen(ctx, &scratch, &layer.scene);
+        let texture = rendered.map(|()| self.resolve_layer_texture(ctx, &scratch, width, height));
+        self.cached_layers.scratch = Some(scratch);
+        let texture = texture?;
         self.image_cache.insert_external(
             cached_layer_image_key(layer.key),
-            target.color_texture().clone(),
-            target.color_view().clone(),
-            layer.width_px,
-            layer.height_px,
+            texture.texture.clone(),
+            texture.view.clone(),
+            width,
+            height,
         );
-        Ok(target)
+        Ok(texture)
+    }
+
+    /// Copy the scratch target's resolved color into a texture of its own,
+    /// recycling the spare one when it has the same size.
+    fn resolve_layer_texture(
+        &mut self,
+        ctx: &GpuContext,
+        scratch: &OffscreenTarget,
+        width: u32,
+        height: u32,
+    ) -> LayerTexture {
+        let texture = match self
+            .cached_layers
+            .spare
+            .take()
+            .filter(|spare| spare.width == width && spare.height == height)
+        {
+            Some(spare) => spare,
+            None => {
+                let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
+                    label: Some("jian-render-cached-layer"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: scratch.color_texture().format(),
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                LayerTexture {
+                    texture,
+                    view,
+                    width,
+                    height,
+                }
+            }
+        };
+        let mut encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("jian-render-cached-layer-copy"),
+            });
+        encoder.copy_texture_to_texture(
+            scratch.color_texture().as_image_copy(),
+            texture.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        ctx.queue().submit([encoder.finish()]);
+        texture
     }
 
     fn evict_cached_layers(&mut self, frame: u64) {
@@ -156,7 +241,11 @@ impl GpuRenderer {
         for (index, (last_used, key)) in by_age.into_iter().enumerate() {
             let idle = frame.wrapping_sub(last_used) > MAX_IDLE_FRAMES;
             if index >= MAX_CACHED_LAYERS || idle {
-                store.layers.remove(&key);
+                if let Some(evicted) = store.layers.remove(&key) {
+                    if !idle && store.scratch.is_some() {
+                        store.spare = Some(evicted.texture);
+                    }
+                }
                 self.image_cache.release(&cached_layer_image_key(key));
             }
         }
