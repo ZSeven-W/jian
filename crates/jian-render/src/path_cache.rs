@@ -20,9 +20,13 @@ use lyon_tessellation::{
 use crate::error::RenderError;
 use crate::path_aa_fringe::{build_aa_fringe_mesh, plain_path_vertices};
 use crate::pipeline_types::PathVertex;
+use crate::two_gen_cache::TwoGenCache;
 use crate::types::{CornerRadii, FillRule, PathSeg, RectF, StrokeCap, StrokeJoin, StrokeStyle};
 
-const MAX_CACHED_MESHES: usize = 1024;
+/// Resident mesh count at which [`PathMeshCache`] starts evicting. Eviction
+/// only drops meshes the current frame has not touched, so a frame whose
+/// working set exceeds this still never re-tessellates its own paths.
+const MAX_CACHED_MESHES: usize = 8192;
 
 /// Tessellated 2D triangle mesh in path-local coordinates.
 #[derive(Debug, Clone)]
@@ -272,14 +276,12 @@ impl PathMeshCache {
 
     fn insert_mesh(&mut self, key: MeshCacheKey, mesh: PathMesh) {
         if self.entries.len() >= MAX_CACHED_MESHES {
-            if let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, m)| m.last_used_frame)
-                .map(|(k, _)| *k)
-            {
-                self.entries.remove(&oldest);
-            }
+            // Batch-evict everything older than the current frame in one
+            // pass. A per-insert "drop the single oldest" scan was O(n) per
+            // miss, and once the working set outgrew the cap it evicted
+            // meshes the same frame was about to reuse.
+            let frame = self.frame_counter;
+            self.entries.retain(|_, m| m.last_used_frame == frame);
         }
         self.entries.insert(key, mesh);
     }
@@ -291,13 +293,13 @@ pub fn parse_svg_path(d: &str) -> Result<Vec<PathSeg>, RenderError> {
     Ok(bez_path_to_segments(&bez))
 }
 
-const MAX_CACHED_SVG_PATHS: usize = 2048;
+const MAX_CACHED_SVG_PATHS: usize = 8192;
 
-type SvgPathCacheMap = HashMap<(String, u32, u32), Arc<Vec<PathSeg>>>;
+type SvgPathCacheMap = TwoGenCache<(String, u32, u32), Arc<Vec<PathSeg>>>;
 
 fn svg_path_cache() -> &'static Mutex<SvgPathCacheMap> {
     static CACHE: OnceLock<Mutex<SvgPathCacheMap>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    CACHE.get_or_init(|| Mutex::new(TwoGenCache::new(MAX_CACHED_SVG_PATHS)))
 }
 
 /// Parse an SVG `d` path and scale it at origin `[0.0, 0.0]` with `size / viewbox`,
@@ -309,16 +311,13 @@ pub fn parse_svg_path_scaled_cached(
     viewbox: f32,
 ) -> Result<Arc<Vec<PathSeg>>, RenderError> {
     let key = (d.to_owned(), size.to_bits(), viewbox.to_bits());
-    if let Ok(guard) = svg_path_cache().lock() {
+    if let Ok(mut guard) = svg_path_cache().lock() {
         if let Some(hit) = guard.get(&key) {
-            return Ok(Arc::clone(hit));
+            return Ok(hit);
         }
     }
     let segs = Arc::new(parse_svg_path_scaled(d, [0.0, 0.0], size, viewbox)?);
     if let Ok(mut guard) = svg_path_cache().lock() {
-        if guard.len() >= MAX_CACHED_SVG_PATHS {
-            guard.clear();
-        }
         guard.insert(key, Arc::clone(&segs));
     }
     Ok(segs)

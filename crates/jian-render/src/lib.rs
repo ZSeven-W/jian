@@ -48,6 +48,7 @@ pub mod tables;
 pub mod text_engine;
 mod text_engine_cache;
 pub mod text_fallback;
+mod two_gen_cache;
 pub mod types;
 
 pub use atlas::{AtlasEntry, GlyphAndIconAtlas};

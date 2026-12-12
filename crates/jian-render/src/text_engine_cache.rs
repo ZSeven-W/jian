@@ -4,7 +4,6 @@
 //! are shared across draw origins, colors, baseline modes, and HiDPI scales.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use jian_core::layout::measure::{FontStyleKind, StyledRun};
@@ -12,9 +11,14 @@ use jian_core::render::TextAlign as CoreTextAlign;
 use jian_text::{FontFaceRef, ShapedLayout};
 use jian_widgets::TextMetrics;
 
-pub(crate) const MAX_CACHED_GLYPHS: usize = 8192;
-pub(crate) const MAX_CACHED_SHAPES: usize = 4096;
-pub(crate) const MAX_CACHED_MEASURES: usize = 4096;
+use crate::two_gen_cache::TwoGenCache;
+
+// Per-generation caps for the two-generation caches below. A zoomed-out
+// page of a large document keeps tens of thousands of text runs on screen,
+// so these sit well above a single frame's typical working set.
+pub(crate) const MAX_CACHED_GLYPHS: usize = 16_384;
+pub(crate) const MAX_CACHED_SHAPES: usize = 32_768;
+pub(crate) const MAX_CACHED_MEASURES: usize = 32_768;
 
 pub(crate) struct CachedShapedRun {
     pub run_idx: usize,
@@ -56,9 +60,9 @@ impl CachedShapedParagraph {
 
 pub(crate) struct MeasureCaches {
     pub font_gen: u64,
-    pub width_cache: HashMap<u64, f32>,
-    pub metrics_cache: HashMap<u64, TextMetrics>,
-    pub baseline_cache: HashMap<u64, f32>,
+    pub width_cache: TwoGenCache<u64, f32>,
+    pub metrics_cache: TwoGenCache<u64, TextMetrics>,
+    pub baseline_cache: TwoGenCache<u64, f32>,
     pub hits: u64,
 }
 
@@ -66,9 +70,9 @@ impl MeasureCaches {
     pub(crate) fn new(font_gen: u64) -> Self {
         Self {
             font_gen,
-            width_cache: HashMap::new(),
-            metrics_cache: HashMap::new(),
-            baseline_cache: HashMap::new(),
+            width_cache: TwoGenCache::new(MAX_CACHED_MEASURES),
+            metrics_cache: TwoGenCache::new(MAX_CACHED_MEASURES),
+            baseline_cache: TwoGenCache::new(MAX_CACHED_MEASURES),
             hits: 0,
         }
     }

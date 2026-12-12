@@ -7,7 +7,6 @@
 //! - `Rgba8Unorm` color emoji bitmaps (`COLR`/`CPAL`, `sbix`, `CBDT`)
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
@@ -21,9 +20,10 @@ use jian_widgets::{TextBaselineRequest, TextMetrics};
 
 use crate::text_engine_cache::{
     hash_measure_key, hash_shape_key, CachedShapedParagraph, MeasureCaches, MAX_CACHED_GLYPHS,
-    MAX_CACHED_MEASURES, MAX_CACHED_SHAPES,
+    MAX_CACHED_SHAPES,
 };
 use crate::text_fallback::TextRasterizer;
+use crate::two_gen_cache::TwoGenCache;
 use crate::types::{AtlasSpritePrimitive, AtlasUpload, Color4, RectF, SpriteFormat};
 
 #[derive(Clone)]
@@ -41,8 +41,8 @@ struct TextEngineInner {
     shaper: TextShaper,
     rasterizer: GlyphRasterizer,
     font_gen: u64,
-    shape_cache: HashMap<u64, Arc<CachedShapedParagraph>>,
-    glyph_cache: HashMap<u64, Option<CachedRasterGlyph>>,
+    shape_cache: TwoGenCache<u64, Arc<CachedShapedParagraph>>,
+    glyph_cache: TwoGenCache<u64, Option<CachedRasterGlyph>>,
     shape_hits: u64,
 }
 
@@ -83,8 +83,8 @@ impl JianTextEngine {
                 shaper: TextShaper::new(),
                 rasterizer: GlyphRasterizer::new(),
                 font_gen,
-                shape_cache: HashMap::new(),
-                glyph_cache: HashMap::new(),
+                shape_cache: TwoGenCache::new(MAX_CACHED_SHAPES),
+                glyph_cache: TwoGenCache::new(MAX_CACHED_GLYPHS),
                 shape_hits: 0,
             }),
             measure: Mutex::new(JianMeasure::with_font_system(measure_fs)),
@@ -295,7 +295,7 @@ impl JianTextEngine {
         let current_gen = jian_text::font_generation();
         if let Ok(mut caches) = self.measure_cache.lock() {
             caches.sync_font_generation(current_gen);
-            if let Some(&cached) = caches.width_cache.get(&key) {
+            if let Some(cached) = caches.width_cache.get(&key) {
                 caches.hits += 1;
                 return cached;
             }
@@ -324,9 +324,6 @@ impl JianTextEngine {
             .width;
         if let Ok(mut caches) = self.measure_cache.lock() {
             caches.sync_font_generation(current_gen);
-            if caches.width_cache.len() >= MAX_CACHED_MEASURES {
-                caches.width_cache.clear();
-            }
             caches.width_cache.insert(key, width);
         }
         width
@@ -364,7 +361,7 @@ impl JianTextEngine {
         let current_gen = jian_text::font_generation();
         if let Ok(mut caches) = self.measure_cache.lock() {
             caches.sync_font_generation(current_gen);
-            if let Some(&cached) = caches.baseline_cache.get(&key) {
+            if let Some(cached) = caches.baseline_cache.get(&key) {
                 caches.hits += 1;
                 return cached;
             }
@@ -399,9 +396,6 @@ impl JianTextEngine {
         };
         if let Ok(mut caches) = self.measure_cache.lock() {
             caches.sync_font_generation(current_gen);
-            if caches.baseline_cache.len() >= MAX_CACHED_MEASURES {
-                caches.baseline_cache.clear();
-            }
             caches.baseline_cache.insert(key, result);
         }
         result
@@ -421,7 +415,7 @@ impl JianTextEngine {
         let current_gen = jian_text::font_generation();
         if let Ok(mut caches) = self.measure_cache.lock() {
             caches.sync_font_generation(current_gen);
-            if let Some(&cached) = caches.metrics_cache.get(&key) {
+            if let Some(cached) = caches.metrics_cache.get(&key) {
                 caches.hits += 1;
                 return cached;
             }
@@ -486,9 +480,6 @@ impl JianTextEngine {
         };
         if let Ok(mut caches) = self.measure_cache.lock() {
             caches.sync_font_generation(current_gen);
-            if caches.metrics_cache.len() >= MAX_CACHED_MEASURES {
-                caches.metrics_cache.clear();
-            }
             caches.metrics_cache.insert(key, result);
         }
         result
@@ -534,7 +525,7 @@ impl JianTextEngine {
 
         let shaped = if let Some(hit) = shape_cache.get(&shape_key) {
             *shape_hits += 1;
-            Arc::clone(hit)
+            hit
         } else {
             let spec = ParagraphSpec {
                 runs,
@@ -549,9 +540,6 @@ impl JianTextEngine {
             };
             let layout = shaper.shape(font_system, &spec);
             let cached = Arc::new(CachedShapedParagraph::from_layout(&layout));
-            if shape_cache.len() >= MAX_CACHED_SHAPES {
-                shape_cache.clear();
-            }
             shape_cache.insert(shape_key, Arc::clone(&cached));
             cached
         };
@@ -588,11 +576,8 @@ impl JianTextEngine {
                 let key_u64 = hash_raster_key(&req.cache_key());
 
                 let cached = if let Some(hit) = glyph_cache.get(&key_u64) {
-                    hit.clone()
+                    hit
                 } else {
-                    if glyph_cache.len() >= MAX_CACHED_GLYPHS {
-                        glyph_cache.clear();
-                    }
                     let entry = rasterizer.rasterize(&req).ok().and_then(|rg| {
                         if rg.is_empty() {
                             return None;
