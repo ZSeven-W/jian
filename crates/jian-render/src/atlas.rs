@@ -14,6 +14,10 @@ use crate::types::SpriteFormat;
 /// Default atlas dimensions (2048x2048).
 pub const DEFAULT_ATLAS_SIZE: u32 = 2048;
 
+/// Preferred edge of the `R8Unorm` glyph atlas (16 MiB). CJK-heavy pages keep
+/// thousands of distinct glyphs on screen; clamped to the device limit.
+pub const PREFERRED_ALPHA_ATLAS_SIZE: u32 = 4096;
+
 /// Cached UV region inside one atlas texture.
 #[derive(Debug, Clone, Copy)]
 pub struct AtlasEntry {
@@ -23,13 +27,19 @@ pub struct AtlasEntry {
     pub height: u32,
 }
 
+struct Resident {
+    entry: AtlasEntry,
+    last_used_frame: u64,
+}
+
 struct SingleAtlas {
     size: u32,
     allocator: AtlasAllocator,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    entries: HashMap<u64, AtlasEntry>,
+    entries: HashMap<u64, Resident>,
     bytes_per_pixel: u32,
+    frame: u64,
 }
 
 impl SingleAtlas {
@@ -61,11 +71,36 @@ impl SingleAtlas {
             view,
             entries: HashMap::new(),
             bytes_per_pixel,
+            frame: 0,
         }
     }
 
-    fn get(&self, key: u64) -> Option<AtlasEntry> {
-        self.entries.get(&key).copied()
+    fn get(&mut self, key: u64) -> Option<AtlasEntry> {
+        let frame = self.frame;
+        let resident = self.entries.get_mut(&key)?;
+        resident.last_used_frame = frame;
+        Some(resident.entry)
+    }
+
+    /// Free every region the current frame has not referenced. Regions the
+    /// frame already handed out stay intact: their sprites are recorded but
+    /// not yet drawn, so overwriting them would paint the wrong glyphs.
+    fn evict_unused_this_frame(&mut self) -> bool {
+        let frame = self.frame;
+        let before = self.entries.len();
+        let allocator = &mut self.allocator;
+        self.entries.retain(|_, resident| {
+            let keep = resident.last_used_frame == frame;
+            if !keep {
+                allocator.deallocate(resident.entry.alloc_id);
+            }
+            keep
+        });
+        if self.entries.is_empty() {
+            // Reset fully so the packer drops its fragmentation as well.
+            self.allocator.clear();
+        }
+        self.entries.len() != before
     }
 
     fn insert(
@@ -76,8 +111,8 @@ impl SingleAtlas {
         height: u32,
         pixels: &[u8],
     ) -> Result<AtlasEntry, RenderError> {
-        if let Some(hit) = self.entries.get(&key) {
-            return Ok(*hit);
+        if let Some(hit) = self.get(key) {
+            return Ok(hit);
         }
         if width == 0 || height == 0 {
             return Err(RenderError::AtlasFull);
@@ -97,9 +132,12 @@ impl SingleAtlas {
         let alloc = match self.allocator.allocate(size2(padded_w, padded_h)) {
             Some(a) => a,
             None => {
-                // Evict all entries and retry once on full atlas.
-                self.allocator.clear();
-                self.entries.clear();
+                // Never wipe regions this frame already referenced. When the
+                // frame alone fills the atlas the caller skips the sprite;
+                // the next frame starts with the stale regions reclaimable.
+                if !self.evict_unused_this_frame() {
+                    return Err(RenderError::AtlasFull);
+                }
                 self.allocator
                     .allocate(size2(padded_w, padded_h))
                     .ok_or(RenderError::AtlasFull)?
@@ -141,7 +179,13 @@ impl SingleAtlas {
             width,
             height,
         };
-        self.entries.insert(key, entry);
+        self.entries.insert(
+            key,
+            Resident {
+                entry,
+                last_used_frame: self.frame,
+            },
+        );
         Ok(entry)
     }
 
@@ -160,10 +204,13 @@ pub struct GlyphAndIconAtlas {
 
 impl GlyphAndIconAtlas {
     pub fn new(device: &wgpu::Device) -> Self {
+        let alpha_size = PREFERRED_ALPHA_ATLAS_SIZE
+            .min(device.limits().max_texture_dimension_2d)
+            .max(DEFAULT_ATLAS_SIZE.min(device.limits().max_texture_dimension_2d));
         let alpha = SingleAtlas::new(
             device,
             "jian-alpha-glyph-atlas",
-            DEFAULT_ATLAS_SIZE,
+            alpha_size,
             wgpu::TextureFormat::R8Unorm,
         );
         let color = SingleAtlas::new(
@@ -200,7 +247,19 @@ impl GlyphAndIconAtlas {
         &self.sampler
     }
 
-    pub fn get(&self, format: SpriteFormat, key: u64) -> Option<AtlasEntry> {
+    /// Start a new frame: regions referenced only by earlier frames become
+    /// reclaimable when the atlas fills.
+    pub fn begin_frame(&mut self) {
+        self.alpha.frame = self.alpha.frame.wrapping_add(1);
+        self.color.frame = self.color.frame.wrapping_add(1);
+    }
+
+    /// Edge length of the grayscale glyph atlas texture.
+    pub fn alpha_size(&self) -> u32 {
+        self.alpha.size
+    }
+
+    pub fn get(&mut self, format: SpriteFormat, key: u64) -> Option<AtlasEntry> {
         match format {
             SpriteFormat::AlphaR8 => self.alpha.get(key),
             SpriteFormat::ColorRgba8 => self.color.get(key),

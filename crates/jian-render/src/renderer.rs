@@ -261,6 +261,7 @@ impl GpuRenderer {
         self.tile_cache.begin_frame(ctx.device_epoch());
         self.image_cache.begin_frame(device, ctx.device_epoch());
         self.path_cache.begin_frame();
+        self.glyph_atlas.begin_frame();
         self.custom_shaders.begin_frame();
         self.gradient_atlas.reset_batch(false);
         self.transform_table.reset();
@@ -383,14 +384,20 @@ impl GpuRenderer {
                     let entry = if let Some(hit) = self.glyph_atlas.get(sprite.format, sprite.key) {
                         hit
                     } else if let Some(upload) = &sprite.upload {
-                        self.glyph_atlas.insert(
+                        match self.glyph_atlas.insert(
                             queue,
                             sprite.format,
                             sprite.key,
                             upload.width,
                             upload.height,
                             &upload.pixels,
-                        )?
+                        ) {
+                            Ok(entry) => entry,
+                            // This frame alone filled the atlas: drop the
+                            // sprite rather than failing the whole frame.
+                            Err(RenderError::AtlasFull) => continue,
+                            Err(err) => return Err(err),
+                        }
                     } else {
                         continue;
                     };
