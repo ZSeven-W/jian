@@ -89,3 +89,53 @@ fn oversized_layers_are_refused_so_callers_paint_directly() {
     assert!(!adapter.begin_cached_layer(KEY + 1, rect(0.0, 0.0, 10.0, 10.0)));
     adapter.end_cached_layer();
 }
+
+#[test]
+fn a_layer_can_start_from_the_previous_layer_and_repaint_only_a_strip() {
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("headless wgpu");
+    let side = (LOGICAL as f32 * DPI) as u32;
+    let target = OffscreenTarget::new(&ctx, side, side).expect("target");
+    let mut renderer = GpuRenderer::new(&ctx);
+    let px = |pixels: &[u8], x: f32, y: f32| {
+        OffscreenTarget::sample_pixel(pixels, side, (x * DPI) as u32, (y * DPI) as u32)
+    };
+    let (old, new) = (KEY, KEY + 1);
+
+    // Layer A: red over its whole extent.
+    render(&ctx, &target, &mut renderer, |p| {
+        assert!(p.begin_cached_layer(old, rect(0.0, 0.0, 60.0, 60.0)));
+        p.fill_rect(rect(0.0, 0.0, 60.0, 60.0), Color::rgb_u8(255, 0, 0));
+        p.end_cached_layer();
+        assert!(p.draw_cached_layer(old, rect(0.0, 0.0, 60.0, 60.0)));
+    });
+
+    // Layer B, 20 px further right: A's pixels shifted in, plus a fresh
+    // green strip only where A does not reach.
+    let frame = render(&ctx, &target, &mut renderer, |p| {
+        assert!(p.begin_cached_layer(new, rect(20.0, 0.0, 60.0, 60.0)));
+        assert!(!p.draw_cached_layer(new, rect(20.0, 0.0, 60.0, 60.0)));
+        assert!(p.draw_cached_layer(old, rect(0.0, 0.0, 60.0, 60.0)));
+        p.save();
+        p.clip_rect(rect(60.0, 0.0, 20.0, 60.0));
+        p.fill_rect(rect(0.0, 0.0, 100.0, 100.0), Color::rgb_u8(0, 255, 0));
+        p.restore();
+        p.end_cached_layer();
+        assert!(p.draw_cached_layer(new, rect(20.0, 0.0, 60.0, 60.0)));
+    });
+    assert!(is_black(px(&frame, 10.0, 30.0)));
+    assert!(is_red(px(&frame, 30.0, 30.0)));
+    assert!(is_red(px(&frame, 59.0, 30.0)));
+    let green = px(&frame, 70.0, 30.0);
+    assert!(green[1] > 200 && green[0] < 40, "{green:?}");
+    assert!(is_black(px(&frame, 90.0, 30.0)));
+}
+
+#[test]
+fn the_edge_cap_follows_what_the_host_reports() {
+    let mut adapter = PainterSceneAdapter::new(LOGICAL, LOGICAL, DPI);
+    let wide = rect(0.0, 0.0, 3000.0, 10.0);
+    assert!(!adapter.begin_cached_layer(KEY, wide));
+    adapter.set_max_cached_layer_edge_px(8192);
+    assert!(adapter.begin_cached_layer(KEY, wide));
+    adapter.end_cached_layer();
+}

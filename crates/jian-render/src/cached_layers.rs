@@ -81,6 +81,12 @@ impl GpuRenderer {
         self.cached_layers.keys()
     }
 
+    /// Largest cached layer edge this device supports, for
+    /// `PainterSceneAdapter::set_max_cached_layer_edge_px`.
+    pub fn max_cached_layer_edge_px(&self, ctx: &GpuContext) -> u32 {
+        ctx.device().limits().max_texture_dimension_2d
+    }
+
     /// Drop every cached layer and its texture.
     pub fn release_cached_layers(&mut self) {
         for key in self.cached_layers.keys() {

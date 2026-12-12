@@ -12,7 +12,10 @@ use crate::types::{
     Affine2D, Color4, CornerRadii, ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, RectF,
 };
 
-/// Largest layer edge in physical pixels. Larger requests paint directly.
+/// Default largest layer edge in physical pixels, until the host reports
+/// the device limit through
+/// [`PainterSceneAdapter::set_max_cached_layer_edge_px`]. Larger requests
+/// paint directly.
 pub const MAX_CACHED_LAYER_EDGE_PX: u32 = 4096;
 
 /// Main-scene state parked while a cached layer records.
@@ -24,16 +27,26 @@ pub(crate) struct LayerRecording {
 }
 
 /// Cached-layer bookkeeping carried by [`PainterSceneAdapter`].
-#[derive(Default)]
 pub(crate) struct AdapterLayers {
     resident: HashSet<u64>,
     recording: Option<LayerRecording>,
+    max_edge_px: u32,
 }
 
-fn layer_px(bounds: Rect, dpi: f32) -> Option<(u32, u32)> {
-    let w = (bounds.size.x * dpi).ceil();
-    let h = (bounds.size.y * dpi).ceil();
-    let max = MAX_CACHED_LAYER_EDGE_PX as f32;
+impl Default for AdapterLayers {
+    fn default() -> Self {
+        Self {
+            resident: HashSet::new(),
+            recording: None,
+            max_edge_px: MAX_CACHED_LAYER_EDGE_PX,
+        }
+    }
+}
+
+fn layer_px(bounds: Rect, dpi: f32, max_edge_px: u32) -> Option<(u32, u32)> {
+    let w = (bounds.size.x * dpi).round();
+    let h = (bounds.size.y * dpi).round();
+    let max = max_edge_px as f32;
     (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 && w <= max && h <= max)
         .then_some((w as u32, h as u32))
 }
@@ -45,8 +58,17 @@ impl PainterSceneAdapter {
         self.layers.resident = keys.into_iter().collect();
     }
 
+    /// Largest layer edge the device can hold
+    /// (`GpuRenderer::max_cached_layer_edge_px`).
+    pub fn set_max_cached_layer_edge_px(&mut self, max_edge_px: u32) {
+        self.layers.max_edge_px = max_edge_px.max(1);
+    }
+
     pub(crate) fn draw_cached_layer_impl(&mut self, key: u64, dest: Rect) -> bool {
-        if self.layers.recording.is_some() || !self.layers.resident.contains(&key) {
+        // A layer may draw an earlier resident layer into itself (a pan
+        // shifting last frame's pixels), never itself.
+        let recording_this = self.layers.recording.as_ref().is_some_and(|r| r.key == key);
+        if recording_this || !self.layers.resident.contains(&key) {
             return false;
         }
         self.scene.push_image(ImageQuadPrimitive {
@@ -64,7 +86,9 @@ impl PainterSceneAdapter {
     }
 
     pub(crate) fn begin_cached_layer_impl(&mut self, key: u64, bounds: Rect) -> bool {
-        if self.layers.recording.is_some() || layer_px(bounds, self.dpi_scale).is_none() {
+        if self.layers.recording.is_some()
+            || layer_px(bounds, self.dpi_scale, self.layers.max_edge_px).is_none()
+        {
             return false;
         }
         self.layers.recording = Some(LayerRecording {
@@ -89,7 +113,9 @@ impl PainterSceneAdapter {
         }
         let layer_ops = std::mem::replace(&mut self.scene.ops, recording.outer_ops);
         self.stack = recording.outer_stack;
-        let Some((width_px, height_px)) = layer_px(recording.bounds, self.dpi_scale) else {
+        let Some((width_px, height_px)) =
+            layer_px(recording.bounds, self.dpi_scale, self.layers.max_edge_px)
+        else {
             return;
         };
         let mut scene = RenderScene::new(Color4::TRANSPARENT);
