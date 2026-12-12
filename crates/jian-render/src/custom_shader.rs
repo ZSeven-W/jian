@@ -56,8 +56,8 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
     let local = q * u_frame.bounds.zw;
     let world_local = u_frame.bounds.xy + local;
     let row = i32(u_frame.ids.x);
-    let m0 = textureLoad(t_transforms, vec2<i32>(0, row), 0);
-    let m1 = textureLoad(t_transforms, vec2<i32>(1, row), 0);
+    let m0 = textureLoad(t_transforms, vec2<i32>(0 + (row % 512) * 2, row / 512), 0);
+    let m1 = textureLoad(t_transforms, vec2<i32>(1 + (row % 512) * 2, row / 512), 0);
     let screen_pos = vec2<f32>(
         m0.x * world_local.x + m0.z * world_local.y + m1.x,
         m0.y * world_local.x + m0.w * world_local.y + m1.y

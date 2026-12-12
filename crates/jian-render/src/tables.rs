@@ -5,8 +5,17 @@ use jian_gpu::wgpu;
 
 use crate::types::{Affine2D, CornerRadii, RectF};
 
-/// Maximum rows per table texture (WebGL2 guarantees >= 2048).
-pub const MAX_TABLE_ROWS: usize = 2048;
+/// Table entries packed side by side on one texture row. Entry `id` lives at
+/// texel `(col + (id % ENTRIES_PER_LINE) * texels_per_entry, id / ENTRIES_PER_LINE)`,
+/// which every shader mirrors. 512 keeps the widest table (4 texels per
+/// entry) at 2048 texels, the WebGL2 minimum texture edge.
+pub const TABLE_ENTRIES_PER_LINE: usize = 512;
+
+/// Maximum entries per table per frame. A text-dense page pushes one clip
+/// scope per clipped run, so the former one-entry-per-texture-row layout
+/// (2048 entries) overflowed and every later draw reused the last entry's
+/// clip and transform.
+pub const MAX_TABLE_ROWS: usize = TABLE_ENTRIES_PER_LINE * 256;
 
 /// Analytic single/orthogonal rounded-rect clip entry in `ClipScopeTable`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,7 +47,7 @@ pub struct TransformTable {
 
 impl TransformTable {
     pub fn new(device: &wgpu::Device) -> Self {
-        let capacity_rows = 256u32;
+        let capacity_rows = TABLE_ENTRIES_PER_LINE as u32;
         let (texture, view) =
             create_table_texture(device, "jian-transform-table", 2, capacity_rows);
         Self {
@@ -106,29 +115,7 @@ impl TransformTable {
             let [m11, m12, m21, m22, m31, m32] = a.0;
             data.extend_from_slice(&[m11, m12, m21, m22, m31, m32, 0.0, 0.0]);
         }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: start as u32,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&data),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(2 * 16),
-                rows_per_image: Some(count as u32),
-            },
-            wgpu::Extent3d {
-                width: 2,
-                height: count as u32,
-                depth_or_array_layers: 1,
-            },
-        );
+        write_table_rows(queue, &self.texture, 2, start, bytemuck::cast_slice(&data));
         self.uploaded_rows = total_rows;
         resized
     }
@@ -146,7 +133,7 @@ pub struct ClipScopeTable {
 
 impl ClipScopeTable {
     pub fn new(device: &wgpu::Device) -> Self {
-        let capacity_rows = 256u32;
+        let capacity_rows = TABLE_ENTRIES_PER_LINE as u32;
         let (texture, view) = create_table_texture(device, "jian-clip-table", 4, capacity_rows);
         Self {
             entries: vec![AnalyticClipScope::NONE],
@@ -226,45 +213,70 @@ impl ClipScopeTable {
                 tl, tr, br, bl, // texel 3
             ]);
         }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: start as u32,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&data),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * 16),
-                rows_per_image: Some(count as u32),
-            },
-            wgpu::Extent3d {
-                width: 4,
-                height: count as u32,
-                depth_or_array_layers: 1,
-            },
-        );
+        write_table_rows(queue, &self.texture, 4, start, bytemuck::cast_slice(&data));
         self.uploaded_rows = total_rows;
         resized
     }
 }
 
+/// Upload `data` (`texels_per_entry` `Rgba32Float` texels per entry) for the
+/// entries starting at `start`, split at texture-row boundaries.
+fn write_table_rows(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    texels_per_entry: u32,
+    start: usize,
+    data: &[u8],
+) {
+    let entry_bytes = texels_per_entry as usize * 16;
+    let count = data.len() / entry_bytes;
+    let mut done = 0;
+    while done < count {
+        let id = start + done;
+        let col = id % TABLE_ENTRIES_PER_LINE;
+        let line = id / TABLE_ENTRIES_PER_LINE;
+        let run = (TABLE_ENTRIES_PER_LINE - col).min(count - done);
+        let bytes = &data[done * entry_bytes..(done + run) * entry_bytes];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: col as u32 * texels_per_entry,
+                    y: line as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(run as u32 * texels_per_entry * 16),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: run as u32 * texels_per_entry,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        done += run;
+    }
+}
+
+/// Allocate a table texture holding `capacity` entries of `texels_per_entry`.
 fn create_table_texture(
     device: &wgpu::Device,
     label: &str,
-    width: u32,
-    height: u32,
+    texels_per_entry: u32,
+    capacity: u32,
 ) -> (wgpu::Texture, wgpu::TextureView) {
+    let lines = (capacity as usize).div_ceil(TABLE_ENTRIES_PER_LINE).max(1) as u32;
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
-            width,
-            height,
+            width: texels_per_entry * TABLE_ENTRIES_PER_LINE as u32,
+            height: lines,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,

@@ -39,8 +39,8 @@ struct VertexOutput {
 
 fn load_transform(id: u32) -> array<vec4<f32>, 2> {
     let row = i32(id);
-    let r0 = textureLoad(t_transforms, vec2<i32>(0, row), 0);
-    let r1 = textureLoad(t_transforms, vec2<i32>(1, row), 0);
+    let r0 = textureLoad(t_transforms, vec2<i32>(0 + (row % 512) * 2, row / 512), 0);
+    let r1 = textureLoad(t_transforms, vec2<i32>(1 + (row % 512) * 2, row / 512), 0);
     return array<vec4<f32>, 2>(r0, r1);
 }
 
@@ -68,13 +68,13 @@ fn eval_clip_mask(clip_id: u32, screen_pos: vec2<f32>) -> f32 {
         return 1.0;
     }
     let row = i32(clip_id);
-    let m0 = textureLoad(t_clips, vec2<i32>(0, row), 0);
-    let m1 = textureLoad(t_clips, vec2<i32>(1, row), 0);
+    let m0 = textureLoad(t_clips, vec2<i32>(0 + (row % 512) * 4, row / 512), 0);
+    let m1 = textureLoad(t_clips, vec2<i32>(1 + (row % 512) * 4, row / 512), 0);
     if (m1.z < 0.5) {
         return 1.0;
     }
-    let rect = textureLoad(t_clips, vec2<i32>(2, row), 0); // cx, cy, hx, hy
-    let radii = textureLoad(t_clips, vec2<i32>(3, row), 0);
+    let rect = textureLoad(t_clips, vec2<i32>(2 + (row % 512) * 4, row / 512), 0); // cx, cy, hx, hy
+    let radii = textureLoad(t_clips, vec2<i32>(3 + (row % 512) * 4, row / 512), 0);
     let local_p = vec2<f32>(
         m0.x * screen_pos.x + m0.z * screen_pos.y + m1.x,
         m0.y * screen_pos.x + m0.w * screen_pos.y + m1.y
