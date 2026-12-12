@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use jian_widgets::{Color, ImageAdjustments, ImageBlendMode, ImageDrawMode, Point2D, Rect};
+use jian_widgets::{
+    Color, ImageAdjustments, ImageBlendMode, ImageDrawMode, Point2D, Rect, TextLayout,
+};
 
 use crate::backend_adapter::classify_shader_source;
 use crate::painter_adapter::PainterSceneAdapter;
@@ -362,4 +364,35 @@ pub(crate) fn convert_stops(stops: &[(f32, Color)]) -> Vec<GradientStopF> {
             color: Color4::from_widget_color(*c),
         })
         .collect()
+}
+
+impl PainterSceneAdapter {
+    /// `Painter::draw_text`: shape and rasterize each run into atlas sprites.
+    pub(crate) fn draw_text_runs(&mut self, layout: &TextLayout, origin: Point2D) {
+        for run in layout.runs() {
+            let run_origin = [origin.x + run.origin.x, origin.y + run.origin.y];
+            let sprites = if let Some(custom) = &self.custom_rasterizer {
+                custom.rasterize_line(
+                    &run.content,
+                    &run.font_family,
+                    run.font_size,
+                    run.font_weight,
+                    layout.italic(),
+                    Color4::from_jian_color(run.color),
+                    run_origin,
+                )
+            } else {
+                self.text_engine.rasterize_text_run_with_options(
+                    run,
+                    run_origin,
+                    layout.italic(),
+                    self.baseline_text_origin,
+                    self.dpi_scale,
+                )
+            };
+            for sprite in sprites {
+                self.scene.push_sprite(sprite);
+            }
+        }
+    }
 }

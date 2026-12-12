@@ -9,6 +9,7 @@ use jian_gpu::{
 };
 
 use crate::atlas::GlyphAndIconAtlas;
+use crate::cached_layers::CachedLayerStore;
 use crate::custom_shader::CustomShaderCache;
 use crate::error::RenderError;
 use crate::flush::PendingDraw;
@@ -19,7 +20,7 @@ use crate::gradient_atlas::GradientRampAtlas;
 use crate::image_cache::GpuImageCache;
 use crate::path_aa_fringe::AaFringePolicy;
 use crate::path_cache::PathMeshCache;
-use crate::pipelines::{LineInstance, PipelineSet, ShadowInstance, SpriteInstance};
+use crate::pipelines::{LineInstance, PipelineSet};
 use crate::renderer_layers::{
     compute_layer_bbox, fixed_function_blit_mode, DirtyState, ScratchBatch,
 };
@@ -27,8 +28,7 @@ use crate::renderer_prep::push_sdf_quad_cmd;
 use crate::scene::{RenderScene, SceneOp};
 use crate::tables::{ClipScopeTable, TransformTable};
 use crate::types::{
-    Affine2D, BlendMode, Color4, CornerRadii, FillRule, MaskMode, PathSeg, RectF, ShadowKind,
-    SpriteFormat, StrokeCap,
+    Affine2D, BlendMode, Color4, CornerRadii, FillRule, MaskMode, PathSeg, RectF, StrokeCap,
 };
 
 #[derive(Clone)]
@@ -94,6 +94,7 @@ pub struct GpuRenderer {
     pub(crate) custom_shaders: CustomShaderCache,
     pub(crate) transient_pool: TransientTexturePool,
     pub(crate) tile_cache: PanTileCache,
+    pub(crate) cached_layers: CachedLayerStore,
     pub(crate) frame_arena: FrameBufferArena,
     pub(crate) cached_bgs: Option<CachedFrameBindGroups>,
     pub(crate) pending_root_clear: Option<Color4>,
@@ -129,6 +130,7 @@ impl GpuRenderer {
             custom_shaders: CustomShaderCache::new(device),
             transient_pool: TransientTexturePool::new(epoch),
             tile_cache: PanTileCache::with_defaults(epoch),
+            cached_layers: CachedLayerStore::default(),
             frame_arena: FrameBufferArena::new(device),
             cached_bgs: None,
             pending_root_clear: None,
@@ -202,6 +204,7 @@ impl GpuRenderer {
         self.custom_shaders = CustomShaderCache::new(device);
         self.transient_pool.begin_frame(epoch);
         self.tile_cache.begin_frame(epoch);
+        self.cached_layers = CachedLayerStore::default();
         self.frame_arena = FrameBufferArena::new(device);
         self.cached_bgs = None;
         self.pending_root_clear = None;
@@ -253,6 +256,7 @@ impl GpuRenderer {
     ) -> Result<(), RenderError> {
         assert_non_srgb_format(format)?;
         self.sync_epoch(ctx);
+        self.render_pending_layers(ctx, scene)?;
         let device = ctx.device();
         let queue = ctx.queue();
 
@@ -350,81 +354,29 @@ impl GpuRenderer {
                     dirty.mark_full();
                 }
                 SceneOp::AnalyticShadow(shadow) => {
-                    let xf_id = self.transform_table.push(cur_transform);
-                    let clip_id = self.push_analytic_clip(analytic_clip);
-                    let inst = ShadowInstance {
-                        bounds: shadow.rect.to_array(),
-                        radii: shadow.radii.0,
-                        color: shadow.color.to_array(),
-                        params: [
-                            shadow.offset[0],
-                            shadow.offset[1],
-                            shadow.blur_sigma,
-                            shadow.spread,
-                        ],
-                        ids: [
-                            xf_id,
-                            clip_id,
-                            u32::from(shadow.kind == ShadowKind::Inner),
-                            stencil_stack.len() as u32,
-                        ],
-                    };
-                    if let Some(PendingDraw::Shadows(list)) = pending.last_mut() {
-                        if list.last().map(|s| s.ids[3]) == Some(inst.ids[3]) {
-                            list.push(inst);
-                        } else {
-                            pending.push(PendingDraw::Shadows(vec![inst]));
-                        }
-                    } else {
-                        pending.push(PendingDraw::Shadows(vec![inst]));
-                    }
+                    self.prep_shadow(
+                        &mut pending,
+                        shadow,
+                        cur_transform,
+                        analytic_clip,
+                        stencil_stack.len() as u32,
+                    );
                     dirty.mark_full();
                 }
                 SceneOp::AtlasSprite(sprite) => {
-                    let entry = if let Some(hit) = self.glyph_atlas.get(sprite.format, sprite.key) {
-                        hit
-                    } else if let Some(upload) = &sprite.upload {
-                        match self.glyph_atlas.insert(
-                            queue,
-                            sprite.format,
-                            sprite.key,
-                            upload.width,
-                            upload.height,
-                            &upload.pixels,
-                        ) {
-                            Ok(entry) => entry,
-                            // This frame alone filled the atlas: drop the
-                            // sprite rather than failing the whole frame.
-                            Err(RenderError::AtlasFull) => continue,
-                            Err(err) => return Err(err),
-                        }
-                    } else {
-                        continue;
-                    };
-                    let xf_id = self.transform_table.push(cur_transform);
-                    let clip_id = self.push_analytic_clip(analytic_clip);
-                    let inst = SpriteInstance {
-                        bounds: sprite.rect.to_array(),
-                        uv_rect: entry.uv_rect,
-                        color: sprite.color.to_array(),
-                        ids: [
-                            xf_id,
-                            clip_id,
-                            u32::from(sprite.format == SpriteFormat::ColorRgba8),
-                            stencil_stack.len() as u32,
-                        ],
-                    };
-                    if let Some(PendingDraw::Sprites(list)) = pending.last_mut() {
-                        if list.last().map(|s| s.ids[3]) == Some(inst.ids[3]) {
-                            list.push(inst);
-                        } else {
-                            pending.push(PendingDraw::Sprites(vec![inst]));
-                        }
-                    } else {
-                        pending.push(PendingDraw::Sprites(vec![inst]));
+                    if self.prep_sprite(
+                        queue,
+                        &mut pending,
+                        sprite,
+                        cur_transform,
+                        analytic_clip,
+                        stencil_stack.len() as u32,
+                    )? {
+                        dirty.mark_full();
                     }
-                    dirty.mark_full();
                 }
+                // Built before this frame by `render_pending_layers`.
+                SceneOp::RenderLayer(_) => {}
                 SceneOp::ImageQuad(img) => {
                     let cmd = self.prepare_image_cmd(
                         img,

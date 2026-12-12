@@ -287,6 +287,32 @@ pub trait Painter {
         self.push_backdrop_blur_layer(sigma);
     }
 
+    /// Whether this backend can retain offscreen layers across frames
+    /// ([`Painter::begin_cached_layer`]). Callers paint directly otherwise.
+    fn supports_cached_layers(&self) -> bool {
+        false
+    }
+
+    /// Draw retained layer `key` into `dest` (the size it was recorded at).
+    /// Returns `false`, drawing nothing, when the backend does not hold it.
+    fn draw_cached_layer(&mut self, key: u64, dest: Rect) -> bool {
+        let _ = (key, dest);
+        false
+    }
+
+    /// Start recording retained layer `key` covering `bounds`, in the
+    /// identity-transform coordinate space. Draws until the matching
+    /// [`Painter::end_cached_layer`] land in the layer only; show it with
+    /// [`Painter::draw_cached_layer`]. Returns `false` and records nothing
+    /// when unsupported or when `bounds` is too large to retain.
+    fn begin_cached_layer(&mut self, key: u64, bounds: Rect) -> bool {
+        let _ = (key, bounds);
+        false
+    }
+
+    /// Finish the layer a successful [`Painter::begin_cached_layer`] started.
+    fn end_cached_layer(&mut self) {}
+
     fn fill_oval(&mut self, bounds: Rect, color: Color) {
         let radius = bounds.size.x.min(bounds.size.y) / 2.0;
         self.fill_round_rect(bounds, radius, color);

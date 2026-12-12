@@ -19,6 +19,7 @@
 
 pub mod atlas;
 pub mod backend_adapter;
+pub mod cached_layers;
 pub mod command_recorder;
 pub mod custom_shader;
 pub mod error;
@@ -31,6 +32,7 @@ pub mod image_cache;
 pub mod offscreen;
 pub mod painter_adapter;
 mod painter_adapter_helpers;
+mod painter_adapter_layers;
 pub mod path_aa_fringe;
 pub mod path_cache;
 pub mod pipeline_types;
@@ -41,6 +43,7 @@ mod renderer_backdrop;
 mod renderer_layer_clip;
 mod renderer_layers;
 mod renderer_prep;
+mod renderer_sprites;
 pub mod scene;
 pub mod shader_guard;
 pub mod sksl_compat;
@@ -53,6 +56,7 @@ pub mod types;
 
 pub use atlas::{AtlasEntry, GlyphAndIconAtlas};
 pub use backend_adapter::{GpuRenderBackend, GpuSurface};
+pub use cached_layers::cached_layer_image_key;
 pub use command_recorder::SceneCommandRecorder;
 pub use custom_shader::CustomShaderCache;
 pub use error::RenderError;
@@ -62,6 +66,7 @@ pub use image_cache::GpuImageCache;
 pub use offscreen::{render_draw_ops_rgba8, render_painter_rgba8};
 pub use offscreen::{OffscreenConfig, OffscreenFrame, OffscreenRenderError, OffscreenRenderer};
 pub use painter_adapter::PainterSceneAdapter;
+pub use painter_adapter_layers::MAX_CACHED_LAYER_EDGE_PX;
 pub use path_aa_fringe::{build_aa_fringe_mesh, plain_path_vertices, AaFringePolicy};
 pub use path_cache::{
     oval_segments, parse_svg_path, parse_svg_path_in_rect, parse_svg_path_scaled,
@@ -69,7 +74,7 @@ pub use path_cache::{
 };
 pub use pipeline_types::PathVertex;
 pub use renderer::GpuRenderer;
-pub use scene::{CachedSubtree, RenderScene, SceneOp};
+pub use scene::{CachedSubtree, LayerRender, RenderScene, SceneOp};
 pub use shader_guard::{
     compile_legacy_sksl_to_wgsl, validate_and_audit_module, validate_and_audit_wgsl,
     ShaderAuditStats, MAX_CONST_LOOP_ITERATIONS, MAX_IR_EXPRESSIONS, MAX_SHADER_NODES_PER_FRAME,

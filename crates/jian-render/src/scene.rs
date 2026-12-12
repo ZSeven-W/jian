@@ -48,6 +48,31 @@ pub enum SceneOp {
         mode: MaskMode,
     },
     PopLayer,
+
+    /// Render `scene` into the retained offscreen layer `key` before this
+    /// frame draws (see `crate::cached_layers`). Draws nothing in place.
+    RenderLayer(Box<LayerRender>),
+}
+
+/// A retained offscreen layer (re)built at the start of the frame that
+/// records it; drawn by an [`SceneOp::ImageQuad`] keyed
+/// [`crate::cached_layer_image_key`].
+#[derive(Debug, Clone)]
+pub struct LayerRender {
+    pub key: u64,
+    pub width_px: u32,
+    pub height_px: u32,
+    /// Physical-pixel scene with its origin at the layer's top-left.
+    pub scene: RenderScene,
+}
+
+impl PartialEq for LayerRender {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.width_px == other.width_px
+            && self.height_px == other.height_px
+            && self.scene.ops == other.scene.ops
+    }
 }
 
 /// Reusable recorded subtree of scene operations that can be spliced into a

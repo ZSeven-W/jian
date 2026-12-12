@@ -9,6 +9,7 @@ use jian_widgets::{
     Rect, TextBaselineRequest, TextLayout, TextMetrics,
 };
 
+use crate::painter_adapter_layers::AdapterLayers;
 use crate::path_cache::parse_svg_path_in_rect;
 use crate::scene::RenderScene;
 use crate::text_engine::JianTextEngine;
@@ -19,7 +20,7 @@ use crate::types::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FrameStackEntry {
+pub(crate) enum FrameStackEntry {
     Save,
     Layer,
 }
@@ -29,11 +30,12 @@ pub struct PainterSceneAdapter {
     pub(crate) scene: RenderScene,
     width: u32,
     height: u32,
-    dpi_scale: f32,
-    stack: Vec<FrameStackEntry>,
-    text_engine: Arc<JianTextEngine>,
-    custom_rasterizer: Option<Box<dyn TextRasterizer>>,
-    baseline_text_origin: bool,
+    pub(crate) dpi_scale: f32,
+    pub(crate) stack: Vec<FrameStackEntry>,
+    pub(crate) layers: AdapterLayers,
+    pub(crate) text_engine: Arc<JianTextEngine>,
+    pub(crate) custom_rasterizer: Option<Box<dyn TextRasterizer>>,
+    pub(crate) baseline_text_origin: bool,
 }
 
 impl PainterSceneAdapter {
@@ -55,6 +57,7 @@ impl PainterSceneAdapter {
             height: height.max(1),
             dpi_scale: dpi_scale.max(0.25),
             stack: Vec::new(),
+            layers: AdapterLayers::default(),
             text_engine,
             custom_rasterizer: None,
             baseline_text_origin: false,
@@ -142,36 +145,28 @@ impl Painter for PainterSceneAdapter {
         self.stroke_round_rect_per_corner(rect, [0.0; 4], color, width);
     }
 
+    fn supports_cached_layers(&self) -> bool {
+        true
+    }
+
+    fn draw_cached_layer(&mut self, key: u64, dest: Rect) -> bool {
+        self.draw_cached_layer_impl(key, dest)
+    }
+
+    fn begin_cached_layer(&mut self, key: u64, bounds: Rect) -> bool {
+        self.begin_cached_layer_impl(key, bounds)
+    }
+
+    fn end_cached_layer(&mut self) {
+        self.end_cached_layer_impl();
+    }
+
     fn text_origin_is_baseline(&self) -> bool {
         self.baseline_text_origin
     }
 
     fn draw_text(&mut self, layout: &TextLayout, origin: Point2D) {
-        for run in layout.runs() {
-            let run_origin = [origin.x + run.origin.x, origin.y + run.origin.y];
-            let sprites = if let Some(custom) = &self.custom_rasterizer {
-                custom.rasterize_line(
-                    &run.content,
-                    &run.font_family,
-                    run.font_size,
-                    run.font_weight,
-                    layout.italic(),
-                    Color4::from_jian_color(run.color),
-                    run_origin,
-                )
-            } else {
-                self.text_engine.rasterize_text_run_with_options(
-                    run,
-                    run_origin,
-                    layout.italic(),
-                    self.baseline_text_origin,
-                    self.dpi_scale,
-                )
-            };
-            for sprite in sprites {
-                self.scene.push_sprite(sprite);
-            }
-        }
+        self.draw_text_runs(layout, origin);
     }
 
     fn clip_rect(&mut self, rect: Rect) {

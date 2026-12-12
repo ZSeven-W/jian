@@ -4,7 +4,7 @@
 //! Retains encoded bytes so textures can be re-uploaded seamlessly after a
 //! `DeviceLost` recovery (`device_epoch` increment).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use jian_gpu::{assert_non_srgb_format, wgpu};
@@ -29,6 +29,9 @@ pub struct CachedGpuImage {
 pub struct GpuImageCache {
     encoded_sources: HashMap<String, Arc<Vec<u8>>>,
     textures: HashMap<String, CachedGpuImage>,
+    /// Keys of externally owned textures (cached layers): never evicted by
+    /// the byte budget and never re-decoded.
+    external: HashSet<String>,
     sampler: wgpu::Sampler,
     used_bytes: usize,
     budget_bytes: usize,
@@ -42,6 +45,7 @@ impl GpuImageCache {
         Self {
             encoded_sources: HashMap::new(),
             textures: HashMap::new(),
+            external: HashSet::new(),
             sampler,
             used_bytes: 0,
             budget_bytes: DEFAULT_CACHE_BUDGET_BYTES,
@@ -58,6 +62,7 @@ impl GpuImageCache {
         if device_epoch != self.device_epoch {
             // Re-upload from retained `encoded_sources` lazily on next draw.
             self.textures.clear();
+            self.external.clear();
             self.used_bytes = 0;
             self.sampler = create_image_sampler(device);
             self.device_epoch = device_epoch;
@@ -76,7 +81,33 @@ impl GpuImageCache {
         Ok(())
     }
 
+    /// Publish a texture this cache does not own (a cached layer) under
+    /// `key`, replacing any earlier one. It is drawn like any decoded image.
+    pub fn insert_external(
+        &mut self,
+        key: String,
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+    ) {
+        self.release(&key);
+        self.external.insert(key.clone());
+        self.textures.insert(
+            key,
+            CachedGpuImage {
+                width,
+                height,
+                texture,
+                view,
+                byte_size: 0,
+                last_used_frame: self.frame_counter,
+            },
+        );
+    }
+
     pub fn release(&mut self, key: &str) {
+        self.external.remove(key);
         self.encoded_sources.remove(key);
         if let Some(removed) = self.textures.remove(key) {
             self.used_bytes = self.used_bytes.saturating_sub(removed.byte_size);
@@ -192,6 +223,7 @@ impl GpuImageCache {
             let Some(oldest) = self
                 .textures
                 .iter()
+                .filter(|(key, _)| !self.external.contains(*key))
                 .min_by_key(|(_, img)| img.last_used_frame)
                 .map(|(k, _)| k.clone())
             else {
