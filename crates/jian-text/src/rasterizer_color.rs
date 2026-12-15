@@ -202,7 +202,7 @@ struct ColrLayer {
 struct ColrLayerCollector<'a> {
     palette: &'a [skrifa::color::Color],
     transform_stack: Vec<ColrTransform>,
-    clip_glyph: Option<GlyphId>,
+    clip_glyph: Option<(GlyphId, ColrTransform)>,
     layers: Vec<ColrLayer>,
 }
 
@@ -250,7 +250,7 @@ impl ColorPainter for ColrLayerCollector<'_> {
     }
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
-        self.clip_glyph = Some(glyph_id);
+        self.clip_glyph = Some((glyph_id, self.current_transform()));
     }
 
     fn push_clip_box(&mut self, _clip_box: skrifa::raw::types::BoundingBox<f32>) {}
@@ -260,7 +260,7 @@ impl ColorPainter for ColrLayerCollector<'_> {
     }
 
     fn fill(&mut self, brush: ColrBrush<'_>) {
-        let Some(glyph_id) = self.clip_glyph else {
+        let Some((glyph_id, transform)) = self.clip_glyph else {
             return;
         };
         let rgba = match brush {
@@ -277,12 +277,40 @@ impl ColorPainter for ColrLayerCollector<'_> {
         };
         self.layers.push(ColrLayer {
             glyph_id,
-            transform: self.current_transform(),
+            transform,
             rgba,
         });
     }
 
     fn push_layer(&mut self, _composite_mode: CompositeMode) {}
+}
+
+#[test]
+fn colr_brush_transform_does_not_move_the_glyph_outline() {
+    use skrifa::color::Extend;
+    use skrifa::raw::types::Point;
+
+    let mut collector = ColrLayerCollector {
+        palette: &[],
+        transform_stack: vec![ColrTransform::default()],
+        clip_glyph: None,
+        layers: Vec::new(),
+    };
+    let outline = ColrTransform::from_elements([1.0, 0.0, 0.0, 1.0, 12.0, -4.0]);
+    let brush = ColrTransform::from_elements([0.0, 2.0, -2.0, 0.0, -50.0, 30.0]);
+    collector.push_transform(outline);
+    collector.fill_glyph(
+        GlyphId::new(42),
+        Some(brush),
+        ColrBrush::LinearGradient {
+            p0: Point::new(0.0, 0.0),
+            p1: Point::new(1.0, 0.0),
+            color_stops: &[],
+            extend: Extend::Pad,
+        },
+    );
+    assert_eq!(collector.layers.len(), 1);
+    assert_eq!(collector.layers[0].transform, outline);
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "bitmap-png"))]
