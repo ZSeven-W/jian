@@ -206,14 +206,15 @@ impl GpuContext {
 
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let attempts = config.adapter_attempts();
+            let plan = config.device_plan(true);
+            let mut device_error = None;
             let mut last_backends = String::new();
             let mut last_surface_err: Option<GpuError> = None;
             let mut tried_adapter = false;
             // SAFETY: forwarded from this function's contract.
             let display = unsafe { DisplayHandleBox::new(raw_display_handle) };
 
-            for (backends, force_fallback) in attempts {
+            for &(backends, force_fallback) in &plan.attempts {
                 last_backends = format!("{backends:?} (fallback={force_fallback})");
                 let instance = new_instance(backends, Some(display));
 
@@ -241,15 +242,39 @@ impl GpuContext {
                     continue;
                 };
 
+                if !plan.accepts(force_fallback, adapter.get_info().device_type) {
+                    continue;
+                }
                 let (device, queue, capabilities) =
-                    request_device_and_caps(&adapter, &config).await?;
-                let mut ctx =
-                    Self::from_parts(instance, adapter, device, queue, capabilities, config);
+                    match request_device_and_caps(&adapter, &config).await {
+                        Err(err) if plan.ordered => {
+                            device_error.get_or_insert(err);
+                            continue;
+                        }
+                        result => result?,
+                    };
+                let mut ctx = Self::from_parts(
+                    instance,
+                    adapter,
+                    device,
+                    queue,
+                    capabilities,
+                    config.clone(),
+                );
                 ctx.display = Some(display);
-                let slot = SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr)?;
+                let slot = match SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr) {
+                    Err(err) if plan.ordered => {
+                        device_error.get_or_insert(err);
+                        continue;
+                    }
+                    result => result?,
+                };
                 return Ok((ctx, slot));
             }
 
+            if let Some(err) = device_error {
+                return Err(err);
+            }
             if !tried_adapter {
                 return Err(last_surface_err.unwrap_or(GpuError::NoAdapter {
                     backends: last_backends,
@@ -484,10 +509,11 @@ async fn create_device_stack(
     ),
     GpuError,
 > {
-    let attempts = config.adapter_attempts();
+    let plan = config.device_plan(display.is_some());
+    let mut device_error = None;
     let mut last_backends = String::new();
 
-    for (backends, force_fallback) in attempts {
+    for &(backends, force_fallback) in &plan.attempts {
         last_backends = format!("{backends:?} (fallback={force_fallback})");
         let instance = new_instance(backends, display);
 
@@ -504,11 +530,20 @@ async fn create_device_stack(
             continue;
         };
 
-        let (device, queue, capabilities) = request_device_and_caps(&adapter, config).await?;
+        if !plan.accepts(force_fallback, adapter.get_info().device_type) {
+            continue;
+        }
+        let (device, queue, capabilities) = match request_device_and_caps(&adapter, config).await {
+            Err(err) if plan.ordered => {
+                device_error.get_or_insert(err);
+                continue;
+            }
+            result => result?,
+        };
         return Ok((instance, adapter, device, queue, capabilities));
     }
 
-    Err(GpuError::NoAdapter {
+    Err(device_error.unwrap_or(GpuError::NoAdapter {
         backends: last_backends,
-    })
+    }))
 }
