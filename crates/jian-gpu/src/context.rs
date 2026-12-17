@@ -128,9 +128,7 @@ impl GpuContext {
             // 1. Probe WebGPU without touching the `<canvas>` so a failing
             //    `navigator.gpu.requestAdapter()` never poisons `getContext("webgl2")`.
             if allowed_backends.contains(wgpu::Backends::BROWSER_WEBGPU) {
-                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                desc.backends = wgpu::Backends::BROWSER_WEBGPU;
-                let webgpu_instance = wgpu::Instance::new(desc);
+                let webgpu_instance = new_instance(wgpu::Backends::BROWSER_WEBGPU, None);
 
                 for &force_fallback in fallback_flags {
                     let Ok(adapter) = webgpu_instance
@@ -171,9 +169,7 @@ impl GpuContext {
             // 2. Fallback to WebGL2 on the untouched `<canvas>`: `wgpu` GL
             //    requires `compatible_surface: Some(&surface)` during adapter lookup.
             if allowed_backends.contains(wgpu::Backends::GL) || config.backends.is_none() {
-                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-                desc.backends = wgpu::Backends::GL;
-                let gl_instance = wgpu::Instance::new(desc);
+                let gl_instance = new_instance(wgpu::Backends::GL, None);
                 let surface = unsafe {
                     create_raw_surface(&gl_instance, raw_window_handle, raw_display_handle)
                 }?;
@@ -209,6 +205,7 @@ impl GpuContext {
             let attempts = config.adapter_attempts();
             let mut last_backends = String::new();
             let mut last_surface_err: Option<GpuError> = None;
+            let mut last_device_err: Option<GpuError> = None;
             let mut tried_adapter = false;
             // SAFETY: forwarded from this function's contract.
             let display = unsafe { DisplayHandleBox::new(raw_display_handle) };
@@ -242,7 +239,13 @@ impl GpuContext {
                 };
 
                 let (device, queue, capabilities) =
-                    request_device_and_caps(&adapter, &config).await?;
+                    match request_device_and_caps(&adapter, &config).await {
+                        Ok(parts) => parts,
+                        Err(err) => {
+                            last_device_err = Some(err);
+                            continue;
+                        }
+                    };
                 let mut ctx =
                     Self::from_parts(instance, adapter, device, queue, capabilities, config);
                 ctx.display = Some(display);
@@ -256,9 +259,10 @@ impl GpuContext {
                 }));
             }
 
-            Err(GpuError::NoAdapter {
+            // Report why the device failed rather than a generic "no adapter".
+            Err(last_device_err.unwrap_or(GpuError::NoAdapter {
                 backends: last_backends,
-            })
+            }))
         }
     }
 
@@ -486,6 +490,7 @@ async fn create_device_stack(
 > {
     let attempts = config.adapter_attempts();
     let mut last_backends = String::new();
+    let mut last_device_err: Option<GpuError> = None;
 
     for (backends, force_fallback) in attempts {
         last_backends = format!("{backends:?} (fallback={force_fallback})");
@@ -504,11 +509,17 @@ async fn create_device_stack(
             continue;
         };
 
-        let (device, queue, capabilities) = request_device_and_caps(&adapter, config).await?;
-        return Ok((instance, adapter, device, queue, capabilities));
+        match request_device_and_caps(&adapter, config).await {
+            Ok((device, queue, capabilities)) => {
+                return Ok((instance, adapter, device, queue, capabilities));
+            }
+            // Keep going: a later attempt (another backend, or the software
+            // fallback) may still open a device.
+            Err(err) => last_device_err = Some(err),
+        }
     }
 
-    Err(GpuError::NoAdapter {
+    Err(last_device_err.unwrap_or(GpuError::NoAdapter {
         backends: last_backends,
-    })
+    }))
 }

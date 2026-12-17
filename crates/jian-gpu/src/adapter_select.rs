@@ -48,6 +48,20 @@ impl HasDisplayHandle for DisplayHandleBox {
     }
 }
 
+/// Instance flags for every `wgpu::Instance` Jian creates: `wgpu`'s
+/// build-config defaults minus `VALIDATION_INDIRECT_CALL`.
+///
+/// `wgpu-core` enables indirect-call validation even in release builds and
+/// compiles its validation compute pipelines inside `request_device`. When
+/// the driver rejects them (seen on Intel Iris Pro Macs running macOS 12),
+/// `wgpu-core` reports the failure as `DeviceError::Lost`, so device creation
+/// fails with "Parent device is lost" and the app cannot start
+/// (openpencil#314). Jian never issues indirect draws or dispatches, so the
+/// validation guards nothing and only costs start-up time.
+pub(crate) fn instance_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::default() - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL
+}
+
 /// Create a `wgpu::Instance` for `backends`, bound to `display` when given.
 pub(crate) fn new_instance(
     backends: wgpu::Backends,
@@ -58,6 +72,7 @@ pub(crate) fn new_instance(
         None => wgpu::InstanceDescriptor::new_without_display_handle(),
     };
     desc.backends = backends;
+    desc.flags = instance_flags();
     wgpu::Instance::new(desc)
 }
 
