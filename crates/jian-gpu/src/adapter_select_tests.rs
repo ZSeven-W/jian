@@ -85,3 +85,14 @@ fn no_vendor_signal_defers_to_power_preference() {
         None
     );
 }
+
+#[test]
+fn instances_skip_indirect_call_validation() {
+    // openpencil#314: wgpu-core builds its indirect-validation pipelines in
+    // `request_device` and reports any failure as "Parent device is lost".
+    let flags = super::instance_flags();
+    assert!(!flags.contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
+    // Everything else wgpu would enable for this build type is kept.
+    let expected = wgpu::InstanceFlags::default() - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL;
+    assert_eq!(flags, expected);
+}
