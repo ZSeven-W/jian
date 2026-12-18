@@ -144,10 +144,48 @@ impl GpuConfig {
     /// adapter acquisition.
     pub fn adapter_attempts(&self) -> Vec<(wgpu::Backends, bool)> {
         let platform = PlatformKind::current();
-        let primary = self
-            .backends
-            .or_else(wgpu::Backends::from_env)
-            .unwrap_or_else(|| platform.preferred_backends());
+        let primary = self.backends.or_else(wgpu::Backends::from_env);
+        self.plan_for(platform, primary, false).attempts
+    }
+
+    pub(crate) fn device_plan(&self, on_screen: bool) -> AdapterPlan {
+        let platform = PlatformKind::current();
+        let primary = self.backends.or_else(wgpu::Backends::from_env);
+        let window_default = on_screen
+            && platform == PlatformKind::Windows
+            && std::env::var("WGPU_ADAPTER_NAME")
+                .unwrap_or_default()
+                .is_empty()
+            && wgpu::PowerPreference::from_env().is_none();
+        self.plan_for(platform, primary, window_default)
+    }
+
+    fn plan_for(
+        &self,
+        platform: PlatformKind,
+        primary: Option<wgpu::Backends>,
+        window_default: bool,
+    ) -> AdapterPlan {
+        if window_default
+            && platform == PlatformKind::Windows
+            && primary.is_none()
+            && !self.force_fallback_adapter
+        {
+            let mut attempts = vec![
+                (wgpu::Backends::DX12, false),
+                (wgpu::Backends::VULKAN, false),
+            ];
+            if self.allow_software_fallback {
+                attempts.push((wgpu::Backends::DX12, true));
+                attempts.push((wgpu::Backends::GL, false));
+                attempts.push((wgpu::Backends::VULKAN | wgpu::Backends::GL, true));
+            }
+            return AdapterPlan {
+                attempts,
+                ordered: true,
+            };
+        }
+        let primary = primary.unwrap_or_else(|| platform.preferred_backends());
         let mut attempts = Vec::new();
         if self.force_fallback_adapter {
             attempts.push((primary, true));
@@ -155,7 +193,10 @@ impl GpuConfig {
             if fb != primary {
                 attempts.push((fb, true));
             }
-            return attempts;
+            return AdapterPlan {
+                attempts,
+                ordered: false,
+            };
         }
         attempts.push((primary, false));
         if self.allow_software_fallback {
@@ -168,7 +209,80 @@ impl GpuConfig {
                 attempts.push((fb, true));
             }
         }
-        attempts
+        AdapterPlan {
+            attempts,
+            ordered: false,
+        }
+    }
+}
+
+pub(crate) struct AdapterPlan {
+    pub attempts: Vec<(wgpu::Backends, bool)>,
+    pub ordered: bool,
+}
+
+impl AdapterPlan {
+    pub fn accepts(&self, force: bool, device: wgpu::DeviceType) -> bool {
+        !self.ordered || force || device != wgpu::DeviceType::Cpu
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::Backends;
+
+    #[test]
+    fn windows_window_prefers_dx12_then_vulkan_before_software() {
+        let config = GpuConfig::default();
+        let plan = config.plan_for(PlatformKind::Windows, None, true);
+        assert!(!plan.accepts(false, wgpu::DeviceType::Cpu));
+        assert!(plan.accepts(true, wgpu::DeviceType::Cpu));
+        assert!(plan.accepts(false, wgpu::DeviceType::IntegratedGpu));
+        let attempts = plan.attempts;
+        assert_eq!(attempts[0], (Backends::DX12, false));
+        assert_eq!(attempts[1], (Backends::VULKAN, false));
+        assert_eq!(attempts[2], (Backends::DX12, true));
+        let hardware = GpuConfig {
+            allow_software_fallback: false,
+            ..config
+        };
+        assert_eq!(
+            hardware
+                .plan_for(PlatformKind::Windows, None, true)
+                .attempts,
+            &attempts[..2]
+        );
+    }
+
+    #[test]
+    fn preserves_explicit_backends_headless_and_other_platforms() {
+        let config = GpuConfig::default();
+        let windows = PlatformKind::Windows;
+        let combined = Backends::DX12 | Backends::VULKAN;
+        assert_eq!(
+            config.plan_for(windows, None, false).attempts[0],
+            (combined, false)
+        );
+        for requested in [Backends::VULKAN, Backends::DX12, combined] {
+            let plan = config.plan_for(windows, Some(requested), true);
+            assert!(!plan.ordered);
+            assert_eq!(plan.attempts[0], (requested, false));
+        }
+        let linux = PlatformKind::Linux;
+        assert_eq!(
+            config.plan_for(linux, None, true).attempts,
+            config.plan_for(linux, None, false).attempts
+        );
+        let software = GpuConfig {
+            force_fallback_adapter: true,
+            ..config
+        };
+        assert!(software
+            .plan_for(windows, None, true)
+            .attempts
+            .iter()
+            .all(|(_, force)| *force));
     }
 }
 
