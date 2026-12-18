@@ -10,6 +10,7 @@ use skrifa::color::{
 };
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::DrawSettings;
+use skrifa::raw::types::BoundingBox;
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use zeno::{Command, Format, Mask, Origin, Scratch, Transform, Vector};
@@ -18,6 +19,14 @@ use zeno::{Command, Format, Mask, Origin, Scratch, Transform, Vector};
 use crate::error::TextError;
 use crate::error::TextResult;
 use crate::rasterizer::{GlyphBitmapFormat, RasterRequest, RasterizedGlyph, ZenoOutlinePen};
+
+#[path = "colr_paint.rs"]
+mod colr_paint;
+use colr_paint::Paint;
+
+#[cfg(test)]
+#[path = "colr_paint_tests.rs"]
+mod tests;
 
 pub(crate) fn rasterize_colr_glyph(
     font: &FontRef<'_>,
@@ -37,36 +46,45 @@ pub(crate) fn rasterize_colr_glyph(
     let upem = font.head().map(|h| h.units_per_em()).unwrap_or(1000);
     let scale = Size::new(req.font_size).linear_scale(upem);
 
-    let mut collector = ColrLayerCollector {
-        palette,
-        transform_stack: vec![ColrTransform::default()],
-        clip_glyph: None,
-        layers: Vec::new(),
-    };
+    let mut collector = ColrLayerCollector::new(palette);
     if color_glyph.paint(location, &mut collector).is_err() || collector.layers.is_empty() {
         return Ok(None);
     }
 
     let outlines = font.outline_glyphs();
-    let mut rendered_layers: Vec<(zeno::Placement, Vec<u8>, [u8; 4])> = Vec::new();
+    let mut masks: Vec<Coverage> = Vec::with_capacity(collector.clips.len());
     let mut min_x = i32::MAX;
     let mut max_x = i32::MIN;
     let mut min_y = i32::MAX;
     let mut max_y = i32::MIN;
 
-    for layer in collector.layers {
-        let Some(outline) = outlines.get(layer.glyph_id) else {
-            continue;
-        };
+    for clip in collector.clips {
         commands.clear();
-        let mut pen = ZenoOutlinePen { commands };
-        if outline
-            .draw(DrawSettings::unhinted(Size::unscaled(), location), &mut pen)
-            .is_err()
-        {
-            continue;
+        let pixel_bounds = matches!(clip.shape, ClipShape::Box(_))
+            && clip.transform.xy == 0.0
+            && clip.transform.yx == 0.0;
+        match clip.shape {
+            ClipShape::Glyph(glyph_id) => {
+                let Some(outline) = outlines.get(glyph_id) else {
+                    return Ok(None);
+                };
+                let mut pen = ZenoOutlinePen { commands };
+                if outline
+                    .draw(DrawSettings::unhinted(Size::unscaled(), location), &mut pen)
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+            }
+            ClipShape::Box(rect) => commands.extend([
+                Command::MoveTo(Vector::new(rect.x_min, rect.y_min)),
+                Command::LineTo(Vector::new(rect.x_max, rect.y_min)),
+                Command::LineTo(Vector::new(rect.x_max, rect.y_max)),
+                Command::LineTo(Vector::new(rect.x_min, rect.y_max)),
+                Command::Close,
+            ]),
         }
-        let t = layer.transform;
+        let t = clip.transform;
         let zeno_t = Transform::new(
             t.xx * scale,
             t.yx * scale,
@@ -86,6 +104,27 @@ pub(crate) fn rasterize_colr_glyph(
             .inspect(|fmt, w, h| mask_buf.resize(fmt.buffer_size(w, h), 0))
             .render_into(&mut mask_buf[..], None);
 
+        if pixel_bounds {
+            for alpha in &mut mask_buf {
+                if *alpha > 0 {
+                    *alpha = 255;
+                }
+            }
+        }
+        let mut coverage = Coverage {
+            placement: pl,
+            mask: mask_buf,
+        };
+        if let Some(parent) = clip.parent {
+            coverage.intersect(&masks[parent]);
+        }
+        masks.push(coverage);
+    }
+    for operation in &collector.layers {
+        let Draw::Fill { clip, .. } = operation else {
+            continue;
+        };
+        let pl = masks[*clip].placement;
         if pl.width == 0 || pl.height == 0 {
             continue;
         }
@@ -94,10 +133,9 @@ pub(crate) fn rasterize_colr_glyph(
         max_x = max_x.max(pl.left + pl.width as i32);
         min_y = min_y.min(top_y);
         max_y = max_y.max(top_y + pl.height as i32);
-        rendered_layers.push((pl, mask_buf, layer.rgba));
     }
 
-    if rendered_layers.is_empty() || max_x <= min_x || max_y <= min_y {
+    if max_x <= min_x || max_y <= min_y {
         return Ok(None);
     }
 
@@ -105,11 +143,38 @@ pub(crate) fn rasterize_colr_glyph(
     let height = (max_y - min_y) as u32;
     let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
 
-    for (pl, mask, color) in rendered_layers {
+    let mut groups = Vec::new();
+    for operation in collector.layers {
+        let (clip, paint) = match operation {
+            Draw::Push => {
+                let group = vec![0; rgba.len()];
+                groups.push(std::mem::replace(&mut rgba, group));
+                continue;
+            }
+            Draw::Pop(mode) => {
+                let Some(mut backdrop) = groups.pop() else {
+                    return Ok(None);
+                };
+                composite(&mut backdrop, &rgba, mode);
+                rgba = backdrop;
+                continue;
+            }
+            Draw::Fill { clip, paint } => (clip, paint),
+        };
+        let pl = masks[clip].placement;
         let dst_x0 = pl.left - min_x;
         let dst_y0 = (-pl.top) - min_y;
         blit_colored_mask(
-            &mask, pl.width, pl.height, dst_x0, dst_y0, color, &mut rgba, width, height,
+            &masks[clip].mask,
+            pl,
+            dst_x0,
+            dst_y0,
+            paint,
+            scale,
+            req.subpixel_bin.offset_px(),
+            &mut rgba,
+            width,
+            height,
         );
     }
 
@@ -193,35 +258,75 @@ pub(crate) fn rasterize_bitmap_glyph(
     }))
 }
 
-struct ColrLayer {
-    glyph_id: GlyphId,
+enum Draw {
+    Fill { clip: usize, paint: Paint },
+    Push,
+    Pop(CompositeMode),
+}
+
+enum ClipShape {
+    Glyph(GlyphId),
+    Box(BoundingBox<f32>),
+}
+
+struct Clip {
+    shape: ClipShape,
     transform: ColrTransform,
-    rgba: [u8; 4],
+    parent: Option<usize>,
+}
+
+struct Coverage {
+    placement: zeno::Placement,
+    mask: Vec<u8>,
+}
+
+impl Coverage {
+    fn intersect(&mut self, parent: &Self) {
+        let bounds = parent.placement;
+        let left = self.placement.left - bounds.left;
+        let top = bounds.top - self.placement.top;
+        let width = self.placement.width as usize;
+        for (index, alpha) in self.mask.iter_mut().enumerate() {
+            let column = left + (index % width) as i32;
+            let row = top + (index / width) as i32;
+            if column < 0 || row < 0 || column >= bounds.width as i32 || row >= bounds.height as i32
+            {
+                *alpha = 0;
+            } else {
+                let other = parent.mask[row as usize * bounds.width as usize + column as usize];
+                *alpha = ((u16::from(*alpha) * u16::from(other) + 127) / 255) as u8;
+            }
+        }
+    }
 }
 
 struct ColrLayerCollector<'a> {
     palette: &'a [skrifa::color::Color],
     transform_stack: Vec<ColrTransform>,
-    clip_glyph: Option<GlyphId>,
-    layers: Vec<ColrLayer>,
+    clips: Vec<Clip>,
+    current_clip: Option<usize>,
+    layers: Vec<Draw>,
 }
 
-impl ColrLayerCollector<'_> {
-    fn resolve_palette_color(&self, palette_index: u16, alpha: f32) -> [u8; 4] {
-        let a_mult = alpha.clamp(0.0, 1.0);
-        if palette_index == u16::MAX {
-            return [128, 128, 128, (255.0 * a_mult).round() as u8];
+impl<'a> ColrLayerCollector<'a> {
+    fn new(palette: &'a [skrifa::color::Color]) -> Self {
+        Self {
+            palette,
+            transform_stack: vec![ColrTransform::default()],
+            clips: Vec::new(),
+            current_clip: None,
+            layers: Vec::new(),
         }
-        if let Some(rec) = self.palette.get(usize::from(palette_index)) {
-            [
-                rec.red,
-                rec.green,
-                rec.blue,
-                (f32::from(rec.alpha) * a_mult).round().clamp(0.0, 255.0) as u8,
-            ]
-        } else {
-            [128, 128, 128, (255.0 * a_mult).round() as u8]
-        }
+    }
+
+    fn push_clip(&mut self, shape: ClipShape) {
+        let index = self.clips.len();
+        self.clips.push(Clip {
+            shape,
+            transform: self.current_transform(),
+            parent: self.current_clip,
+        });
+        self.current_clip = Some(index);
     }
 
     fn current_transform(&self) -> ColrTransform {
@@ -231,16 +336,8 @@ impl ColrLayerCollector<'_> {
 
 impl ColorPainter for ColrLayerCollector<'_> {
     fn push_transform(&mut self, transform: ColrTransform) {
-        let prev = self.current_transform();
-        let combined = ColrTransform {
-            xx: prev.xx * transform.xx + prev.xy * transform.yx,
-            yx: prev.yx * transform.xx + prev.yy * transform.yx,
-            xy: prev.xx * transform.xy + prev.xy * transform.yy,
-            yy: prev.yx * transform.xy + prev.yy * transform.yy,
-            dx: prev.xx * transform.dx + prev.xy * transform.dy + prev.dx,
-            dy: prev.yx * transform.dx + prev.yy * transform.dy + prev.dy,
-        };
-        self.transform_stack.push(combined);
+        self.transform_stack
+            .push(self.current_transform() * transform);
     }
 
     fn pop_transform(&mut self) {
@@ -250,39 +347,58 @@ impl ColorPainter for ColrLayerCollector<'_> {
     }
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
-        self.clip_glyph = Some(glyph_id);
+        self.push_clip(ClipShape::Glyph(glyph_id));
     }
 
-    fn push_clip_box(&mut self, _clip_box: skrifa::raw::types::BoundingBox<f32>) {}
+    fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        self.push_clip(ClipShape::Box(clip_box));
+    }
 
     fn pop_clip(&mut self) {
-        self.clip_glyph = None;
+        self.current_clip = self.current_clip.and_then(|index| self.clips[index].parent);
     }
 
     fn fill(&mut self, brush: ColrBrush<'_>) {
-        let Some(glyph_id) = self.clip_glyph else {
+        let Some(clip) = self.current_clip else {
             return;
         };
-        let rgba = match brush {
-            ColrBrush::Solid {
-                palette_index,
-                alpha,
-            } => self.resolve_palette_color(palette_index, alpha),
-            ColrBrush::LinearGradient { color_stops, .. }
-            | ColrBrush::RadialGradient { color_stops, .. }
-            | ColrBrush::SweepGradient { color_stops, .. } => color_stops
-                .first()
-                .map(|s| self.resolve_palette_color(s.palette_index, s.alpha))
-                .unwrap_or([128, 128, 128, 255]),
-        };
-        self.layers.push(ColrLayer {
-            glyph_id,
-            transform: self.current_transform(),
-            rgba,
-        });
+        let paint = Paint::new(brush, self.current_transform(), self.palette);
+        self.layers.push(Draw::Fill { clip, paint });
     }
 
-    fn push_layer(&mut self, _composite_mode: CompositeMode) {}
+    fn push_layer(&mut self, _composite_mode: CompositeMode) {
+        self.layers.push(Draw::Push);
+    }
+
+    fn pop_layer_with_mode(&mut self, mode: CompositeMode) {
+        self.layers.push(Draw::Pop(mode));
+    }
+}
+
+#[test]
+fn colr_brush_transform_does_not_move_the_glyph_outline() {
+    use skrifa::color::Extend;
+    use skrifa::raw::types::Point;
+
+    let mut collector = ColrLayerCollector::new(&[]);
+    let outline = ColrTransform::from_elements([1.0, 0.0, 0.0, 1.0, 12.0, -4.0]);
+    let brush = ColrTransform::from_elements([0.0, 2.0, -2.0, 0.0, -50.0, 30.0]);
+    collector.push_transform(outline);
+    collector.fill_glyph(
+        GlyphId::new(42),
+        Some(brush),
+        ColrBrush::LinearGradient {
+            p0: Point::new(0.0, 0.0),
+            p1: Point::new(1.0, 0.0),
+            color_stops: &[],
+            extend: Extend::Pad,
+        },
+    );
+    assert_eq!(collector.layers.len(), 1);
+    let Draw::Fill { clip, .. } = collector.layers[0] else {
+        panic!("missing fill")
+    };
+    assert_eq!(collector.clips[clip].transform, outline);
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "bitmap-png"))]
@@ -368,16 +484,17 @@ fn resize_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u
 #[allow(clippy::too_many_arguments)]
 fn blit_colored_mask(
     mask: &[u8],
-    mw: u32,
-    mh: u32,
+    placement: zeno::Placement,
     dx: i32,
     dy: i32,
-    color: [u8; 4],
+    paint: Paint,
+    scale: f32,
+    phase: f32,
     dst: &mut [u8],
     dw: u32,
     dh: u32,
 ) {
-    let base_a = f32::from(color[3]) / 255.0;
+    let (mw, mh) = (placement.width, placement.height);
     for y in 0..mh {
         let ty = dy + y as i32;
         if ty < 0 || ty >= dh as i32 {
@@ -392,20 +509,45 @@ fn blit_colored_mask(
             if cov == 0 {
                 continue;
             }
-            let sa = (f32::from(cov) / 255.0) * base_a;
-            let inv_sa = 1.0 - sa;
+            let position = Vector::new(
+                placement.left as f32 + x as f32 + 0.5 - phase,
+                placement.top as f32 - y as f32 - 0.5,
+            ) / scale;
+            let color = paint.sample(position);
             let di = ((ty as u32 * dw + tx as u32) * 4) as usize;
-            let da = f32::from(dst[di + 3]) / 255.0;
-            let out_a = sa + da * inv_sa;
-            if out_a <= 0.0 {
-                continue;
+            source_over(&mut dst[di..di + 4], &color, cov);
+        }
+    }
+}
+
+fn source_over(dst: &mut [u8], src: &[u8], coverage: u8) {
+    let source_alpha = f32::from(src[3]) * f32::from(coverage) / 255.0;
+    if source_alpha == 0.0 {
+        return;
+    }
+    let dest_alpha = f32::from(dst[3]) * (1.0 - source_alpha / 255.0);
+    let alpha = source_alpha + dest_alpha;
+    for channel in 0..3 {
+        dst[channel] = ((f32::from(src[channel]) * source_alpha
+            + f32::from(dst[channel]) * dest_alpha)
+            / alpha)
+            .round() as u8;
+    }
+    dst[3] = alpha.round() as u8;
+}
+
+fn composite(backdrop: &mut [u8], source: &[u8], mode: CompositeMode) {
+    for (dst, src) in backdrop.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+        if mode == CompositeMode::SrcIn {
+            let alpha = (u16::from(dst[3]) * u16::from(src[3]) + 127) / 255;
+            if alpha == 0 {
+                dst.fill(0);
+            } else {
+                dst[..3].copy_from_slice(&src[..3]);
+                dst[3] = alpha as u8;
             }
-            for c in 0..3 {
-                let sc = f32::from(color[c]) * sa;
-                let dc = f32::from(dst[di + c]) * da * inv_sa;
-                dst[di + c] = ((sc + dc) / out_a).round().clamp(0.0, 255.0) as u8;
-            }
-            dst[di + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        } else {
+            source_over(dst, src, 255);
         }
     }
 }
