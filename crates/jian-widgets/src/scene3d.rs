@@ -66,6 +66,17 @@ impl Camera3d {
     }
 }
 
+/// Per-draw surface response. Texture colors use the same display RGB as
+/// the widget; the optional normal map stores tangent-space XYZ in RGB.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finish3d {
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emission: f32,
+    pub normal_scale: f32,
+    pub normal_map: Option<Texture3d>,
+}
+
 /// Immutable indexed triangles. Cloning shares both geometry and GPU buffers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh3d {
@@ -74,6 +85,8 @@ pub struct Mesh3d {
     uvs: Option<Arc<[[f32; 2]]>>,
     normals: Option<Arc<[[f32; 3]]>>,
     texture: Option<Texture3d>,
+    finish: Option<Finish3d>,
+    occlusion: Option<Arc<[f32]>>,
 }
 
 impl Mesh3d {
@@ -95,6 +108,8 @@ impl Mesh3d {
             uvs: None,
             normals: None,
             texture: None,
+            finish: None,
+            occlusion: None,
         })
     }
 
@@ -133,6 +148,33 @@ impl Mesh3d {
         Ok(self)
     }
 
+    pub fn with_occlusion(mut self, visibility: Vec<f32>) -> Result<Self, &'static str> {
+        if visibility.len() != self.positions.len()
+            || visibility.iter().any(|v| !(0.0..=1.).contains(v))
+        {
+            return Err("expected one ambient visibility factor in 0..1 per vertex");
+        }
+        self.occlusion = Some(visibility.into());
+        Ok(self)
+    }
+    pub fn occlusion(&self) -> Option<&[f32]> {
+        self.occlusion.as_deref()
+    }
+    pub fn finish(&self) -> Option<&Finish3d> {
+        self.finish.as_ref()
+    }
+    pub fn with_finish(mut self, finish: Finish3d) -> Result<Self, &'static str> {
+        if [finish.metallic, finish.roughness, finish.emission]
+            .into_iter()
+            .any(|v| !(0.0..=1.).contains(&v))
+            || !(0.0..=4.).contains(&finish.normal_scale)
+            || (finish.normal_map.is_some() && self.uvs.is_none())
+        {
+            return Err("invalid finish or missing UVs");
+        }
+        self.finish = Some(finish);
+        Ok(self)
+    }
     pub fn texture(&self) -> Option<&Texture3d> {
         self.texture.as_ref()
     }

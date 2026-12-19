@@ -16,7 +16,7 @@ use crate::{
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-const INSTANCE_BYTES: u64 = 5 * 16;
+const INSTANCE_BYTES: u64 = 6 * 16;
 
 #[derive(Default)]
 pub(crate) struct Viewports {
@@ -167,12 +167,12 @@ fn create_pipeline(device: &wgpu::Device, samples: u32, depth: bool) -> wgpu::Re
             compilation_options: Default::default(),
             buffers: &[
                 wgpu::VertexBufferLayout {
-                    array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x3],
+                    array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x3,8 => Float32],
                 },
                 wgpu::VertexBufferLayout {
                     array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
+                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4],
                 }
             ],
         },
@@ -254,14 +254,15 @@ impl Viewports {
         for object in scene.objects.iter().filter(|o| o.is_affine()) {
             let mesh = &object.mesh;
             let id = GeometryKey::of(mesh);
-            let mat = MaterialKey::of(mesh.texture());
+            let normal = mesh.finish().and_then(|f| f.normal_map.as_ref());
+            let mat = MaterialKey::of(mesh.texture(), normal);
             match self.materials.entry(mat) {
                 Entry::Occupied(entry) => entry.into_mut().used = true,
                 Entry::Vacant(entry) => {
-                    entry.insert(Material::new(ctx, pipeline, mesh.texture())?);
+                    entry.insert(Material::new(ctx, pipeline, mesh.texture(), normal)?);
                 }
             }
-            if mesh.positions().len() as u64 * 32 > limits.max_buffer_size
+            if mesh.positions().len() as u64 * 36 > limits.max_buffer_size
                 || std::mem::size_of_val(mesh.indices()) as u64 > limits.max_buffer_size
             {
                 return Err(RenderError::GeometryTooLarge);
@@ -276,14 +277,24 @@ impl Viewports {
                             usage,
                         })
                     };
-                    let vertices: Vec<[f32; 8]> = mesh
+                    let vertices: Vec<[f32; 9]> = mesh
                         .positions()
                         .iter()
                         .enumerate()
                         .map(|(i, &[x, y, z])| {
                             let [u, v] = mesh.uvs().map_or([0.; 2], |uv| uv[i]);
                             let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
-                            [x, y, z, u, v, a, b, c]
+                            [
+                                x,
+                                y,
+                                z,
+                                u,
+                                v,
+                                a,
+                                b,
+                                c,
+                                mesh.occlusion().map_or(1., |s| s[i]),
+                            ]
                         })
                         .collect();
                     Geometry {
@@ -319,6 +330,14 @@ impl Viewports {
                     mesh.texture()
                         .map_or(0., |t| if t.unlit { -1. - t.cutoff } else { t.cutoff }),
                 ],
+                mesh.finish().map_or([-1., 0., 0., 0.], |f| {
+                    [
+                        f.metallic,
+                        f.roughness,
+                        f.emission,
+                        if normal.is_some() { f.normal_scale } else { 0. },
+                    ]
+                }),
             ]);
         }
         if instances.is_empty() {

@@ -5,7 +5,7 @@ use jian_gpu::{wgpu, GpuContext};
 use jian_widgets::scene3d::{Mesh3d, Texture3d, Wrap3d};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct GeometryKey(usize, usize, usize, usize);
+pub(crate) struct GeometryKey(usize, usize, usize, usize, usize);
 
 impl GeometryKey {
     pub fn of(mesh: &Mesh3d) -> Self {
@@ -14,24 +14,27 @@ impl GeometryKey {
             mesh.indices().as_ptr() as usize,
             mesh.uvs().map_or(0, |p| p.as_ptr() as usize),
             mesh.normals().map_or(0, |p| p.as_ptr() as usize),
+            mesh.occlusion().map_or(0, |p| p.as_ptr() as usize),
         )
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MaterialKey(usize, [Wrap3d; 2], bool, bool);
+pub(crate) struct MaterialKey(usize, [Wrap3d; 2], bool, bool, usize);
 
 impl MaterialKey {
     pub fn casts_shadow(self) -> bool {
         self.3
     }
-    pub fn of(texture: Option<&Texture3d>) -> Self {
-        texture.map_or(Self(0, [Wrap3d::Clamp; 2], false, true), |t| {
+    pub fn of(texture: Option<&Texture3d>, normal: Option<&Texture3d>) -> Self {
+        let bump = normal.map_or(0, |n| n.pixels().as_ptr() as usize);
+        texture.map_or(Self(0, [Wrap3d::Clamp; 2], false, true, bump), |t| {
             Self(
                 t.pixels().as_ptr() as usize,
                 t.wrap,
                 t.nearest,
                 !t.unlit && t.cutoff == 0.,
+                bump,
             )
         })
     }
@@ -39,6 +42,7 @@ impl MaterialKey {
 
 pub(crate) struct Material {
     _source: Option<Texture3d>,
+    _normal: Option<Texture3d>,
     pub group: wgpu::BindGroup,
     pub used: bool,
 }
@@ -48,39 +52,47 @@ impl Material {
         ctx: &GpuContext,
         pipeline: &wgpu::RenderPipeline,
         source: Option<&Texture3d>,
+        normal: Option<&Texture3d>,
     ) -> Result<Self, RenderError> {
         let device = ctx.device();
-        let [width, height] = source.map_or([1, 1], Texture3d::size);
-        if width.max(height) > device.limits().max_texture_dimension_2d {
-            return Err(RenderError::ImageDecode(
-                "3D texture exceeds device limit".into(),
-            ));
-        }
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+        let upload = |source: Option<&Texture3d>,
+                      fallback: &[u8]|
+         -> Result<wgpu::TextureView, RenderError> {
+            let [width, height] = source.map_or([1, 1], Texture3d::size);
+            if width.max(height) > device.limits().max_texture_dimension_2d {
+                return Err(RenderError::ImageDecode(
+                    "3D texture exceeds device limit".into(),
+                ));
+            }
+            let size = wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("jian-3d-albedo"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            ctx.queue().write_texture(
+                texture.as_image_copy(),
+                source.map_or(fallback, Texture3d::pixels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                size,
+            );
+            Ok(texture.create_view(&Default::default()))
         };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("jian-3d-albedo"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        ctx.queue().write_texture(
-            texture.as_image_copy(),
-            source.map_or(&[255u8; 4][..], Texture3d::pixels),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            size,
-        );
+        let view = upload(source, &[255; 4])?;
+        let normal_view = upload(normal, &[128, 128, 255, 255])?;
         let modes = source
             .map_or([Wrap3d::Clamp; 2], |t| t.wrap)
             .map(|mode| match mode {
@@ -100,7 +112,7 @@ impl Material {
             min_filter: filter,
             ..Default::default()
         });
-        let view = texture.create_view(&Default::default());
+
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("jian-3d-material"),
             layout: &pipeline.get_bind_group_layout(1),
@@ -113,10 +125,15 @@ impl Material {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&normal_view),
+                },
             ],
         });
         Ok(Self {
             _source: source.cloned(),
+            _normal: normal.cloned(),
             group,
             used: true,
         })
