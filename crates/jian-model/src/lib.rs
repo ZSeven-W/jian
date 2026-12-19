@@ -74,7 +74,7 @@ pub struct Part {
     /// 6..64 around a curved shape.
     #[serde(default = "segments")]
     pub segments: usize,
-    /// Lathe cross-section pairs [radius,y], bottom to top, in local units.
+    /// Lathe cross-section pairs `[radius,y]`, bottom to top, in local units.
     #[serde(default)]
     pub profile: Vec<[f32; 2]>,
     /// Custom triangle mesh in local units.
@@ -118,7 +118,7 @@ pub enum Channel {
 pub struct Track {
     pub part: String,
     pub channel: Channel,
-    /// [seconds, x, y, z] in ascending order, absolute local values. Rotations in degrees.
+    /// `[seconds, x, y, z]` in ascending order, absolute local values. Rotations in degrees.
     pub keys: Vec<[f32; 4]>,
 }
 

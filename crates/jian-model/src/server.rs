@@ -37,7 +37,7 @@ struct Name {
 struct Edit {
     /// Existing part ID, or the ID for a new part.
     id: String,
-    /// Merge only these fields, for example {"size":[0.2,1,0.3]}. Null resets a field.
+    /// Merge only these fields, for example `{"size":[0.2,1,0.3]}`. Null resets a field.
     #[serde(default)]
     patch: serde_json::Map<String, Value>,
     #[serde(default)]

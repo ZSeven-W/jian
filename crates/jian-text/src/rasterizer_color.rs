@@ -537,7 +537,12 @@ fn source_over(dst: &mut [u8], src: &[u8], coverage: u8) {
 }
 
 fn composite(backdrop: &mut [u8], source: &[u8], mode: CompositeMode) {
-    for (dst, src) in backdrop.chunks_exact_mut(4).zip(source.chunks_exact(4)) {
+    for (dst, src) in backdrop
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(source.as_chunks::<4>().0)
+    {
         if mode == CompositeMode::SrcIn {
             let alpha = (u16::from(dst[3]) * u16::from(src[3]) + 127) / 255;
             if alpha == 0 {
