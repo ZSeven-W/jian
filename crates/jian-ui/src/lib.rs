@@ -51,7 +51,30 @@ pub use focus::{FocusHandle, FocusId, FocusTracker};
 pub use glass_style::GlassStyle;
 pub use icon::{icon, IconElement};
 pub use jian_a11y::{accesskit, A11yPreferences, LiveAnnounceQueue};
-pub use jian_widgets::scene3d;
+#[cfg(feature = "model-3d")]
+mod model3d;
+#[cfg(feature = "physics-3d")]
+pub mod physics3d;
+/// Geometry, textures and optional game assets for the embedded viewport.
+pub mod scene3d {
+    #[cfg(feature = "model-3d")]
+    pub use crate::model3d::{Clip3d, Model3d, Playback3d};
+    pub use jian_widgets::scene3d::*;
+
+    /// Decode PNG, JPEG or WebP. RGBA rows start at the top of the image.
+    pub fn decode_texture(bytes: &[u8]) -> Result<Texture3d, String> {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let rgba = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
+        Texture3d::from_rgba8(rgba.width(), rgba.height(), rgba.into_raw()).map_err(str::to_owned)
+    }
+}
 pub use jian_widgets::{Color, Painter, Point2D, Rect};
 pub use op_dsl_view::{OpDslElement, OpDslView};
 pub use style::{

@@ -1,6 +1,7 @@
 //! Independent depth per embedded viewport. The color attachment stays on
 //! the GPU and is sampled by the existing, clip-aware 2D image pipeline.
-use std::collections::HashMap;
+use crate::viewport_material::{GeometryKey, Material, MaterialKey};
+use std::collections::{hash_map::Entry, HashMap};
 
 use jian_gpu::{
     wgpu::{self, util::DeviceExt},
@@ -21,7 +22,8 @@ const INSTANCE_BYTES: u64 = 5 * 16;
 pub(crate) struct Viewports {
     pipeline: Option<wgpu::RenderPipeline>,
     targets: Vec<Target>,
-    meshes: HashMap<usize, Geometry>,
+    meshes: HashMap<GeometryKey, Geometry>,
+    materials: HashMap<MaterialKey, Material>,
     next: usize,
 }
 
@@ -111,8 +113,8 @@ fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline 
             compilation_options: Default::default(),
             buffers: &[
                 wgpu::VertexBufferLayout {
-                    array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                    array_stride: 32, step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x3],
                 },
                 wgpu::VertexBufferLayout {
                     array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
@@ -143,6 +145,9 @@ fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline 
 impl Viewports {
     pub fn begin_frame(&mut self) {
         self.next = 0;
+        for mat in self.materials.values_mut() {
+            mat.used = false;
+        }
         for geometry in self.meshes.values_mut() {
             geometry.used = false;
         }
@@ -153,6 +158,7 @@ impl Viewports {
             cache.release(&key(i));
         }
         self.targets.truncate(self.next);
+        self.materials.retain(|_, m| m.used);
         self.meshes.retain(|_, g| g.used);
     }
 
@@ -186,12 +192,22 @@ impl Viewports {
         if scene.objects.len() as u64 > limits.max_buffer_size / INSTANCE_BYTES {
             return Err(RenderError::GeometryTooLarge);
         }
+        let pipeline = self
+            .pipeline
+            .get_or_insert_with(|| create_pipeline(device, ctx.capabilities().msaa_sample_count));
         let mut instances = Vec::with_capacity(scene.objects.len());
-        let mut batches: Vec<(usize, u64, u32)> = Vec::new();
+        let mut batches: Vec<((GeometryKey, MaterialKey), u64, u32)> = Vec::new();
         for object in scene.objects.iter().filter(|o| o.is_affine()) {
             let mesh = &object.mesh;
-            let id = mesh.positions().as_ptr() as usize;
-            if std::mem::size_of_val(mesh.positions()) as u64 > limits.max_buffer_size
+            let id = GeometryKey::of(mesh);
+            let mat = MaterialKey::of(mesh.texture());
+            match self.materials.entry(mat) {
+                Entry::Occupied(entry) => entry.into_mut().used = true,
+                Entry::Vacant(entry) => {
+                    entry.insert(Material::new(ctx, pipeline, mesh.texture())?);
+                }
+            }
+            if mesh.positions().len() as u64 * 32 > limits.max_buffer_size
                 || std::mem::size_of_val(mesh.indices()) as u64 > limits.max_buffer_size
             {
                 return Err(RenderError::GeometryTooLarge);
@@ -206,10 +222,20 @@ impl Viewports {
                             usage,
                         })
                     };
+                    let vertices: Vec<[f32; 8]> = mesh
+                        .positions()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &[x, y, z])| {
+                            let [u, v] = mesh.uvs().map_or([0.; 2], |uv| uv[i]);
+                            let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
+                            [x, y, z, u, v, a, b, c]
+                        })
+                        .collect();
                     Geometry {
                         mesh: mesh.clone(),
                         vertices: upload(
-                            bytemuck::cast_slice(mesh.positions()),
+                            bytemuck::cast_slice(&vertices),
                             wgpu::BufferUsages::VERTEX,
                         ),
                         indices: upload(
@@ -220,21 +246,24 @@ impl Viewports {
                     }
                 })
                 .used = true;
-            if let Some(last) = batches.last_mut().filter(|last| last.0 == id) {
+            if let Some(last) = batches.last_mut().filter(|last| last.0 == (id, mat)) {
                 last.2 += 1;
             } else {
-                batches.push((id, instances.len() as u64 * INSTANCE_BYTES, 1));
+                batches.push(((id, mat), instances.len() as u64 * INSTANCE_BYTES, 1));
             }
             let [x, y, z, t] = object.transform.to_cols_array_2d();
             let c = object.color;
-            instances.push([x, y, z, t, [c.r, c.g, c.b, 1.]]);
+            instances.push([
+                x,
+                y,
+                z,
+                t,
+                [c.r, c.g, c.b, mesh.texture().map_or(0., |t| t.cutoff)],
+            ]);
         }
         if instances.is_empty() {
             return Ok(None);
         }
-        let pipeline = self
-            .pipeline
-            .get_or_insert_with(|| create_pipeline(device, ctx.capabilities().msaa_sample_count));
         // All passes share a command submission. A different slot per viewport
         // prevents later queue writes from overwriting earlier uniforms.
         let slot = self.next;
@@ -295,7 +324,8 @@ impl Viewports {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
-        for (id, offset, count) in batches {
+        for ((id, mat), offset, count) in batches {
+            pass.set_bind_group(1, &self.materials[&mat].group, &[]);
             let g = &self.meshes[&id];
             pass.set_vertex_buffer(0, g.vertices.slice(..));
             pass.set_vertex_buffer(1, target.instances.slice(offset..));

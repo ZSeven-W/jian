@@ -1,7 +1,8 @@
 //! Platform-neutral geometry shared by the GPU pass and pointer picking.
 //! Right-handed world, +Y up. Screen coordinates are logical pixels, Y down.
+pub use crate::texture3d::{Texture3d, Wrap3d};
 use crate::{Color, Point2D, Rect};
-pub use glam::{Mat4, Quat, Vec3};
+pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
 use std::sync::{Arc, OnceLock};
 
 /// Perspective camera. Angles are in radians. Depth is in WebGPU's 0..1 range.
@@ -70,6 +71,9 @@ impl Camera3d {
 pub struct Mesh3d {
     positions: Arc<[[f32; 3]]>,
     indices: Arc<[u32]>,
+    uvs: Option<Arc<[[f32; 2]]>>,
+    normals: Option<Arc<[[f32; 3]]>>,
+    texture: Option<Texture3d>,
 }
 
 impl Mesh3d {
@@ -88,6 +92,9 @@ impl Mesh3d {
         Ok(Self {
             positions: positions.into(),
             indices: indices.into(),
+            uvs: None,
+            normals: None,
+            texture: None,
         })
     }
 
@@ -98,21 +105,77 @@ impl Mesh3d {
         &self.indices
     }
 
-    /// Shared unit cube centered at the origin.
+    pub fn with_uvs(mut self, uvs: Vec<[f32; 2]>) -> Result<Self, &'static str> {
+        if uvs.len() != self.positions.len() || !uvs.iter().flatten().all(|v| v.is_finite()) {
+            return Err("expected one finite UV per vertex");
+        }
+        self.uvs = Some(uvs.into());
+        Ok(self)
+    }
+
+    pub fn with_normals(mut self, normals: Vec<[f32; 3]>) -> Result<Self, &'static str> {
+        if normals.len() != self.positions.len() || !normals.iter().flatten().all(|v| v.is_finite())
+        {
+            return Err("expected one finite normal per vertex");
+        }
+        self.normals = Some(normals.into());
+        Ok(self)
+    }
+
+    pub fn with_texture(mut self, texture: Texture3d) -> Result<Self, &'static str> {
+        if self.uvs.is_none() {
+            return Err("texture requires UV coordinates");
+        }
+        if !(0.0..=1.0).contains(&texture.cutoff) {
+            return Err("invalid alpha cutoff");
+        }
+        self.texture = Some(texture);
+        Ok(self)
+    }
+
+    pub fn texture(&self) -> Option<&Texture3d> {
+        self.texture.as_ref()
+    }
+    pub fn uvs(&self) -> Option<&[[f32; 2]]> {
+        self.uvs.as_deref()
+    }
+    pub fn normals(&self) -> Option<&[[f32; 3]]> {
+        self.normals.as_deref()
+    }
+
+    /// Preserve topology, UVs and material while applying a deformed pose.
+    pub fn with_positions(mut self, positions: Vec<[f32; 3]>) -> Result<Self, &'static str> {
+        if positions.len() != self.positions.len()
+            || !positions.iter().flatten().all(|v| v.is_finite())
+        {
+            return Err("invalid deformed positions");
+        }
+        self.positions = positions.into();
+        Ok(self)
+    }
+
+    /// Shared unit cube centered at the origin, with separate UVs on all six faces.
     pub fn cube() -> Self {
         static CUBE: OnceLock<Mesh3d> = OnceLock::new();
         CUBE.get_or_init(|| {
-            let vertices = (0..8)
-                .map(|i| [1, 2, 4].map(|bit| if i & bit == 0 { -0.5 } else { 0.5 }))
-                .collect();
-            Self::new(
-                vertices,
-                vec![
-                    0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1,
-                    5, 0, 5, 4, 2, 6, 7, 2, 7, 3,
-                ],
-            )
-            .unwrap()
+            let mut vertices = Vec::new();
+            let mut uvs = Vec::new();
+            let mut indices = Vec::new();
+            for face in [
+                [1, 0, 2, 3],
+                [4, 5, 7, 6],
+                [0, 4, 6, 2],
+                [5, 1, 3, 7],
+                [0, 1, 5, 4],
+                [6, 7, 3, 2],
+            ] {
+                let n = vertices.len() as u32;
+                vertices
+                    .extend(face.map(|i| [1, 2, 4].map(|b| if i & b == 0 { -0.5 } else { 0.5 })));
+                uvs.extend([[0., 1.], [1., 1.], [1., 0.], [0., 0.]]);
+                indices.extend([n, n + 1, n + 2, n, n + 2, n + 3]);
+            }
+            Self::new(vertices, indices).unwrap().with_uvs(uvs).unwrap()
         })
         .clone()
     }
@@ -157,6 +220,7 @@ impl Object3d {
 pub struct Hit3d {
     pub id: u64,
     pub triangle: usize,
+    pub uv: Option<[f32; 2]>,
     pub position: Vec3,
     /// World-space face normal pointing toward the eye.
     pub normal: Vec3,
@@ -207,9 +271,9 @@ impl Scene3d {
                     .transform
                     .transform_point3(object.mesh.positions[i as usize].into())
             };
-            for (triangle, &[a, b, c]) in object.mesh.indices.as_chunks::<3>().0.iter().enumerate()
+            for (triangle, &[ia, b, c]) in object.mesh.indices.as_chunks::<3>().0.iter().enumerate()
             {
-                let a = vertex(a);
+                let a = vertex(ia);
                 let ab = vertex(b) - a;
                 let ac = vertex(c) - a;
                 let h = ray.cross(ac);
@@ -226,10 +290,20 @@ impl Scene3d {
                 let v = ray.dot(q) / det;
                 let distance = ac.dot(q) / det;
                 if v >= 0. && u + v <= 1. && distance >= 0. && distance < closest {
+                    let uv = object.mesh.uvs().map(|uvs| {
+                        let convert = |i: u32| Point2D::from(uvs[i as usize]);
+                        (convert(ia) * (1. - u - v) + convert(b) * u + convert(c) * v).to_array()
+                    });
+                    if let (Some(uv), Some(tex)) = (uv, object.mesh.texture()) {
+                        if !tex.visible(uv) {
+                            continue;
+                        }
+                    }
                     closest = distance;
                     hit = Some(Hit3d {
                         id: object.id,
                         triangle,
+                        uv,
                         position: start + ray * distance,
                         normal: ab.cross(ac).normalize_or_zero() * det.signum(),
                     });

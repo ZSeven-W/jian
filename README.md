@@ -45,6 +45,14 @@ DOM, without an Electron tax.
 
 ## 3D viewports in Rust
 
+[用 AI 做一个会跳的 3D 角色](crates/jian-model/README.md) · [Editable rabbit model](crates/jian-model/examples/rabbit.json)
+
+Run `cargo run --release -p jian-gallery -- --mochi` to dress the rabbit
+and jump between cloud cakes. Use `jian-model` to turn named parts into
+a textured, animated GLB via the CLI or a local MCP server.
+
+[![Mochi in Jian UI](crates/jian-model/docs/mochi.jpg)](crates/jian-model/README.md)
+
 The [Jian UI 3D guide](crates/jian-ui/VIEWPORT_3D.md) shows how to place a
 perspective scene inside a regular layout and pick individual triangles.
 Run the playable island example with `cargo run -p jian-gallery -- --island`.

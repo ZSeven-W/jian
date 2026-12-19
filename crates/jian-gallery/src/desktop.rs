@@ -49,8 +49,21 @@ pub fn run_island() -> Result<(), winit::error::EventLoopError> {
     event_loop.run_app(&mut app)
 }
 
+pub fn run_mochi() -> Result<(), winit::error::EventLoopError> {
+    let event_loop = EventLoop::new()?;
+    let mut app = DesktopGallery::new(None);
+    app.mochi = Some((Instant::now(), None));
+    let mut args = std::env::args_os().skip_while(|s| s != "--mochi");
+    app.model_file = args.nth(1).map(std::path::PathBuf::from);
+    event_loop.run_app(&mut app)
+}
+
 struct DesktopGallery {
+    mochi: Option<(Instant, Option<Entity<crate::mochi::Mochi>>)>,
     island: Option<(Instant, Option<Entity<crate::island::Island>>)>,
+    model_file: Option<std::path::PathBuf>,
+    model_modified: Option<std::time::SystemTime>,
+    next_poll: Instant,
     occluded: bool,
     host: Option<WgpuWindowHost>,
     /// Mobile demo mode: when its tour started, and the mounted demo.
@@ -66,6 +79,10 @@ impl DesktopGallery {
         Self {
             host: None,
             island: None,
+            mochi: None,
+            model_file: None,
+            model_modified: None,
+            next_poll: Instant::now(),
             occluded: false,
             mobile: mobile_since.map(|start| (start, None)),
             window: None,
@@ -102,7 +119,11 @@ impl DesktopGallery {
         let mut config = GpuConfig::headless();
         config.label = "jian-gallery2-wgpu".to_owned();
         let mut host = WgpuWindowHost::new_native(config, width, height, scale)?;
-        if let Some((_, demo)) = self.island.as_mut() {
+        if let Some((_, demo)) = self.mochi.as_mut() {
+            let root = host.new_entity(|_| crate::mochi::Mochi::default());
+            host.mount_root_view(&root);
+            *demo = Some(root);
+        } else if let Some((_, demo)) = self.island.as_mut() {
             let root = host.new_entity(|_| crate::island::Island::default());
             host.mount_root_view(&root);
             *demo = Some(root);
@@ -150,6 +171,34 @@ impl DesktopGallery {
         let Some(host) = self.host.as_mut() else {
             return;
         };
+        if let Some((start, Some(game))) = self.mochi.as_ref() {
+            if Instant::now() >= self.next_poll {
+                self.next_poll = Instant::now() + std::time::Duration::from_millis(500);
+                if let Some(path) = &self.model_file {
+                    let modified = Some(
+                        path.metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH),
+                    );
+                    if self.model_modified != modified {
+                        let loaded = std::fs::read(path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| host.update_entity(game, |g, _| g.load_glb(&bytes)));
+                        if let Err(e) = loaded {
+                            eprintln!("Jian model {}: {e}", path.display());
+                        }
+                        self.model_modified = modified;
+                    }
+                }
+            }
+            host.update_entity(game, |game, cx| {
+                game.tick(start.elapsed().as_secs_f32());
+                cx.notify();
+            });
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
         if let Some((start, Some(game))) = self.island.as_ref() {
             host.update_entity(game, |game, cx| {
                 game.set_time(start.elapsed().as_secs_f32());
@@ -187,7 +236,12 @@ impl ApplicationHandler for DesktopGallery {
             return;
         }
         event_loop.set_control_flow(ControlFlow::Wait);
-        let attrs = if self.island.is_some() {
+        let attrs = if self.mochi.is_some() {
+            Window::default_attributes()
+                .with_title("跳跳云朵岛 · Jian UI")
+                .with_min_inner_size(LogicalSize::new(830., 540.))
+                .with_inner_size(LogicalSize::new(1120., 740.))
+        } else if self.island.is_some() {
             Window::default_attributes()
                 .with_title("爱心门 · Jian UI 3D")
                 .with_min_inner_size(LogicalSize::new(440., 420.))
@@ -289,6 +343,31 @@ impl ApplicationHandler for DesktopGallery {
                     host.scroll_wheel(self.cursor, dx, dy, Modifiers::empty());
                 }
                 self.request_redraw();
+            }
+            winit::event::WindowEvent::DroppedFile(path) if self.mochi.is_some() => {
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+                {
+                    self.model_file = Some(path);
+                    self.model_modified = None;
+                    self.next_poll = Instant::now();
+                    self.request_redraw();
+                }
+            }
+            winit::event::WindowEvent::Focused(false) => {
+                if let (Some(host), Some((_, Some(game)))) = (&mut self.host, &self.mochi) {
+                    host.update_entity(game, |g, _| g.cancel());
+                }
+            }
+            winit::event::WindowEvent::KeyboardInput { event, .. }
+                if self.mochi.is_some()
+                    && event.physical_key == winit::keyboard::KeyCode::Space
+                    && !event.repeat =>
+            {
+                if let (Some(host), Some((_, Some(game)))) = (&mut self.host, &self.mochi) {
+                    host.update_entity(game, |g, _| g.space(event.state == ElementState::Pressed));
+                }
             }
             winit::event::WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed =>

@@ -11,6 +11,7 @@ pub mod painter;
 mod painter_types;
 pub mod scene3d;
 pub mod text_box;
+mod texture3d;
 pub mod tokens;
 
 #[cfg(test)]

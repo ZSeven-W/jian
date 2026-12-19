@@ -19,7 +19,7 @@ jian-gpu        = { path = "../jian-gpu", version = "0.1.4" }
 jian-kit        = { path = "../jian-kit", version = "0.1.4" }
 jian-ops-schema = { path = "../jian-ops-schema", version = "0.1.4" }
 jian-render     = { path = "../jian-render", version = "0.1.4" }
-jian-ui         = { path = "../jian-ui", version = "0.1.4" }
+jian-ui         = { path = "../jian-ui", version = "0.1.4", features = ["game-3d"] }
 jian-widgets    = { path = "../jian-widgets", version = "0.1.4" }
 serde_json      = { workspace = true }
 thiserror       = { workspace = true }

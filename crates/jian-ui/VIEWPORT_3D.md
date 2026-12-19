@@ -40,11 +40,38 @@ impl Render for Cube {
 - [桌面宿主](../jian-gallery/src/desktop.rs)提供时间并请求重绘。每次渲染都在同一窗口里先画场景，再画计数和按钮。点击按钮由 Jian UI 的普通事件分发处理。静态场景可传入 `Arc<Scene3d>` 复用快照。
 - [GPU 绘制](../jian-render/src/viewport3d.rs)为每个视口维护独立颜色和深度附件。连续使用同一网格的物体合批绘制，场景纹理直接交给二维管线进行裁剪和合成。建议复用已有网格，避免每帧重建顶点数组。
 
+## 加载贴图、骨骼模型和物理世界
+
+要运行《跳跳云朵岛》或让 AI 制作可编辑的 GLB，参见 [Jian Model](../jian-model/README.md)。在应用的 Cargo.toml 里把 `jian-ui` 指向本分支，开启 `game-3d`，也可只开启 `model-3d` 或 `physics-3d`。
+
+```toml
+jian-ui = { git = "https://github.com/ZSeven-W/jian", branch = "feat/jian-3d-modeling", features = ["game-3d"] }
+```
+
+纹理使用顶端为原点的 UV。可以调用 `decode_texture(bytes)` 解码 PNG、JPEG 或 WebP，再用 `Mesh3d::cube().with_texture(texture)?` 绑定。自定义网格先调用 `with_uvs`，可选 `with_normals`。支持重复、镜像和边缘钳制，最近邻与线性过滤。正的 `cutoff` 会让渲染和射线拾取都忽略透明像素。
+
+在创建视图时加载一次模型。下面的函数可以直接使用仓库内的 rabbit.glb 测试。
+
+```rust
+use jian_ui::{prelude::*, scene3d::*};
+
+fn character(model: &Model3d, time: f32) -> Result<Viewport3d, String> {
+    let mut scene = Scene3d::default();
+    let clip = model.clips().iter().position(|c| c.name == "wave");
+    scene.objects = model.pose(100, Mat4::from_translation(-Vec3::Y), clip, time, Playback3d::Loop)?;
+    Ok(viewport_3d(scene))
+}
+```
+
+- `Model3d::from_bytes` 接受 GLB 和内嵌资源的 glTF 2.0。分离的缓冲或图片用 `from_bytes_with` 由调用方解析 URI。读取默认场景中的三角网格、基础颜色、贴图、法线、UV、骨骼和逆绑定矩阵。对象 ID 依次递增，`part_names()` 与返回对象顺序一致。
+- `pose` 的时间单位为秒，支持单次、循环、静止姿势、阶梯、线性与三次样条插值。当前以 CPU 完成每顶点最多四个关节的线性混合蒙皮，让拾取和 GPU 共用变形后的网格。
+- `jian_ui::physics3d::Physics3d` 封装 Rapier。通过 `insert` 传入刚体和碰撞体构造器，`impulse` 施加冲量，`advance(dt)` 用 120 Hz 固定步长推进并限制追帧。也可用 `step()` 精确前进一步。用 `transform` 同步物体，`touching` 检查碰撞或传感器重叠。参考[跳跃判定](../jian-gallery/src/mochi_game.rs)。
+
 ## 当前范围
 
 当前入口为 Rust 组件和 `Painter::draw_scene_3d`。需要实现该绘制方法的宿主，例如内置 wgpu 后端。默认的二维 Painter 返回 false。`.op` 文档尚无对应节点。
 
-当前支持透视相机、双面不透明三角形、纯色材质、环境光和单个方向光。视口背景透明，物体颜色仅使用 RGB。暂未实现纹理贴图、半透明材质排序、模型文件导入、骨骼动画或物理模拟。拾取逐三角形检查，适合小场景。游戏示例中的小兔按预设路径跳跃。
+默认使用双面三角形、环境光和单个方向光。支持不透明和透明裁切，尚未实现半透明排序、完整 PBR、稀疏访问器、压缩网格或变形目标。方向光不生成阴影贴图。拾取逐三角形检查，适合小场景。单个视口最长边最多渲染 4096 像素。
 
 ## 验证
 
@@ -52,7 +79,10 @@ impl Render for Cube {
 cargo test -p jian-widgets scene3d
 cargo test -p jian-ui --test viewport3d
 cargo test -p jian-gallery --lib island::tests::play_through
-cargo check -p jian-ui --target wasm32-unknown-unknown
+cargo test -p jian-model
+cargo test -p jian-gallery --test mochi
+cargo test -p jian-ui --features game-3d
+cargo check -p jian-ui --features game-3d --target wasm32-unknown-unknown
 ```
 
 设置 `JIAN_ISLAND_FRAMES` 为已存在的目录后运行游戏测试，可以保存开局、收集、过门和重置等阶段的 GPU 渲染截图。WebAssembly 编译检查仅验证构建。

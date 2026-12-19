@@ -122,3 +122,63 @@ fn rounded_clip_and_empty_frame_do_not_leak_pixels() {
         assert_eq!(&pixels[center..center + 4], expected);
     }
 }
+
+struct MapProbe;
+impl Render for MapProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let front = Mesh3d::new(
+            vec![[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]],
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap()
+        .with_uvs(vec![[0., 1.], [1., 1.], [1., 0.], [0., 0.]])
+        .unwrap();
+        let mut tex = Texture3d::from_rgba8(
+            2,
+            2,
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 0,
+            ],
+        )
+        .unwrap();
+        tex.nearest = true;
+        tex.cutoff = 0.5;
+        let mut world = Scene3d {
+            ambient: 1.,
+            ..Default::default()
+        };
+        world.objects.push(Object3d::new(
+            2,
+            front.clone().with_texture(tex).unwrap(),
+            Mat4::IDENTITY,
+            Color::WHITE,
+        ));
+        world.objects.push(Object3d::new(
+            3,
+            front,
+            Mat4::from_translation(Vec3::NEG_Z),
+            Color::rgb_u8(255, 255, 0),
+        ));
+        let b = Rect::xywh(0., 0., 128., 128.);
+        assert_eq!(world.pick(b, Point2D::new(50., 50.)).unwrap().id, 2);
+        assert_eq!(world.pick(b, Point2D::new(78., 78.)).unwrap().id, 3);
+        viewport_3d(world)
+    }
+}
+
+#[test]
+fn uv_orientation_and_alpha_cutout_match_ray_picking() {
+    let mut host = WgpuWindowHost::new_offscreen(128, 128, 1.).unwrap();
+    let root = host.new_entity(|_| MapProbe);
+    host.mount_root_view(&root);
+    let (_, pixels) = host.render_offscreen_rgba8().unwrap();
+    for (x, y, c) in [
+        (50, 50, [255, 0, 0]),
+        (78, 50, [0, 255, 0]),
+        (50, 78, [0, 0, 255]),
+        (78, 78, [255, 255, 0]),
+    ] {
+        let i = (y * 128 + x) * 4;
+        assert_eq!(&pixels[i..i + 3], c);
+    }
+}
