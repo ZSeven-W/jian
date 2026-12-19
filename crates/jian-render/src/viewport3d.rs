@@ -1,0 +1,317 @@
+//! Independent depth per embedded viewport. The color attachment stays on
+//! the GPU and is sampled by the existing, clip-aware 2D image pipeline.
+use std::collections::HashMap;
+
+use jian_gpu::{
+    wgpu::{self, util::DeviceExt},
+    GpuContext, OffscreenTarget,
+};
+use jian_widgets::scene3d::{Mesh3d, Scene3d};
+
+use crate::{
+    types::{CornerRadii, ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, RectF},
+    GpuImageCache, RenderError,
+};
+
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+const INSTANCE_BYTES: u64 = 5 * 16;
+
+#[derive(Default)]
+pub(crate) struct Viewports {
+    pipeline: Option<wgpu::RenderPipeline>,
+    targets: Vec<Target>,
+    meshes: HashMap<usize, Geometry>,
+    next: usize,
+}
+
+struct Geometry {
+    // Keeping the shared allocation alive makes its address a stable cache key.
+    mesh: Mesh3d,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    used: bool,
+}
+
+struct Target {
+    size: (u32, u32),
+    frame: OffscreenTarget,
+    camera: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    instances: wgpu::Buffer,
+}
+
+fn key(slot: usize) -> String {
+    format!("jian:viewport3d:{slot}")
+}
+
+fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("jian-3d-instances"),
+        size: INSTANCE_BYTES * count.max(1) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl Target {
+    fn new(
+        ctx: &GpuContext,
+        pipeline: &wgpu::RenderPipeline,
+        cache: &mut GpuImageCache,
+        slot: usize,
+        size: (u32, u32),
+        count: usize,
+    ) -> Result<Self, RenderError> {
+        let (width, height) = size;
+        let device = ctx.device();
+        let frame = OffscreenTarget::new(ctx, width, height)?;
+        cache.insert_external(
+            key(slot),
+            frame.color_texture().clone(),
+            frame.color_view().clone(),
+            width,
+            height,
+        );
+        let camera = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("jian-3d-camera"),
+            size: 6 * 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("jian-3d-camera"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            }],
+        });
+        Ok(Self {
+            size,
+            frame,
+            camera,
+            bind_group,
+            instances: instance_buffer(device, count),
+        })
+    }
+}
+
+fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("jian-3d-shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/viewport3d.wgsl").into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("jian-3d-pipeline"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[
+                wgpu::VertexBufferLayout {
+                    array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                },
+                wgpu::VertexBufferLayout {
+                    array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
+                }
+            ],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(COLOR.into())],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {count: samples, ..Default::default()},
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl Viewports {
+    pub fn begin_frame(&mut self) {
+        self.next = 0;
+        for geometry in self.meshes.values_mut() {
+            geometry.used = false;
+        }
+    }
+
+    pub fn end_frame(&mut self, cache: &mut GpuImageCache) {
+        for i in self.next..self.targets.len() {
+            cache.release(&key(i));
+        }
+        self.targets.truncate(self.next);
+        self.meshes.retain(|_, g| g.used);
+    }
+
+    pub fn draw(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cache: &mut GpuImageCache,
+        rect: RectF,
+        scale: f32,
+        scene: &Scene3d,
+    ) -> Result<Option<ImageQuadPrimitive>, RenderError> {
+        if scene.objects.is_empty()
+            || !(rect.w > 0. && rect.h > 0.)
+            || !rect.to_array().iter().all(|x| x.is_finite())
+        {
+            return Ok(None);
+        }
+        let Some(vp) = scene.camera.view_projection(rect.w / rect.h) else {
+            return Ok(None);
+        };
+        let device = ctx.device();
+        let limits = device.limits();
+        // Downsample huge, zoomed viewports without changing their projection.
+        let scale =
+            scale.min(limits.max_texture_dimension_2d.min(4096) as f32 / rect.w.max(rect.h));
+        let size = (
+            (rect.w * scale).round().max(1.) as u32,
+            (rect.h * scale).round().max(1.) as u32,
+        );
+        if scene.objects.len() as u64 > limits.max_buffer_size / INSTANCE_BYTES {
+            return Err(RenderError::GeometryTooLarge);
+        }
+        let mut instances = Vec::with_capacity(scene.objects.len());
+        let mut batches: Vec<(usize, u64, u32)> = Vec::new();
+        for object in scene.objects.iter().filter(|o| o.is_affine()) {
+            let mesh = &object.mesh;
+            let id = mesh.positions().as_ptr() as usize;
+            if std::mem::size_of_val(mesh.positions()) as u64 > limits.max_buffer_size
+                || std::mem::size_of_val(mesh.indices()) as u64 > limits.max_buffer_size
+            {
+                return Err(RenderError::GeometryTooLarge);
+            }
+            self.meshes
+                .entry(id)
+                .or_insert_with(|| {
+                    let upload = |contents, usage| {
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("jian-3d-geometry"),
+                            contents,
+                            usage,
+                        })
+                    };
+                    Geometry {
+                        mesh: mesh.clone(),
+                        vertices: upload(
+                            bytemuck::cast_slice(mesh.positions()),
+                            wgpu::BufferUsages::VERTEX,
+                        ),
+                        indices: upload(
+                            bytemuck::cast_slice(mesh.indices()),
+                            wgpu::BufferUsages::INDEX,
+                        ),
+                        used: true,
+                    }
+                })
+                .used = true;
+            if let Some(last) = batches.last_mut().filter(|last| last.0 == id) {
+                last.2 += 1;
+            } else {
+                batches.push((id, instances.len() as u64 * INSTANCE_BYTES, 1));
+            }
+            let [x, y, z, t] = object.transform.to_cols_array_2d();
+            let c = object.color;
+            instances.push([x, y, z, t, [c.r, c.g, c.b, 1.]]);
+        }
+        if instances.is_empty() {
+            return Ok(None);
+        }
+        let pipeline = self
+            .pipeline
+            .get_or_insert_with(|| create_pipeline(device, ctx.capabilities().msaa_sample_count));
+        // All passes share a command submission. A different slot per viewport
+        // prevents later queue writes from overwriting earlier uniforms.
+        let slot = self.next;
+        self.next += 1;
+        let mut allocate = || Target::new(ctx, pipeline, cache, slot, size, instances.len());
+        if slot == self.targets.len() {
+            self.targets.push(allocate()?);
+        } else if self.targets[slot].size != size {
+            self.targets[slot] = allocate()?;
+        }
+        let target = &mut self.targets[slot];
+        let bytes = bytemuck::cast_slice(&instances);
+        if target.instances.size() < bytes.len() as u64 {
+            target.instances = instance_buffer(device, instances.len());
+        }
+        let [x, y, z, t] = vp.to_cols_array_2d();
+        let light = scene
+            .light_direction
+            .normalize_or_zero()
+            .extend(scene.ambient.clamp(0., 1.));
+        let camera = [
+            x,
+            y,
+            z,
+            t,
+            light.to_array(),
+            scene.camera.eye.extend(1.).to_array(),
+        ];
+        ctx.queue()
+            .write_buffer(&target.camera, 0, bytemuck::cast_slice(&camera));
+        ctx.queue().write_buffer(&target.instances, 0, bytes);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("jian-viewport3d"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target.frame.render_view(),
+                depth_slice: None,
+                resolve_target: target.frame.resolve_target(),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: if target.frame.sample_count() > 1 {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: target.frame.depth_stencil_view(),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &target.bind_group, &[]);
+        for (id, offset, count) in batches {
+            let g = &self.meshes[&id];
+            pass.set_vertex_buffer(0, g.vertices.slice(..));
+            pass.set_vertex_buffer(1, target.instances.slice(offset..));
+            pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..g.mesh.indices().len() as u32, 0, 0..count);
+        }
+        Ok(Some(ImageQuadPrimitive {
+            cache_key: key(slot),
+            encoded_bytes: None,
+            rect,
+            radii: CornerRadii::ZERO,
+            mode: ImageFitMode::Stretch,
+            uv_transform: None,
+            tile_scale: 1.,
+            adjustments: ImageColorAdjustments::default(),
+            opacity: 1.,
+        }))
+    }
+}

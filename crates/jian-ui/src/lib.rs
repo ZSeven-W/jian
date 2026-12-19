@@ -34,6 +34,7 @@ pub mod style;
 mod styled;
 pub mod test_harness;
 mod text_and_portal;
+mod viewport3d;
 pub mod wgpu_host;
 pub mod window;
 mod window_events;
@@ -50,6 +51,7 @@ pub use focus::{FocusHandle, FocusId, FocusTracker};
 pub use glass_style::GlassStyle;
 pub use icon::{icon, IconElement};
 pub use jian_a11y::{accesskit, A11yPreferences, LiveAnnounceQueue};
+pub use jian_widgets::scene3d;
 pub use jian_widgets::{Color, Painter, Point2D, Rect};
 pub use op_dsl_view::{OpDslElement, OpDslView};
 pub use style::{
@@ -57,6 +59,7 @@ pub use style::{
     JustifyContent, Length, Overflow, Position, Style, StyleRefinement, Styled,
 };
 pub use test_harness::{FrameSnapshot, TestAppContext};
+pub use viewport3d::{viewport_3d, Viewport3d};
 pub use wgpu_host::{FrameReport, WgpuHostError, WgpuHostResult, WgpuWindowHost};
 pub use window::{
     A11yNodeSpec, ClickEvent, EmbeddedA11ySubtree, Hitbox, HitboxBehavior, HitboxId, KeyDownEvent,
@@ -78,5 +81,6 @@ pub mod prelude {
     pub use crate::op_dsl_view::OpDslView;
     pub use crate::style::{BoxShadow, CursorStyle, Styled};
     pub use crate::window::Window;
+    pub use crate::{scene3d, viewport_3d, Viewport3d};
     pub use jian_widgets::{Color, Point2D, Rect};
 }

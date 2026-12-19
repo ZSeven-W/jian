@@ -9,6 +9,7 @@ pub mod components;
 pub mod geometry;
 pub mod painter;
 mod painter_types;
+pub mod scene3d;
 pub mod text_box;
 pub mod tokens;
 

@@ -83,6 +83,7 @@ pub(crate) struct ActiveLayer {
 /// Unified pure-Rust GPU renderer executing [`RenderScene`] onto offscreen or
 /// swapchain targets.
 pub struct GpuRenderer {
+    viewports: crate::viewport3d::Viewports,
     device_epoch: u64,
     pub(crate) pipelines: HashMap<(wgpu::TextureFormat, u32), PipelineSet>,
     pub(crate) transform_table: TransformTable,
@@ -117,6 +118,7 @@ impl GpuRenderer {
 
         Self {
             device_epoch: epoch,
+            viewports: Default::default(),
             pipelines: HashMap::new(),
             transform_table: TransformTable::new(device),
             clip_table: ClipScopeTable::new(device),
@@ -194,6 +196,7 @@ impl GpuRenderer {
         let device = ctx.device();
         let queue = ctx.queue();
         self.pipelines.clear();
+        self.viewports = Default::default();
         self.transform_table = TransformTable::new(device);
         self.clip_table = ClipScopeTable::new(device);
         self.gradient_atlas =
@@ -271,6 +274,7 @@ impl GpuRenderer {
         self.transform_table.reset();
         self.clip_table.reset();
         self.frame_arena.begin_frame();
+        self.viewports.begin_frame();
         self.pending_root_clear = Some(scene.clear_color);
 
         self.pipelines
@@ -377,6 +381,28 @@ impl GpuRenderer {
                 }
                 // Built before this frame by `render_pending_layers`.
                 SceneOp::RenderLayer(_) => {}
+                SceneOp::Viewport3d(rect, scene) => {
+                    if let Some(img) = self.viewports.draw(
+                        ctx,
+                        &mut encoder,
+                        &mut self.image_cache,
+                        *rect,
+                        cur_transform.max_scale(),
+                        scene,
+                    )? {
+                        let mut cmd = self.prepare_image_cmd(
+                            &img,
+                            cur_transform,
+                            analytic_clip,
+                            !stencil_stack.is_empty(),
+                            stencil_stack.len() as u32,
+                        );
+                        // Resolved color already includes coverage at triangle edges.
+                        cmd.uniform.uv_affine1[3] = 5.0; // premultiplied stretch
+                        pending.push(PendingDraw::Image(Box::new(cmd)));
+                        dirty.mark_full();
+                    }
+                }
                 SceneOp::ImageQuad(img) => {
                     let cmd = self.prepare_image_cmd(
                         img,
@@ -743,6 +769,7 @@ impl GpuRenderer {
         }
 
         queue.submit(Some(encoder.finish()));
+        self.viewports.end_frame(&mut self.image_cache);
         self.transient_pool.end_frame();
         Ok(())
     }

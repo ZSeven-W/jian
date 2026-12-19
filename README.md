@@ -43,6 +43,12 @@ DOM, without an Electron tax.
 - 🤝 **Agent Shell Protocol — two surfaces** — `jian-asp` ships a wide **dev** surface (Tap / Type / Scroll / Swipe / Find / Inspect / Snapshot / Audit + state writes) for AI-driven UI testing AND a lean **prod** surface (Handshake / ListActions / Tap / Type / Scroll / Swipe / Exit) for token-efficient AI driving against shipping apps — `jian player --asp <path>` over a Unix socket / Windows Named Pipe with a real per-user DACL, file-based token revoke + rotate, `--asp-permission <observe|act|full>`, and a `~3.65×` smaller wire than MCP on a 50-action screen. Each surface is a separate cargo feature (`dev-asp` / `prod-asp`); CI asserts neither leaks into a release build that didn't ask for it.
 - 🧪 **`cargo test --workspace` is the source of truth** — full matrix covers macOS / Linux / Windows × {default, dev-asp, prod-asp, textlayout} + a per-platform `startup-budget` regression gate (15% threshold, 1 ms noise floor).
 
+## 3D viewports in Rust
+
+The [Jian UI 3D guide](crates/jian-ui/VIEWPORT_3D.md) shows how to place a
+perspective scene inside a regular layout and pick individual triangles.
+Run the playable island example with `cargo run -p jian-gallery -- --island`.
+
 ## 🎬 Hello, Counter
 
 Jian apps are JSON. This one renders, lays out, hit-tests, and is hot-reloadable

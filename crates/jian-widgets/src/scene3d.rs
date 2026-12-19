@@ -1,0 +1,324 @@
+//! Platform-neutral geometry shared by the GPU pass and pointer picking.
+//! Right-handed world, +Y up. Screen coordinates are logical pixels, Y down.
+use crate::{Color, Point2D, Rect};
+pub use glam::{Mat4, Quat, Vec3};
+use std::sync::{Arc, OnceLock};
+
+/// Perspective camera. Angles are in radians. Depth is in WebGPU's 0..1 range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera3d {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub up: Vec3,
+    pub fov_y: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl Default for Camera3d {
+    fn default() -> Self {
+        Self {
+            eye: Vec3::new(0., 0., 5.),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y: 45_f32.to_radians(),
+            near: 0.05,
+            far: 500.,
+        }
+    }
+}
+
+impl Camera3d {
+    /// Returns None for a degenerate camera or viewport.
+    pub fn view_projection(&self, aspect: f32) -> Option<Mat4> {
+        let forward = (self.target - self.eye).try_normalize()?;
+        let up = self.up.try_normalize()?;
+        if forward.cross(up).length_squared() < 1e-10
+            || !(aspect > 0.
+                && aspect.is_finite()
+                && self.near > 0.
+                && self.far > self.near
+                && self.far.is_finite()
+                && self.fov_y > 0.
+                && self.fov_y < std::f32::consts::PI)
+        {
+            return None;
+        }
+        let vp = Mat4::perspective_rh(self.fov_y, aspect, self.near, self.far)
+            * Mat4::look_at_rh(self.eye, self.target, up);
+        vp.is_finite().then_some(vp)
+    }
+
+    /// Project a world-space anchor to a UI position. Does not test occlusion.
+    pub fn project(&self, bounds: Rect, world: Vec3) -> Option<Point2D> {
+        let vp = self.view_projection(bounds.size.x / bounds.size.y)?;
+        let ndc = vp.project_point3(world);
+        if !ndc.is_finite()
+            || ndc.x.abs() > 1.
+            || ndc.y.abs() > 1.
+            || !(0.0..=1.0).contains(&ndc.z)
+            || bounds.size.min_element() <= 0.
+        {
+            return None;
+        }
+        Some(bounds.origin + Point2D::new(1. + ndc.x, 1. - ndc.y) * 0.5 * bounds.size)
+    }
+}
+
+/// Immutable indexed triangles. Cloning shares both geometry and GPU buffers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mesh3d {
+    positions: Arc<[[f32; 3]]>,
+    indices: Arc<[u32]>,
+}
+
+impl Mesh3d {
+    /// Indices are triples into finite XYZ positions. Both faces are visible.
+    pub fn new(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Result<Self, &'static str> {
+        if indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || indices.len() > u32::MAX as usize
+            || indices.iter().any(|&i| i as usize >= positions.len())
+        {
+            return Err("expected complete triangles with in-range indices");
+        }
+        if !positions.iter().flatten().all(|x| x.is_finite()) {
+            return Err("mesh coordinates must be finite");
+        }
+        Ok(Self {
+            positions: positions.into(),
+            indices: indices.into(),
+        })
+    }
+
+    pub fn positions(&self) -> &[[f32; 3]] {
+        &self.positions
+    }
+    pub fn indices(&self) -> &[u32] {
+        &self.indices
+    }
+
+    /// Shared unit cube centered at the origin.
+    pub fn cube() -> Self {
+        static CUBE: OnceLock<Mesh3d> = OnceLock::new();
+        CUBE.get_or_init(|| {
+            let vertices = (0..8)
+                .map(|i| [1, 2, 4].map(|bit| if i & bit == 0 { -0.5 } else { 0.5 }))
+                .collect();
+            Self::new(
+                vertices,
+                vec![
+                    0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1,
+                    5, 0, 5, 4, 2, 6, 7, 2, 7, 3,
+                ],
+            )
+            .unwrap()
+        })
+        .clone()
+    }
+}
+
+/// An opaque, flat-shaded mesh instance. Assign the same ID to parts of one game object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Object3d {
+    pub id: u64,
+    pub mesh: Mesh3d,
+    pub transform: Mat4,
+    /// RGB albedo. Alpha is ignored. Hide objects by removing them from the scene.
+    pub color: Color,
+}
+
+impl Object3d {
+    pub fn new(id: u64, mesh: Mesh3d, transform: Mat4, color: Color) -> Self {
+        Self {
+            id,
+            mesh,
+            transform,
+            color,
+        }
+    }
+
+    pub fn cuboid(id: u64, center: Vec3, size: Vec3, color: Color) -> Self {
+        Self::new(
+            id,
+            Mesh3d::cube(),
+            Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, center),
+            color,
+        )
+    }
+
+    /// The render and pick paths skip the same malformed transforms.
+    pub fn is_affine(&self) -> bool {
+        self.transform.is_finite() && self.transform.row(3) == glam::Vec4::W
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hit3d {
+    pub id: u64,
+    pub triangle: usize,
+    pub position: Vec3,
+    /// World-space face normal pointing toward the eye.
+    pub normal: Vec3,
+}
+
+/// A viewport with a transparent background. The light vector points toward the sun.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene3d {
+    pub camera: Camera3d,
+    pub light_direction: Vec3,
+    /// Unlit fraction of the base color, clamped to 0..1.
+    pub ambient: f32,
+    pub objects: Vec<Object3d>,
+}
+
+impl Default for Scene3d {
+    fn default() -> Self {
+        Self {
+            camera: Camera3d::default(),
+            light_direction: Vec3::new(-0.45, 1., 0.6),
+            ambient: 0.52,
+            objects: Vec::new(),
+        }
+    }
+}
+
+impl Scene3d {
+    /// Nearest visible triangle on the camera ray through a logical UI point.
+    /// Restrict the segment to the same near/far planes as the GPU.
+    pub fn pick(&self, bounds: Rect, point: Point2D) -> Option<Hit3d> {
+        if !bounds.contains(point) || bounds.size.min_element() <= 0. {
+            return None;
+        }
+        let inverse = self
+            .camera
+            .view_projection(bounds.size.x / bounds.size.y)?
+            .inverse();
+        let p = (point - bounds.origin) / bounds.size;
+        let ndc = Point2D::new(2. * p.x - 1., 1. - 2. * p.y);
+        let start = inverse.project_point3(ndc.extend(0.));
+        let ray = (start - self.camera.eye).try_normalize()?;
+        let forward = (self.camera.target - self.camera.eye).try_normalize()?;
+        let mut closest = (self.camera.far - self.camera.near) / ray.dot(forward);
+        let mut hit = None;
+        for object in self.objects.iter().filter(|o| o.is_affine()) {
+            let vertex = |i: u32| {
+                object
+                    .transform
+                    .transform_point3(object.mesh.positions[i as usize].into())
+            };
+            for (triangle, &[a, b, c]) in object.mesh.indices.as_chunks::<3>().0.iter().enumerate()
+            {
+                let a = vertex(a);
+                let ab = vertex(b) - a;
+                let ac = vertex(c) - a;
+                let h = ray.cross(ac);
+                let det = ab.dot(h);
+                if det == 0. {
+                    continue;
+                }
+                let s = start - a;
+                let u = s.dot(h) / det;
+                if !(0.0..=1.0).contains(&u) {
+                    continue;
+                }
+                let q = s.cross(ab);
+                let v = ray.dot(q) / det;
+                let distance = ac.dot(q) / det;
+                if v >= 0. && u + v <= 1. && distance >= 0. && distance < closest {
+                    closest = distance;
+                    hit = Some(Hit3d {
+                        id: object.id,
+                        triangle,
+                        position: start + ray * distance,
+                        normal: ab.cross(ac).normalize_or_zero() * det.signum(),
+                    });
+                }
+            }
+        }
+        hit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_malformed_geometry_and_cameras() {
+        assert!(Mesh3d::new(vec![[0.; 3]], vec![]).is_err());
+        assert!(Mesh3d::new(vec![[0.; 3]], vec![0, 1, 2]).is_err());
+        assert!(Mesh3d::new(vec![[f32::NAN; 3]], vec![0; 3]).is_err());
+        for camera in [
+            Camera3d {
+                near: 0.,
+                ..Default::default()
+            },
+            Camera3d {
+                far: 0.01,
+                ..Default::default()
+            },
+            Camera3d {
+                up: Vec3::Z,
+                ..Default::default()
+            },
+            Camera3d {
+                eye: Vec3::ZERO,
+                ..Default::default()
+            },
+            Camera3d {
+                fov_y: f32::NAN,
+                ..Default::default()
+            },
+        ] {
+            assert!(camera.view_projection(1.).is_none());
+        }
+    }
+
+    #[test]
+    fn transformed_custom_mesh_projection_round_trip() {
+        let mesh = Mesh3d::new(
+            vec![[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]],
+            vec![0, 1, 2],
+        )
+        .unwrap();
+        let center = Vec3::new(0.8, 0.5, -0.6);
+        let rotation = Quat::from_rotation_y(0.7);
+        let transform =
+            Mat4::from_scale_rotation_translation(Vec3::new(1.8, 0.65, 1.), rotation, center);
+        let scene = Scene3d {
+            objects: vec![Object3d::new(123, mesh, transform, Color::RED)],
+            ..Default::default()
+        };
+        let bounds = Rect::xywh(37., 19., 580., 213.);
+        let p = scene.camera.project(bounds, center).unwrap();
+        let hit = scene.pick(bounds, p).unwrap();
+        assert_eq!(hit.id, 123);
+        assert!(hit.position.distance(center) < 1e-4);
+        assert!(hit.normal.distance(rotation * Vec3::Z) < 1e-4);
+        assert!(scene.pick(bounds, Point2D::ZERO).is_none());
+        assert!(scene.pick(bounds, bounds.origin).is_none());
+        assert!(scene.pick(Rect::ZERO, Point2D::ZERO).is_none());
+    }
+
+    #[test]
+    fn reject_hits_outside_depth_range() {
+        let mut scene = Scene3d {
+            camera: Camera3d {
+                near: 1.,
+                far: 5.,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bounds = Rect::xywh(0., 0., 100., 100.);
+        for z in [4.6, -1., 6.] {
+            let p = Vec3::Z * z;
+            assert!(scene.camera.project(bounds, p).is_none());
+            scene
+                .objects
+                .push(Object3d::cuboid(1, p, Vec3::splat(0.2), Color::RED));
+        }
+        assert!(scene.pick(bounds, Point2D::splat(50.)).is_none());
+    }
+}

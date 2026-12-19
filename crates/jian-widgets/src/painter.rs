@@ -11,6 +11,15 @@ pub trait Painter {
     fn begin_frame(&mut self);
     fn end_frame(&mut self);
 
+    /// Record an embedded 3D viewport. A non-3D host can decline the operation.
+    fn draw_scene_3d(
+        &mut self,
+        _bounds: Rect,
+        _scene: std::sync::Arc<crate::scene3d::Scene3d>,
+    ) -> bool {
+        false
+    }
+
     fn fill_rect(&mut self, rect: Rect, color: Color);
     fn stroke_rect(&mut self, rect: Rect, color: Color, width: f32);
     /// Returns `true` when [`Painter::draw_text`] interprets `origin.y` as

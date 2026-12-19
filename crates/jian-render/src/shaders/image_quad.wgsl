@@ -11,7 +11,7 @@ struct ImageUniform {
     bounds: vec4<f32>,     // x, y, w, h
     radii: vec4<f32>,      // tl, tr, br, bl
     uv_affine0: vec4<f32>, // a, b, c, d
-    uv_affine1: vec4<f32>, // tx, ty, tile_scale, mode (0=Fill,1=Fit,2=Crop,3=Tile,4=Stretch)
+    uv_affine1: vec4<f32>, // tx, ty, tile_scale, mode (0=Fill,1=Fit,2=Crop,3=Tile,4=Stretch,5=PremultipliedStretch)
     adj0: vec4<f32>,       // exposure, contrast, saturation, temperature (normalized -1..1)
     adj1: vec4<f32>,       // tint, highlights, shadows, opacity
     info: vec4<u32>,       // transform_id, clip_id, img_w, img_h
@@ -165,6 +165,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = sampled.a * u_img.adj1.w * shape_cov * clip_cov * in_bounds;
     if (alpha <= 1e-4) {
         discard;
+    }
+    if (mode == 5) {
+        return sampled * (u_img.adj1.w * shape_cov * clip_cov * in_bounds);
     }
     return vec4<f32>(adjusted_rgb * alpha, alpha);
 }

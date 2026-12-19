@@ -15,6 +15,8 @@ pub mod app;
 pub mod desktop;
 pub mod gallery_shell;
 mod glass_icons;
+pub mod island;
+mod island_world;
 pub mod mobile_demo;
 mod mobile_demo_cards;
 mod mobile_demo_cards_drag;

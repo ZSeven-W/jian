@@ -22,6 +22,8 @@ pub enum SceneOp {
     AnalyticShadow(ShadowPrimitive),
     AtlasSprite(AtlasSpritePrimitive),
     ImageQuad(ImageQuadPrimitive),
+    /// Isolated color/depth pass, composited here in painter order.
+    Viewport3d(RectF, std::sync::Arc<jian_widgets::scene3d::Scene3d>),
     CrispLine(LinePrimitive),
 
     // Tier-2 primitives

@@ -25,6 +25,9 @@ pub enum RenderError {
     #[error("custom shader rejected by static safety guard: {0}")]
     ShaderGuardViolation(String),
 
+    #[error("3D geometry exceeds device buffer limits")]
+    GeometryTooLarge,
+
     #[error("atlas texture capacity exhausted")]
     AtlasFull,
 

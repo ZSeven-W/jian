@@ -11,7 +11,7 @@ use jian_widgets::{
 
 use crate::painter_adapter_layers::AdapterLayers;
 use crate::path_cache::parse_svg_path_in_rect;
-use crate::scene::RenderScene;
+use crate::scene::{RenderScene, SceneOp};
 use crate::text_engine::JianTextEngine;
 use crate::text_fallback::TextRasterizer;
 use crate::types::{
@@ -122,6 +122,12 @@ impl PainterSceneAdapter {
 }
 
 impl Painter for PainterSceneAdapter {
+    fn draw_scene_3d(&mut self, bounds: Rect, scene: Arc<jian_widgets::scene3d::Scene3d>) -> bool {
+        self.scene
+            .push(SceneOp::Viewport3d(RectF::from_widget(bounds), scene));
+        true
+    }
+
     fn begin_frame(&mut self) {
         let clear = self.scene.clear_color;
         self.scene.clear(clear);

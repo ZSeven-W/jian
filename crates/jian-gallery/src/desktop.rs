@@ -41,7 +41,17 @@ pub fn run_mobile() -> Result<(), winit::error::EventLoopError> {
     event_loop.run_app(&mut app)
 }
 
+/// Launch the interactive 3D island with the same host as the rest of the gallery.
+pub fn run_island() -> Result<(), winit::error::EventLoopError> {
+    let event_loop = EventLoop::new()?;
+    let mut app = DesktopGallery::new(None);
+    app.island = Some((Instant::now(), None));
+    event_loop.run_app(&mut app)
+}
+
 struct DesktopGallery {
+    island: Option<(Instant, Option<Entity<crate::island::Island>>)>,
+    occluded: bool,
     host: Option<WgpuWindowHost>,
     /// Mobile demo mode: when its tour started, and the mounted demo.
     mobile: Option<(Instant, Option<Entity<MobileDemo>>)>,
@@ -55,6 +65,8 @@ impl DesktopGallery {
     fn new(mobile_since: Option<Instant>) -> Self {
         Self {
             host: None,
+            island: None,
+            occluded: false,
             mobile: mobile_since.map(|start| (start, None)),
             window: None,
             size: (1180, 820),
@@ -90,7 +102,11 @@ impl DesktopGallery {
         let mut config = GpuConfig::headless();
         config.label = "jian-gallery2-wgpu".to_owned();
         let mut host = WgpuWindowHost::new_native(config, width, height, scale)?;
-        if let Some((_, demo)) = self.mobile.as_mut() {
+        if let Some((_, demo)) = self.island.as_mut() {
+            let root = host.new_entity(|_| crate::island::Island::default());
+            host.mount_root_view(&root);
+            *demo = Some(root);
+        } else if let Some((_, demo)) = self.mobile.as_mut() {
             let root = host.new_entity(|_| MobileDemo::default());
             host.mount_root_view(&root);
             host.set_clear_color(jian_ui::Color::rgb_u8(248, 248, 249));
@@ -128,9 +144,21 @@ impl DesktopGallery {
     }
 
     fn redraw(&mut self) {
+        if self.occluded {
+            return;
+        }
         let Some(host) = self.host.as_mut() else {
             return;
         };
+        if let Some((start, Some(game))) = self.island.as_ref() {
+            host.update_entity(game, |game, cx| {
+                game.set_time(start.elapsed().as_secs_f32());
+                cx.notify();
+            });
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
         // The mobile demo plays on the clock and keeps asking for frames.
         if let Some((start, Some(demo))) = self.mobile.as_ref() {
             let t = start.elapsed().as_secs_f32() % mobile_demo::duration();
@@ -159,7 +187,12 @@ impl ApplicationHandler for DesktopGallery {
             return;
         }
         event_loop.set_control_flow(ControlFlow::Wait);
-        let attrs = if self.mobile.is_some() {
+        let attrs = if self.island.is_some() {
+            Window::default_attributes()
+                .with_title("爱心门 · Jian UI 3D")
+                .with_min_inner_size(LogicalSize::new(440., 420.))
+                .with_inner_size(LogicalSize::new(1120., 770.))
+        } else if self.mobile.is_some() {
             Window::default_attributes()
                 .with_title("Liquid Glass — Jian mobile demo")
                 .with_inner_size(LogicalSize::new(
@@ -211,6 +244,12 @@ impl ApplicationHandler for DesktopGallery {
                     eprintln!("jian-gallery: scale change failed: {err}");
                 }
                 self.request_redraw();
+            }
+            winit::event::WindowEvent::Occluded(hidden) => {
+                self.occluded = hidden;
+                if !hidden {
+                    self.request_redraw();
+                }
             }
             winit::event::WindowEvent::RedrawRequested => self.redraw(),
             winit::event::WindowEvent::CursorMoved { position, .. } => {

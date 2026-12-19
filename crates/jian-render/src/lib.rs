@@ -53,6 +53,7 @@ mod text_engine_cache;
 pub mod text_fallback;
 mod two_gen_cache;
 pub mod types;
+mod viewport3d;
 
 pub use atlas::{AtlasEntry, GlyphAndIconAtlas};
 pub use backend_adapter::{GpuRenderBackend, GpuSurface};
