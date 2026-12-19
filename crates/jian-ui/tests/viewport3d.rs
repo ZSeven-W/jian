@@ -182,3 +182,54 @@ fn uv_orientation_and_alpha_cutout_match_ray_picking() {
         assert_eq!(&pixels[i..i + 3], c);
     }
 }
+
+struct LightProbe(bool);
+impl Render for LightProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        viewport_3d(Scene3d {
+            camera: Camera3d {
+                eye: Vec3::new(0., 4., 6.),
+                ..Default::default()
+            },
+            light_direction: Vec3::new(-1., 1., 0.3),
+            shadow: self.0.then_some((Vec3::ZERO, 5.)),
+            objects: vec![
+                Object3d::cuboid(
+                    1,
+                    Vec3::new(0., -0.1, 0.),
+                    Vec3::new(10., 0.2, 8.),
+                    Color::WHITE,
+                ),
+                Object3d::cuboid(2, Vec3::Y * 0.85, Vec3::new(0.8, 1.7, 0.8), Color::RED),
+            ],
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn directional_shadow_darkens_receiver_and_can_be_disabled() {
+    let mut host = WgpuWindowHost::new_offscreen(240, 180, 1.).unwrap();
+    let view = host.new_entity(|_| LightProbe(false));
+    host.mount_root_view(&view);
+    let (_, lit) = host.render_offscreen_rgba8().unwrap();
+    host.update_entity(&view, |v, cx| {
+        v.0 = true;
+        cx.notify()
+    });
+    let (_, shadow) = host.render_offscreen_rgba8().unwrap();
+    let darker = lit
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(shadow.as_chunks::<4>().0)
+        .filter(|(l, s)| l[0] > 180 && l[1] > 180 && l[0].saturating_sub(s[0]) > 35)
+        .count();
+    assert!(darker > 100, "shadow covers {darker} pixels");
+    host.update_entity(&view, |v, cx| {
+        v.0 = false;
+        cx.notify()
+    });
+    let (_, again) = host.render_offscreen_rgba8().unwrap();
+    assert_eq!(lit, again);
+}

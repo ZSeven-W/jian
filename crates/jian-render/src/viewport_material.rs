@@ -19,12 +19,20 @@ impl GeometryKey {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MaterialKey(usize, [Wrap3d; 2], bool);
+pub(crate) struct MaterialKey(usize, [Wrap3d; 2], bool, bool);
 
 impl MaterialKey {
+    pub fn casts_shadow(self) -> bool {
+        self.3
+    }
     pub fn of(texture: Option<&Texture3d>) -> Self {
-        texture.map_or(Self(0, [Wrap3d::Clamp; 2], false), |t| {
-            Self(t.pixels().as_ptr() as usize, t.wrap, t.nearest)
+        texture.map_or(Self(0, [Wrap3d::Clamp; 2], false, true), |t| {
+            Self(
+                t.pixels().as_ptr() as usize,
+                t.wrap,
+                t.nearest,
+                !t.unlit && t.cutoff == 0.,
+            )
         })
     }
 }

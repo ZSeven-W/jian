@@ -93,6 +93,7 @@ pub fn render(
         objects,
         light_direction: dir - right * 0.55 + up * 0.74,
         ambient: 0.62,
+        ..Default::default()
     };
     let mut host = WgpuWindowHost::new_offscreen(768, 768, 1.).map_err(|e| e.to_string())?;
     let view = host.new_entity(|_| View(scene));

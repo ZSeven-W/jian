@@ -233,6 +233,11 @@ pub struct Scene3d {
     pub light_direction: Vec3,
     /// Unlit fraction of the base color, clamped to 0..1.
     pub ambient: f32,
+    /// Optional fixed directional-light shadow volume (world center, half width).
+    /// Opaque meshes cast shadows. Cutout meshes receive them but do not cast.
+    pub shadow: Option<(Vec3, f32)>,
+    /// Optional fog color and start/end distances from the camera.
+    pub fog: Option<(Color, f32, f32)>,
     pub objects: Vec<Object3d>,
 }
 
@@ -242,6 +247,8 @@ impl Default for Scene3d {
             camera: Camera3d::default(),
             light_direction: Vec3::new(-0.45, 1., 0.6),
             ambient: 0.52,
+            shadow: None,
+            fog: None,
             objects: Vec::new(),
         }
     }

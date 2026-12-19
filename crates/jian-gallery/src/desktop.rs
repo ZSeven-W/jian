@@ -326,6 +326,9 @@ impl ApplicationHandler for DesktopGallery {
                             host.mouse_down(self.cursor, ui_btn, Modifiers::empty(), 1);
                         }
                         ElementState::Released => {
+                            if let Some((_, Some(game))) = &self.mochi {
+                                host.update_entity(game, |g, _| g.stop_drag());
+                            }
                             host.mouse_up(self.cursor, ui_btn, Modifiers::empty());
                         }
                     }
@@ -361,12 +364,29 @@ impl ApplicationHandler for DesktopGallery {
                 }
             }
             winit::event::WindowEvent::KeyboardInput { event, .. }
-                if self.mochi.is_some()
-                    && event.physical_key == winit::keyboard::KeyCode::Space
-                    && !event.repeat =>
+                if self.mochi.is_some() && !event.repeat =>
             {
+                use winit::keyboard::{KeyCode::*, PhysicalKey};
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                let key = match code {
+                    KeyW | ArrowUp => "w",
+                    KeyS | ArrowDown => "s",
+                    KeyA | ArrowLeft => "a",
+                    KeyD | ArrowRight => "d",
+                    KeyQ => "q",
+                    KeyE => "e",
+                    Space => "space",
+                    KeyR => "r",
+                    KeyV => "v",
+                    _ => return,
+                };
                 if let (Some(host), Some((_, Some(game)))) = (&mut self.host, &self.mochi) {
-                    host.update_entity(game, |g, _| g.space(event.state == ElementState::Pressed));
+                    host.update_entity(game, |g, _| {
+                        g.key(key, event.state == ElementState::Pressed)
+                    });
+                    self.request_redraw();
                 }
             }
             winit::event::WindowEvent::KeyboardInput { event, .. }

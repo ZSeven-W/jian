@@ -2,7 +2,7 @@
 
 《跳跳云朵岛》里的团子由 32 个命名部件组成。可以单独改一只耳朵，或者让 AI 给它换件格纹衫。设计稿保存在 [rabbit.json](examples/rabbit.json)，游戏直接读取[带骨骼、动作和贴图的 GLB](../jian-gallery/assets/rabbit.glb)。
 
-![团子的衣橱，点击色块换装或转身看背包](docs/mochi.jpg)
+![彩虹庭院与远处的草莓城堡](docs/courtyard.jpg)
 
 ## 先试玩
 
@@ -14,9 +14,19 @@ cd jian
 cargo run --locked --release -p jian-gallery -- --mochi
 ```
 
-换好衣服后点「去摘星星」。按住空格或鼠标左键蓄力，白点会画出预计轨迹。指针进入薄荷色区间时松开。踩稳一块蛋糕得 10 分，落在中心再加 5 分。跌落后从上一块蛋糕重试。六跳满分 90。
+从彩虹庭院出发，去六座不同高度的岛上摘星星。WASD 或方向键控制移动，按空格起跳，在空中再按一次可以二段跳。按住鼠标左键拖动，或用 Q 和 E 转动镜头，滚轮缩放，V 回到角色背后，R 回到上次落脚的岛。左上角的小地图随镜头转动，红点是你，星标是还没有收集的星星。点右上角「换装」，可以换衣服、转身看背包，返回时会保留进度。
 
-![根据平台距离控制蓄力时间](docs/aim.jpg)
+![从彩虹庭院起跳](docs/flight.jpg)
+
+![在衣橱里查看模型](docs/mochi.jpg)
+
+## 只用 GPT 对话框也能改角色
+
+把 [rabbit.json](examples/rabbit.json) 作为文件交给 GPT，或者复制其中的 JSON，接着发送下列提示。对话框只需返回文本，本机的 Jian Model 负责编译、检查和预览。
+
+> 你是这只小兔的 3D 建模师。只输出一份完整的合法 JSON，不要省略部件、不要 Markdown。保留所有 id、parent 和 clips。修改 left_ear，把 size 的 Y 从 0.845 调到 1.014，offset 的 Y 改成 0.3935，让耳根留在原地。把 left_lining 的 size 的 Y 改成 0.72，at 的 Y 改成 0.4405。把 body 的 color 改成 #27beaa，pattern 改成 checks。其余字段保持不变。
+
+把返回的完整内容保存为仓库根目录下的 `mint.json`，按下文的 build 和 preview 命令验证。如果编译报错，把错误原文、JSON 和 `cargo run --release -p jian-model -- schema` 的输出一起交给 GPT。若耳朵穿模，把正面和背面 PNG 交给支持看图的 GPT，指定只修改对应部件。
 
 ## 让 AI 改一次模型
 

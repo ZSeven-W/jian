@@ -1,14 +1,14 @@
 //! Mochi's cloud bakery. A GLB produced by jian-model, played with two
-//! skeletal clips and a Rapier capsule. Mouse and Space share game logic.
+//! skeletal clips, a third-person camera and a Rapier capsule.
 use crate::{
     island_world::rgb,
-    mochi_game::{Round, STEPS},
+    mochi_game::{plate, radius, Round, COUNT},
     mochi_world::{Stage, SUITS},
 };
 use jian_ui::{
     prelude::*,
     scene3d::{Mat4, Model3d, Playback3d, Vec3},
-    Div, MouseButton,
+    Div, MouseButton, Point2D,
 };
 
 const INK: u32 = 0x543352;
@@ -23,6 +23,8 @@ pub struct Mochi {
     fit: Mat4,
     custom: bool,
     pub game: Option<Round>,
+    paused: Option<Round>,
+    drag: Option<Point2D>,
     time: f32,
     last: Option<f32>,
     suit: usize,
@@ -36,7 +38,9 @@ impl Default for Mochi {
             custom: false,
             model: Model3d::from_bytes(include_bytes!("../assets/rabbit.glb"))
                 .expect("bundled rabbit"),
-            game: None,
+            game: Some(Round::default()),
+            paused: None,
+            drag: None,
             time: 0.,
             last: None,
             suit: 0,
@@ -80,16 +84,16 @@ impl Mochi {
             g.advance(dt);
         }
     }
-    pub fn space(&mut self, down: bool) {
-        if let Some(g) = &mut self.game {
-            if down {
-                g.begin()
-            } else {
-                g.release()
-            }
+    pub fn key(&mut self, key: &str, down: bool) {
+        if let Some(game) = &mut self.game {
+            game.key(key, down);
         }
     }
+    pub fn stop_drag(&mut self) {
+        self.drag = None;
+    }
     pub fn cancel(&mut self) {
+        self.stop_drag();
         if let Some(g) = &mut self.game {
             g.cancel();
         }
@@ -162,12 +166,12 @@ impl Mochi {
                     }),
             )
             .child(
-                button("play", "去摘星星", ARROW, PINK, 0xffffff)
+                button("play", "回到岛上", ARROW, PINK, 0xffffff)
                     .w(width - 52.)
                     .h(61.)
                     .on_click(move |_, _, app| {
                         start.update(app, |s, cx| {
-                            s.game = Some(Round::default());
+                            s.game = Some(s.paused.take().unwrap_or_default());
                             cx.notify();
                         })
                     }),
@@ -179,17 +183,13 @@ impl Mochi {
         let retry = view.clone();
         let mut status = div().absolute().size_full().top(0.).left(0.);
         let line = if game.finished() {
-            format!("摘到全部星星！  {} 次正中靶心", game.perfect)
-        } else if game.charging() {
-            "瞄准薄荷色区域，松开起跳".into()
-        } else if game.airborne() {
-            "冲呀，团子！".into()
-        } else if game.clock - game.missed < 1.25 {
-            "没踩稳，再试一次吧".into()
-        } else if game.clock - game.landed < 1.05 && game.last_perfect {
-            "正中靶心！".into()
+            "六颗星都收齐了！去草莓城堡合个影吧"
+        } else if game.clock - game.missed < 1.5 {
+            "回到上一座岛啦，空中再按空格可以二段跳"
+        } else if game.last_star.is_some_and(|(_, t)| game.clock - t < 1.2) {
+            "摘到星星啦！"
         } else {
-            "按住鼠标或空格蓄力，松开跳跃".into()
+            "WASD 移动     空格二段跳     拖动转视角     滚轮缩放"
         };
         status = status.child(
             h_flex()
@@ -208,7 +208,8 @@ impl Mochi {
                     .w(108.)
                     .on_click(move |_, _, app| {
                         home.update(app, |s, cx| {
-                            s.game = None;
+                            s.cancel();
+                            s.paused = s.game.take();
                             s.target = 0.26;
                             s.angle = 0.26;
                             cx.notify();
@@ -241,60 +242,91 @@ impl Mochi {
                 .block_mouse()
                 .child(icon(STAR).size(26.).color(rgb(0xf9a616)).stroke(3.))
                 .child(
-                    text(format!("{} / {}", game.score, STEPS.len() - 1))
+                    text(format!("{} / {}", game.score(), COUNT))
                         .size(20.)
                         .weight(800)
                         .color(rgb(INK)),
                 )
                 .child(
-                    text(format!("{} 分", game.score * 10 + game.perfect * 5))
-                        .size(17.)
-                        .weight(700)
-                        .color(rgb(PINK)),
+                    text(
+                        [
+                            "彩虹庭院",
+                            "香草岛",
+                            "棒糖林",
+                            "蜜桃岛",
+                            "薄荷岛",
+                            "蘑菇屋",
+                            "草莓城堡",
+                        ][game.checkpoint],
+                    )
+                    .size(17.)
+                    .weight(700)
+                    .color(rgb(PINK)),
                 ),
         );
-        let mut panel = v_flex()
+        let mut map = div()
             .absolute()
-            .bottom(22.)
-            .left(w * 0.5 - 186.)
-            .w(372.)
-            .gap(10.)
-            .py(14.)
-            .items_center()
-            .bg(rgb(CREAM))
-            .rounded(27.)
-            .shadow_md()
-            .child(text(line).size(18.).weight(700).color(rgb(INK)));
-        if !game.finished() && !game.airborne() {
-            let goal = game.goal().clamp(0.10, 0.90);
-            let track = div()
-                .w(314.)
-                .h(14.)
-                .rounded(7.)
-                .bg(rgb(0xecdcdc))
-                .child(
-                    div()
-                        .absolute()
-                        .left(314. * (goal - 0.095))
-                        .w(59.66)
-                        .h(14.)
-                        .rounded(7.)
-                        .bg(rgb(0x53d8ae)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(-4.)
-                        .left(304. * game.charge())
-                        .w(10.)
-                        .h(22.)
-                        .rounded(5.)
-                        .bg(rgb(INK)),
-                );
-            panel = panel.child(track);
+            .left(24.)
+            .top(86.)
+            .size(146.)
+            .rounded(28.)
+            .bg(Color::rgba_u8(50, 52, 104, 0.61))
+            .border_width(2.)
+            .border_color(Color::rgba_u8(255, 255, 255, 0.68))
+            .block_mouse();
+        let (s, c) = game.yaw.sin_cos();
+        let locate = |pos: Vec3| {
+            let x = pos.x;
+            let z = pos.z + 5.;
+            Point2D::new(71. + (x * c - z * s) * 5.32, 71. + (x * s + z * c) * 5.32)
+        };
+        for (i, &collected) in game.collected.iter().enumerate() {
+            let p = locate(plate(i));
+            let r = radius(i) * 5.25;
+            map = map.child(
+                div()
+                    .absolute()
+                    .left(p.x - r)
+                    .top(p.y - r)
+                    .size(r * 2.)
+                    .rounded_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(if i == 0 || game.collected[i] {
+                        0x85e8cd
+                    } else {
+                        0xfff4d9
+                    }))
+                    .when(i > 0 && !collected, |d| {
+                        d.child(icon(STAR).size(13.).stroke(3.4).color(rgb(0xf09816)))
+                    }),
+            );
         }
-
-        status.child(panel)
+        let p = locate(game.feet());
+        map = map.child(
+            div()
+                .absolute()
+                .left(p.x - 6.)
+                .top(p.y - 6.)
+                .size(12.)
+                .rounded_full()
+                .bg(rgb(0xec3253))
+                .border_color(Color::WHITE)
+                .border_width(2.),
+        );
+        status.child(map).child(
+            h_flex()
+                .absolute()
+                .bottom(20.)
+                .left(w * 0.5 - 237.)
+                .w(474.)
+                .h(44.)
+                .justify_center()
+                .items_center()
+                .rounded(23.)
+                .bg(Color::rgba_u8(53, 42, 84, 0.84))
+                .child(text(line).size(16.).weight(650).color(Color::WHITE)),
+        )
     }
 }
 
@@ -327,6 +359,8 @@ impl Render for Mochi {
         };
         let down = view.clone();
         let up = view.clone();
+        let mov = view.clone();
+        let zoom = view.clone();
         let mut root = div()
             .size_full()
             .bg(rgb(0xade6fc))
@@ -337,15 +371,36 @@ impl Render for Mochi {
                     if ev.button != MouseButton::Left {
                         return false;
                     }
-                    down.update(app, |s, _| s.space(true));
+                    down.update(app, |s, _| s.drag = Some(ev.position));
                     true
                 })
                 .on_mouse_up(move |ev, _, app| {
                     if ev.button != MouseButton::Left {
                         return false;
                     }
-                    up.update(app, |s, _| s.space(false));
+                    up.update(app, |s, _| s.stop_drag());
                     true
+                })
+                .on_mouse_move(move |ev, _, app| {
+                    mov.update(app, |s, _| {
+                        let Some(from) = s.drag else {
+                            return false;
+                        };
+                        s.drag = Some(ev.position);
+                        let d = ev.position - from;
+                        if let Some(g) = s.game.as_mut() {
+                            g.orbit(d.x, d.y);
+                        }
+                        true
+                    })
+                })
+                .on_scroll_wheel(move |ev, _, app| {
+                    zoom.update(app, |s, _| {
+                        if let Some(g) = s.game.as_mut() {
+                            g.zoom_by(ev.delta_y);
+                        }
+                        true
+                    })
                 })
                 .child(self.hud(g, &view, w));
         } else {

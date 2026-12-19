@@ -1,9 +1,6 @@
 //! A pastry archipelago. The gallery uses the same public geometry and
 //! model APIs as a downstream game.
-use crate::{
-    island_world::rgb,
-    mochi_game::{plate, Round, STEPS},
-};
+use crate::{island_world::rgb, mochi_game::Round};
 use jian_ui::scene3d::*;
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
@@ -11,6 +8,8 @@ use std::sync::OnceLock;
 pub const SUITS: [u32; 5] = [0xff583e, 0x00bba4, 0xff77ad, 0x9370ed, 0x4396ff];
 const ICING: [u32; 4] = [0xff95a9, 0x7feaca, 0xffc263, 0xc9a9ff];
 type Objects = Vec<Object3d>;
+#[path = "mochi_land.rs"]
+mod land;
 
 fn surface(n: usize, m: usize, point: impl Fn(f32, f32) -> (Vec3, Vec3)) -> Mesh3d {
     let (mut v, mut normals, mut idx) = (vec![], vec![], vec![]);
@@ -32,7 +31,7 @@ fn surface(n: usize, m: usize, point: impl Fn(f32, f32) -> (Vec3, Vec3)) -> Mesh
 fn sphere() -> Mesh3d {
     static BALL: OnceLock<Mesh3d> = OnceLock::new();
     BALL.get_or_init(|| {
-        surface(24, 14, |u, v| {
+        surface(18, 12, |u, v| {
             let (s, c) = (TAU * u).sin_cos();
             let (y, r) = (PI * (v - 0.5)).sin_cos();
             let p = Vec3::new(s * r, y, c * r);
@@ -272,11 +271,7 @@ pub struct Stage<'a> {
 
 impl Stage<'_> {
     pub fn scene(&self, aspect: f32) -> Scene3d {
-        let (cx, cy, z) = if let Some(g) = self.game {
-            (g.camera_x, 1.12, 10.75)
-        } else {
-            (0., 1.30, 9.25)
-        };
+        let (cx, cy, z) = (0., 1.30, 9.25);
         let target = Vec3::new(cx, cy, 0.);
         let camera = Camera3d {
             eye: target + Vec3::new(0., z * 0.22, z) * (1.45 / aspect).max(1.),
@@ -290,80 +285,32 @@ impl Stage<'_> {
             ambient: 0.75,
             ..Default::default()
         };
+        if let Some(game) = self.game {
+            scene.camera = game.camera(aspect);
+            scene.light_direction = Vec3::new(-0.55, 1., 0.32);
+            scene.ambient = 0.70;
+            scene.shadow = Some((Vec3::new(0., 0., -4.5), 15.));
+            scene.fog = Some((rgb(0xb9ecff), 9., 36.));
+        }
         let out = &mut scene.objects;
-        sky(out, cx, self.t);
         let (feet, angle, scale, squish, clip) = if let Some(g) = self.game {
-            for i in 0..STEPS.len() {
-                if (plate(i).x - cx).abs() > 8.8 {
-                    continue;
-                }
-                cake(out, plate(i), 1.13, i);
-                if i == g.score + 1 {
-                    star(
-                        out,
-                        plate(i) + Vec3::Y * (1.04 + 0.11 * (3. * self.t).sin()),
-                        0.49,
-                        self.t * 2.,
-                    );
-                }
-            }
-            if g.charging() {
-                for i in 1..=14 {
-                    let p = g.guide(i as f32 / 14.);
-                    ball(
-                        out,
-                        p,
-                        [if i == 14 { 0.13 } else { 0.056 }; 3],
-                        if i == 14 { 0xff6148 } else { 0xfffae1 },
-                    );
-                }
-            }
-            let elapsed = g.clock - g.landed;
-            if elapsed < 0.82 {
-                for i in 0..21 {
-                    let (s, c) = (i as f32 * 2.4).sin_cos();
-                    let p = plate(g.score)
-                        + Vec3::new(
-                            2. * s * elapsed,
-                            0.2 + (5. + (i % 4) as f32) * elapsed - 7. * elapsed * elapsed,
-                            c * 1.5 * elapsed,
-                        );
-                    ball(out, p, [0.045, 0.085, 0.053], SUITS[i % 5]);
-                }
-            }
+            land::landscape(out, g, scene.camera.eye);
             let feet = g.feet();
-            let shadow = (0.37 - feet.y * 0.1).max(0.12);
-            if STEPS
-                .iter()
-                .enumerate()
-                .any(|(i, _)| (feet - plate(i)).with_y(0.).length() < 0.94)
-            {
-                ball(
-                    out,
-                    feet.with_y(0.012),
-                    [shadow, 0.018, shadow * 0.57],
-                    0xeab998,
-                );
-            }
-            let squish = if g.charging() {
-                g.charge() * 0.25
+            let stride = if g.moving && !g.airborne() {
+                (self.t * 13.).sin().abs() * 0.085
             } else {
-                0.16 * (1. - elapsed * 4.7).max(0.)
+                0.
             };
+            let squash = 0.16 * (1. - (g.clock - g.landed) * 5.).max(0.);
             (
-                feet,
-                if g.finished() {
-                    0.
-                } else if g.airborne() {
-                    1.06
-                } else {
-                    0.45
-                },
-                0.84,
-                squish,
-                usize::from(g.airborne()),
+                feet + Vec3::Y * stride,
+                g.facing,
+                0.87,
+                squash,
+                usize::from(g.airborne() || g.moving),
             )
         } else {
+            sky(out, cx, self.t);
             let spot = Vec3::new(-1.32, 0., 0.);
             cake(out, spot, 1.76, 0);
             ball(out, spot + Vec3::Y * 0.018, [0.91, 0.024, 0.52], 0xe3b994);

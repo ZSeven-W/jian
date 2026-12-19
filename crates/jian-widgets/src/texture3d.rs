@@ -16,6 +16,8 @@ pub struct Texture3d {
     rgba: Arc<[u8]>,
     pub wrap: [Wrap3d; 2],
     pub nearest: bool,
+    /// Preserve authored colors on sky domes and emissive surfaces.
+    pub unlit: bool,
     /// Zero ignores the alpha channel. Higher values cut out transparent texels.
     pub cutoff: f32,
 }
@@ -36,6 +38,7 @@ impl Texture3d {
             rgba: pixels.into(),
             wrap: [Wrap3d::Repeat; 2],
             nearest: false,
+            unlit: false,
             cutoff: 0.,
         })
     }

@@ -7,7 +7,7 @@ use jian_gpu::{
     wgpu::{self, util::DeviceExt},
     GpuContext, OffscreenTarget,
 };
-use jian_widgets::scene3d::{Mesh3d, Scene3d};
+use jian_widgets::scene3d::{Mat4, Mesh3d, Scene3d, Vec3};
 
 use crate::{
     types::{CornerRadii, ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, RectF},
@@ -21,6 +21,7 @@ const INSTANCE_BYTES: u64 = 5 * 16;
 #[derive(Default)]
 pub(crate) struct Viewports {
     pipeline: Option<wgpu::RenderPipeline>,
+    depth_pipeline: Option<wgpu::RenderPipeline>,
     targets: Vec<Target>,
     meshes: HashMap<GeometryKey, Geometry>,
     materials: HashMap<MaterialKey, Material>,
@@ -41,6 +42,8 @@ struct Target {
     camera: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
+    shadow_view: wgpu::TextureView,
+    shadow_bind: Option<wgpu::BindGroup>,
 }
 
 fn key(slot: usize) -> String {
@@ -64,6 +67,7 @@ impl Target {
         slot: usize,
         size: (u32, u32),
         count: usize,
+        depth: Option<&wgpu::RenderPipeline>,
     ) -> Result<Self, RenderError> {
         let (width, height) = size;
         let device = ctx.device();
@@ -77,29 +81,79 @@ impl Target {
         );
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("jian-3d-camera"),
-            size: 6 * 16,
+            size: 12 * 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let edge = if depth.is_some() {
+            device.limits().max_texture_dimension_2d.min(2048)
+        } else {
+            1
+        };
+        let shadow_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("jian-shadow-depth"),
+                size: wgpu::Extent3d {
+                    width: edge,
+                    height: edge,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth24Plus,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let shadow_bind = depth.map(|pipe| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("jian-sun"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                }],
+            })
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("jian-3d-camera"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
         });
         Ok(Self {
             size,
             frame,
             camera,
             bind_group,
+            shadow_bind,
+            shadow_view,
             instances: instance_buffer(device, count),
         })
     }
 }
 
-fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline {
+fn create_pipeline(device: &wgpu::Device, samples: u32, depth: bool) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("jian-3d-shader"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/viewport3d.wgsl").into()),
@@ -109,7 +163,7 @@ fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline 
         layout: None,
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(if depth {"vs_shadow"}else{"vs_main"}),
             compilation_options: Default::default(),
             buffers: &[
                 wgpu::VertexBufferLayout {
@@ -122,7 +176,7 @@ fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline 
                 }
             ],
         },
-        fragment: Some(wgpu::FragmentState {
+        fragment: (!depth).then_some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
@@ -130,7 +184,7 @@ fn create_pipeline(device: &wgpu::Device, samples: u32) -> wgpu::RenderPipeline 
         }),
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH,
+            format: if depth {wgpu::TextureFormat::Depth24Plus} else {DEPTH},
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
@@ -192,9 +246,9 @@ impl Viewports {
         if scene.objects.len() as u64 > limits.max_buffer_size / INSTANCE_BYTES {
             return Err(RenderError::GeometryTooLarge);
         }
-        let pipeline = self
-            .pipeline
-            .get_or_insert_with(|| create_pipeline(device, ctx.capabilities().msaa_sample_count));
+        let pipeline = self.pipeline.get_or_insert_with(|| {
+            create_pipeline(device, ctx.capabilities().msaa_sample_count, false)
+        });
         let mut instances = Vec::with_capacity(scene.objects.len());
         let mut batches: Vec<((GeometryKey, MaterialKey), u64, u32)> = Vec::new();
         for object in scene.objects.iter().filter(|o| o.is_affine()) {
@@ -258,7 +312,13 @@ impl Viewports {
                 y,
                 z,
                 t,
-                [c.r, c.g, c.b, mesh.texture().map_or(0., |t| t.cutoff)],
+                [
+                    c.r,
+                    c.g,
+                    c.b,
+                    mesh.texture()
+                        .map_or(0., |t| if t.unlit { -1. - t.cutoff } else { t.cutoff }),
+                ],
             ]);
         }
         if instances.is_empty() {
@@ -268,10 +328,32 @@ impl Viewports {
         // prevents later queue writes from overwriting earlier uniforms.
         let slot = self.next;
         self.next += 1;
-        let mut allocate = || Target::new(ctx, pipeline, cache, slot, size, instances.len());
+        let light = scene.light_direction.normalize_or_zero();
+        let sun = scene.shadow.and_then(|(center, r)| {
+            if !center.is_finite() || !r.is_finite() || r <= 0. || light == Vec3::ZERO {
+                return None;
+            }
+            let up = if light.y.abs() > 0.99 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
+            Some(
+                Mat4::orthographic_rh(-r, r, -r, r, 0.01, 4. * r)
+                    * Mat4::look_at_rh(center + light * (2. * r), center, up),
+            )
+        });
+        let depth = sun.map(|_| {
+            &*self
+                .depth_pipeline
+                .get_or_insert_with(|| create_pipeline(device, 1, true))
+        });
+        let mut allocate = || Target::new(ctx, pipeline, cache, slot, size, instances.len(), depth);
         if slot == self.targets.len() {
             self.targets.push(allocate()?);
-        } else if self.targets[slot].size != size {
+        } else if self.targets[slot].size != size
+            || self.targets[slot].shadow_bind.is_some() != depth.is_some()
+        {
             self.targets[slot] = allocate()?;
         }
         let target = &mut self.targets[slot];
@@ -284,17 +366,61 @@ impl Viewports {
             .light_direction
             .normalize_or_zero()
             .extend(scene.ambient.clamp(0., 1.));
+        let [s0, s1, s2, s3] = sun.unwrap_or(Mat4::IDENTITY).to_cols_array_2d();
+        let (fog, start, end) = scene
+            .fog
+            .filter(|(_, s, e)| s.is_finite() && e.is_finite() && e > s)
+            .unwrap_or((jian_widgets::Color::BLACK, 0., 0.));
         let camera = [
             x,
             y,
             z,
             t,
             light.to_array(),
-            scene.camera.eye.extend(1.).to_array(),
+            scene
+                .camera
+                .eye
+                .extend(if sun.is_some() { 1. } else { 0. })
+                .to_array(),
+            s0,
+            s1,
+            s2,
+            s3,
+            [fog.r, fog.g, fog.b, start],
+            [end, 0., 0., 0.],
         ];
         ctx.queue()
             .write_buffer(&target.camera, 0, bytemuck::cast_slice(&camera));
         ctx.queue().write_buffer(&target.instances, 0, bytes);
+        if let (Some(pipe), Some(bind)) = (depth, &target.shadow_bind) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("jian-shadow-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, bind, &[]);
+            for &((id, mat), offset, count) in &batches {
+                let g = &self.meshes[&id];
+                if !mat.casts_shadow() {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, g.vertices.slice(..));
+                pass.set_vertex_buffer(1, target.instances.slice(offset..));
+                pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..g.mesh.indices().len() as u32, 0, 0..count);
+            }
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("jian-viewport3d"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

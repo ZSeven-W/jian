@@ -66,6 +66,8 @@ impl Island {
             objects: self.terrain.clone(),
             light_direction: Vec3::new(-0.46, 1., 0.54),
             ambient: 0.56,
+            shadow: None,
+            fog: None,
         };
         let dt = self.elapsed();
         // Each collected crystal removes one of the three bars.

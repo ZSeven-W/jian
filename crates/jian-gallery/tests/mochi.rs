@@ -1,9 +1,9 @@
 #![cfg(not(target_arch = "wasm32"))]
-use jian_gallery::{mochi::Mochi, mochi_game::STEPS};
+use jian_gallery::mochi::Mochi;
 use jian_ui::{Modifiers, MouseButton, Point2D, WgpuWindowHost};
 
 #[test]
-fn dress_turn_play_jump_and_retry() {
+fn explore_rotate_zoom_and_resume_after_dressing() {
     let mut host = WgpuWindowHost::new_offscreen(1344, 888, 1.2).unwrap();
     let view = host.new_entity(|_| Mochi::default());
     host.mount_root_view(&view);
@@ -26,59 +26,44 @@ fn dress_turn_play_jump_and_retry() {
         assert!(host.click(b.origin + b.size * 0.5));
     };
     let mut time = 0.;
-    let mut tick = |host: &mut WgpuWindowHost| {
-        time += 1. / 60.;
-        host.update_entity(&view, |v, cx| {
-            v.tick(time);
-            cx.notify();
-        });
+    let mut tick = |host: &mut WgpuWindowHost, n: usize| {
+        for _ in 0..n {
+            time += 1. / 60.;
+            host.update_entity(&view, |v, cx| {
+                v.tick(time);
+                cx.notify();
+            });
+        }
     };
-    for _ in 0..30 {
-        tick(&mut host);
-    }
-    let original = shot(&mut host, "closet");
+    tick(&mut host, 25);
+    let start = shot(&mut host, "courtyard");
+    let p = Point2D::new(688., 401.);
+    assert!(host.mouse_down(p, MouseButton::Left, Modifiers::empty(), 1));
+    assert!(host.mouse_move(Point2D::new(345., 471.), Modifiers::empty()));
+    assert!(host.mouse_up(p, MouseButton::Left, Modifiers::empty()));
+    assert!(host.scroll_wheel(p, 0., 280., Modifiers::empty()));
+    let side = shot(&mut host, "orbit");
+    assert_ne!(start, side);
+    let angle = host.read_entity(&view, |g| g.game.as_ref().unwrap().yaw);
+    assert!(angle > 2.);
+    click(&mut host, "home".into());
+    let old = shot(&mut host, "closet");
     click(&mut host, ("swatch", 1).into());
-    let dressed = shot(&mut host, "mint");
-    assert_ne!(original, dressed);
+    assert_ne!(old, shot(&mut host, "mint"));
     click(&mut host, "turn".into());
-    for _ in 0..22 {
-        tick(&mut host);
-    }
+    tick(&mut host, 24);
     shot(&mut host, "turn");
     click(&mut host, "play".into());
-    shot(&mut host, "start");
-    let cursor = Point2D::new(440., 430.);
-    for i in 1..STEPS.len() {
-        assert!(host.mouse_down(cursor, MouseButton::Left, Modifiers::empty(), 1));
-        for _ in 0..75 {
-            tick(&mut host);
-            if host.read_entity(&view, |v| {
-                v.game.as_ref().unwrap().charge() >= v.game.as_ref().unwrap().goal()
-            }) {
-                break;
-            }
-        }
-        if i == 1 {
-            shot(&mut host, "aim");
-        }
-        assert!(host.mouse_up(cursor, MouseButton::Left, Modifiers::empty()));
-        for f in 0..85 {
-            tick(&mut host);
-            if i == 1 && f == 22 {
-                shot(&mut host, "jump");
-            }
-        }
-        assert_eq!(
-            host.read_entity(&view, |v| v.game.as_ref().unwrap().score),
-            i
-        );
-    }
-    shot(&mut host, "clear");
-    click(&mut host, "restart".into());
     assert_eq!(
-        host.read_entity(&view, |v| v.game.as_ref().unwrap().score),
-        0
+        host.read_entity(&view, |g| g.game.as_ref().unwrap().yaw),
+        angle
     );
-    click(&mut host, "home".into());
-    assert!(host.read_entity(&view, |v| v.game.is_none()));
+    shot(&mut host, "resume");
+    click(&mut host, "restart".into());
+    host.update_entity(&view, |v, _| v.key("w", true));
+    tick(&mut host, 31);
+    host.update_entity(&view, |v, _| v.key("space", true));
+    tick(&mut host, 22);
+    shot(&mut host, "airborne");
+    assert!(host.read_entity(&view, |g| g.game.as_ref().unwrap().feet().y > 1.3));
 }
