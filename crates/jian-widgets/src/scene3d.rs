@@ -70,6 +70,8 @@ impl Camera3d {
 /// the widget; the optional normal map stores tangent-space XYZ in RGB.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finish3d {
+    /// Uniform opacity, independent of a texture's binary cutout mask.
+    pub opacity: f32,
     pub metallic: f32,
     pub roughness: f32,
     pub emission: f32,
@@ -111,6 +113,10 @@ impl Mesh3d {
             finish: None,
             occlusion: None,
         })
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.finish.as_ref().map_or(1.0, |f| f.opacity)
     }
 
     pub fn positions(&self) -> &[[f32; 3]] {
@@ -164,9 +170,14 @@ impl Mesh3d {
         self.finish.as_ref()
     }
     pub fn with_finish(mut self, finish: Finish3d) -> Result<Self, &'static str> {
-        if [finish.metallic, finish.roughness, finish.emission]
-            .into_iter()
-            .any(|v| !(0.0..=1.).contains(&v))
+        if [
+            finish.opacity,
+            finish.metallic,
+            finish.roughness,
+            finish.emission,
+        ]
+        .into_iter()
+        .any(|v| !(0.0..=1.).contains(&v))
             || !(0.0..=4.).contains(&finish.normal_scale)
             || (finish.normal_map.is_some() && self.uvs.is_none())
         {
@@ -275,6 +286,8 @@ pub struct Scene3d {
     pub light_direction: Vec3,
     /// Unlit fraction of the base color, clamped to 0..1.
     pub ambient: f32,
+    /// Use a broad key and two soft edge lights on PBR surfaces.
+    pub softbox: bool,
     /// Optional fixed directional-light shadow volume (world center, half width).
     /// Opaque meshes cast shadows. Cutout meshes receive them but do not cast.
     pub shadow: Option<(Vec3, f32)>,
@@ -289,6 +302,7 @@ impl Default for Scene3d {
             camera: Camera3d::default(),
             light_direction: Vec3::new(-0.45, 1., 0.6),
             ambient: 0.52,
+            softbox: false,
             shadow: None,
             fog: None,
             objects: Vec::new(),
@@ -314,7 +328,11 @@ impl Scene3d {
         let forward = (self.camera.target - self.camera.eye).try_normalize()?;
         let mut closest = (self.camera.far - self.camera.near) / ray.dot(forward);
         let mut hit = None;
-        for object in self.objects.iter().filter(|o| o.is_affine()) {
+        for object in self
+            .objects
+            .iter()
+            .filter(|o| o.is_affine() && o.mesh.opacity() > 0.)
+        {
             let vertex = |i: u32| {
                 object
                     .transform

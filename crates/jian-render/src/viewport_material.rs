@@ -47,6 +47,26 @@ pub(crate) struct Material {
     pub used: bool,
 }
 
+// Box-filter the area covered by a repeated cutout. The mip chain is
+// generated once per cached mask, not once per object or animation frame.
+fn half_rgba(src: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut dst = Vec::with_capacity((w / 2 * (h / 2) * 4) as usize);
+    for y in (0..h as usize).step_by(2) {
+        for x in (0..w as usize).step_by(2) {
+            let a = (y * w as usize + x) * 4;
+            let b = a + w as usize * 4;
+            for c in 0..4 {
+                let sum = src[a + c] as u16
+                    + src[a + 4 + c] as u16
+                    + src[b + c] as u16
+                    + src[b + 4 + c] as u16;
+                dst.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    dst
+}
+
 impl Material {
     pub fn new(
         ctx: &GpuContext,
@@ -69,26 +89,47 @@ impl Material {
                 height,
                 depth_or_array_layers: 1,
             };
+            let levels = if source.is_some_and(|t| t.cutoff > 0. && !t.nearest)
+                && width.is_power_of_two()
+                && height.is_power_of_two()
+            {
+                width.min(height).ilog2() + 1
+            } else {
+                1
+            };
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("jian-3d-albedo"),
                 size,
-                mip_level_count: 1,
+                mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            ctx.queue().write_texture(
-                texture.as_image_copy(),
-                source.map_or(fallback, Texture3d::pixels),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: Some(height),
-                },
-                size,
-            );
+            let mut data = std::borrow::Cow::Borrowed(source.map_or(fallback, Texture3d::pixels));
+            for level in 0..levels {
+                let (w, h) = (width >> level, height >> level);
+                let mut copy = texture.as_image_copy();
+                copy.mip_level = level;
+                ctx.queue().write_texture(
+                    copy,
+                    &data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        ..size
+                    },
+                );
+                if level + 1 < levels {
+                    data = std::borrow::Cow::Owned(half_rgba(&data, w, h));
+                }
+            }
             Ok(texture.create_view(&Default::default()))
         };
         let view = upload(source, &[255; 4])?;
@@ -110,6 +151,7 @@ impl Material {
             address_mode_v: modes[1],
             mag_filter: filter,
             min_filter: filter,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -137,5 +179,19 @@ impl Material {
             group,
             used: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cutout_preserves_covered_area_at_distance() {
+        let mut data = [255; 8 * 4 * 4];
+        for px in data.chunks_exact_mut(8) {
+            px[3] = 0;
+        }
+        let half = super::half_rgba(&data, 8, 4);
+        let quarter = super::half_rgba(&half, 4, 2);
+        assert_eq!(quarter, [255, 255, 255, 128].repeat(2));
     }
 }

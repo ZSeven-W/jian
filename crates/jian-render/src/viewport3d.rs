@@ -16,11 +16,13 @@ use crate::{
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-const INSTANCE_BYTES: u64 = 6 * 16;
+const INSTANCE_BYTES: u64 = 6 * 16 + 4;
 
 #[derive(Default)]
 pub(crate) struct Viewports {
     pipeline: Option<wgpu::RenderPipeline>,
+    layout: Option<wgpu::PipelineLayout>,
+    blend_pipeline: Option<wgpu::RenderPipeline>,
     depth_pipeline: Option<wgpu::RenderPipeline>,
     targets: Vec<Target>,
     meshes: HashMap<GeometryKey, Geometry>,
@@ -153,14 +155,67 @@ impl Target {
     }
 }
 
-fn create_pipeline(device: &wgpu::Device, samples: u32, depth: bool) -> wgpu::RenderPipeline {
+// The two color pipelines share an explicit layout so switching depth writes
+// off for translucent surfaces never invalidates the camera or material groups.
+fn color_layout(device: &wgpu::Device) -> wgpu::PipelineLayout {
+    use wgpu::{BindingType as B, SamplerBindingType as Sampler, ShaderStages as Stages};
+    let slot = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    let tex = |sample_type| B::Texture {
+        sample_type,
+        view_dimension: wgpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    let camera = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("jian-3d-view"),
+        entries: &[
+            slot(
+                0,
+                Stages::VERTEX_FRAGMENT,
+                B::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            slot(1, Stages::FRAGMENT, tex(wgpu::TextureSampleType::Depth)),
+            slot(2, Stages::FRAGMENT, B::Sampler(Sampler::Comparison)),
+        ],
+    });
+    let rgba = tex(wgpu::TextureSampleType::Float { filterable: true });
+    let images = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("jian-3d-images"),
+        entries: &[
+            slot(0, Stages::FRAGMENT, rgba),
+            slot(1, Stages::FRAGMENT, B::Sampler(Sampler::Filtering)),
+            slot(2, Stages::FRAGMENT, rgba),
+        ],
+    });
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("jian-3d-color"),
+        bind_group_layouts: &[Some(&camera), Some(&images)],
+        immediate_size: 0,
+    })
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    samples: u32,
+    layout: Option<&wgpu::PipelineLayout>,
+    blend: bool,
+) -> wgpu::RenderPipeline {
+    let depth = layout.is_none();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("jian-3d-shader"),
         source: wgpu::ShaderSource::Wgsl(include_str!("shaders/viewport3d.wgsl").into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("jian-3d-pipeline"),
-        layout: None,
+        layout,
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some(if depth {"vs_shadow"}else{"vs_main"}),
@@ -172,7 +227,7 @@ fn create_pipeline(device: &wgpu::Device, samples: u32, depth: bool) -> wgpu::Re
                 },
                 wgpu::VertexBufferLayout {
                     array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4],
+                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,10=>Float32],
                 }
             ],
         },
@@ -180,12 +235,16 @@ fn create_pipeline(device: &wgpu::Device, samples: u32, depth: bool) -> wgpu::Re
             module: &shader,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[Some(COLOR.into())],
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOR,
+                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
         }),
         primitive: Default::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: if depth {wgpu::TextureFormat::Depth24Plus} else {DEPTH},
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!blend),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
             bias: Default::default(),
@@ -246,12 +305,34 @@ impl Viewports {
         if scene.objects.len() as u64 > limits.max_buffer_size / INSTANCE_BYTES {
             return Err(RenderError::GeometryTooLarge);
         }
-        let pipeline = self.pipeline.get_or_insert_with(|| {
-            create_pipeline(device, ctx.capabilities().msaa_sample_count, false)
-        });
+        let samples = ctx.capabilities().msaa_sample_count;
+        let layout = self.layout.get_or_insert_with(|| color_layout(device));
+        let pipeline = self
+            .pipeline
+            .get_or_insert_with(|| create_pipeline(device, samples, Some(layout), false));
+        let mut visible: Vec<_> = scene
+            .objects
+            .iter()
+            .filter(|o| o.is_affine() && o.mesh.opacity() > 0.)
+            .collect();
+        let forward = (scene.camera.target - scene.camera.eye).normalize_or_zero();
+        let transparent = visible.iter().any(|o| o.mesh.opacity() < 1.);
+        if transparent {
+            self.blend_pipeline
+                .get_or_insert_with(|| create_pipeline(device, samples, Some(layout), true));
+            // Opaque surfaces first, then blended objects sorted back to front.
+            visible.sort_by(
+                |a, b| match (a.mesh.opacity() < 1., b.mesh.opacity() < 1.) {
+                    (true, true) => forward
+                        .dot(b.transform.w_axis.truncate())
+                        .total_cmp(&forward.dot(a.transform.w_axis.truncate())),
+                    (a, b) => a.cmp(&b),
+                },
+            );
+        }
         let mut instances = Vec::with_capacity(scene.objects.len());
-        let mut batches: Vec<((GeometryKey, MaterialKey), u64, u32)> = Vec::new();
-        for object in scene.objects.iter().filter(|o| o.is_affine()) {
+        let mut batches: Vec<((GeometryKey, MaterialKey), u64, u32, bool)> = Vec::new();
+        for object in visible {
             let mesh = &object.mesh;
             let id = GeometryKey::of(mesh);
             let normal = mesh.finish().and_then(|f| f.normal_map.as_ref());
@@ -311,14 +392,18 @@ impl Viewports {
                     }
                 })
                 .used = true;
-            if let Some(last) = batches.last_mut().filter(|last| last.0 == (id, mat)) {
+            let blend = mesh.opacity() < 1.;
+            if let Some(last) = batches
+                .last_mut()
+                .filter(|last| last.0 == (id, mat) && last.3 == blend)
+            {
                 last.2 += 1;
             } else {
-                batches.push(((id, mat), instances.len() as u64 * INSTANCE_BYTES, 1));
+                batches.push(((id, mat), instances.len() as u64 * INSTANCE_BYTES, 1, blend));
             }
             let [x, y, z, t] = object.transform.to_cols_array_2d();
             let c = object.color;
-            instances.push([
+            let fields = [
                 x,
                 y,
                 z,
@@ -338,7 +423,11 @@ impl Viewports {
                         if normal.is_some() { f.normal_scale } else { 0. },
                     ]
                 }),
-            ]);
+            ];
+            let mut row = [0.0_f32; 25];
+            row[..24].copy_from_slice(fields.as_flattened());
+            row[24] = mesh.opacity();
+            instances.push(row);
         }
         if instances.is_empty() {
             return Ok(None);
@@ -365,7 +454,7 @@ impl Viewports {
         let depth = sun.map(|_| {
             &*self
                 .depth_pipeline
-                .get_or_insert_with(|| create_pipeline(device, 1, true))
+                .get_or_insert_with(|| create_pipeline(device, 1, None, false))
         });
         let mut allocate = || Target::new(ctx, pipeline, cache, slot, size, instances.len(), depth);
         if slot == self.targets.len() {
@@ -406,7 +495,7 @@ impl Viewports {
             s2,
             s3,
             [fog.r, fog.g, fog.b, start],
-            [end, 0., 0., 0.],
+            [end, if scene.softbox { 1. } else { 0. }, 0., 0.],
         ];
         ctx.queue()
             .write_buffer(&target.camera, 0, bytemuck::cast_slice(&camera));
@@ -429,9 +518,9 @@ impl Viewports {
             });
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, bind, &[]);
-            for &((id, mat), offset, count) in &batches {
+            for &((id, mat), offset, count, blend) in &batches {
                 let g = &self.meshes[&id];
-                if !mat.casts_shadow() {
+                if blend || !mat.casts_shadow() {
                     continue;
                 }
                 pass.set_vertex_buffer(0, g.vertices.slice(..));
@@ -469,7 +558,12 @@ impl Viewports {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
-        for ((id, mat), offset, count) in batches {
+        let mut blending = false;
+        for ((id, mat), offset, count, blend) in batches {
+            if blend && !blending {
+                pass.set_pipeline(self.blend_pipeline.as_ref().expect("blend pass prepared"));
+                blending = true;
+            }
             pass.set_bind_group(1, &self.materials[&mat].group, &[]);
             let g = &self.meshes[&id];
             pass.set_vertex_buffer(0, g.vertices.slice(..));

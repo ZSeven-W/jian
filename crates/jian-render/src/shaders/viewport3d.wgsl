@@ -4,7 +4,7 @@ struct Camera {
     eye: vec4<f32>,
     sun: mat4x4<f32>,
     fog: vec4<f32>,
-    fog_end: vec4<f32>,
+    fog_end: vec4<f32>, // end distance, softbox enable, reserved, reserved
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -48,6 +48,7 @@ struct Fragment {
     @location(3) normal: vec3<f32>,
     @location(4) occlusion: f32,
     @location(5) finish: vec4<f32>,
+    @location(6) opacity: f32,
 }
 
 @vertex
@@ -55,11 +56,12 @@ fn vs_main(@location(0) position: vec3<f32>,
            @location(1) x: vec4<f32>, @location(2) y: vec4<f32>,
            @location(3) z: vec4<f32>, @location(4) t: vec4<f32>,
            @location(5) color: vec4<f32>, @location(6) uv: vec2<f32>, @location(7) normal: vec3<f32>,
-           @location(8) occlusion: f32, @location(9) finish: vec4<f32>) -> Fragment {
+           @location(8) occlusion: f32, @location(9) finish: vec4<f32>,
+           @location(10) opacity: f32) -> Fragment {
     let world = mat4x4<f32>(x, y, z, t) * vec4<f32>(position, 1.0);
     // Cofactor matrix handles nonuniform scale without inverting singular transforms.
     let cofactor = mat3x3<f32>(cross(y.xyz,z.xyz),cross(z.xyz,x.xyz),cross(x.xyz,y.xyz));
-    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish);
+    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish, opacity);
 }
 
 @fragment
@@ -76,8 +78,17 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // A negative instance value encodes an unlit texture and its cutoff.
     let unlit = in.color.a < 0.0;
     let cutoff = select(in.color.a, -1.0-in.color.a, unlit);
-    if (texel.a < cutoff) { discard; }
-    if (unlit) {return vec4<f32>(in.color.rgb * texel.rgb,1.0);}
+    // Preserve the area covered by subpixel threads as the camera moves.
+    // A solid cutout still tests its original, full-resolution silhouette.
+    var alpha = in.opacity;
+    if (cutoff > 0.0) {
+        if (in.opacity < 1.0) {
+            alpha *= texel.a;
+        } else if (textureSampleLevel(albedo, tex_sampler, in.uv, 0.0).a < cutoff) {
+            discard;
+        }
+    }
+    if (unlit) {return vec4<f32>(in.color.rgb * texel.rgb,alpha);}
     var normal = select(-n, n, dot(n, camera.eye.xyz - in.world) >= 0.0);
     let determinant = tx.x*ty.y-tx.y*ty.x;
     let raw_t = (px*ty.y-py*tx.y)*sign(determinant);
@@ -132,13 +143,43 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
         let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
         let lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
-        let energy = lit*pow(in.occlusion,1.8)+base*in.finish.z*2.6;
+        var energy = lit*pow(in.occlusion,1.8)+base*in.finish.z*2.6;
+        if (camera.fog_end.y > 0.5) {
+            // Broad source with a continuous terminator and a cool edge bounce.
+            // Derive the frame from the view so highlights track a moving pose.
+            let ndl = dot(normal,L);
+            let wrap = smoothstep(-0.80, 1.13, ndl);
+            let dome = 0.46 + 0.14*normal.y + 0.43*nv;
+            let light_field = dome*camera.light.w + (0.085 + 0.64*wrap)*sunlight;
+            let tangent = normalize(cross(V,select(vec3<f32>(0.,1.,0.),vec3<f32>(1.,0.,0.),abs(V.y)>0.96)));
+            let side = dot(normal,tangent);
+            let edge = pow(1.0-nv,3.4)*(0.25+1.43*side*side+0.22*normal.y);
+            let bounce_key = smoothstep(0.10,1.0,side*0.93+normal.y*0.39);
+            let velvet = mix(0.013,0.73,clamp(dot(base,vec3<f32>(0.26,0.60,0.14)),0.,1.));
+            let satin = pow(nh, mix(90.0,5.0,rough))*(0.004+0.34*velvet);
+            let bounce = vec3<f32>(0.85,0.92,1.0)*max(edge,0.0)*velvet;
+            let soft = base*light_field + satin*sunlight + bounce + bounce_key*bounce_key*velvet*0.19;
+            let shade = pow(in.occlusion, 1.6);
+            // A second diffuse bounce is tinted by the surface. Restrict
+            // it to occluded areas and keep neutral finishes neutral.
+            let albedo_peak = max(max(base.r,base.g),max(base.b,0.0001));
+            let hue = mix(vec3<f32>(1.0),base/albedo_peak,smoothstep(0.06,0.4,albedo_peak));
+            let reflected = mix(vec3<f32>(1.0),hue,0.84*(1.0-in.occlusion));
+            energy = mix(soft*shade*reflected*reflected,energy,m) + base*in.finish.z*2.6*(1.0-m);
+        }
         let film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));
+    }
+    if (camera.fog_end.y > 0.5) {
+        // Subtle matte grain. Pixel-locked to avoid noise flicker at rest.
+        var seed = vec2<u32>(in.clip.xy);
+        seed = ((seed >> vec2<u32>(4u)) ^ seed.yx) * vec2<u32>(2246822519u,3266489917u);
+        let dither = f32((seed.x ^ seed.y) & 1023u) / 1023.0;
+        rgb += (dither-0.5)*0.014;
     }
     if (camera.fog_end.x > camera.fog.w) {
         let depth = distance(camera.eye.xyz,in.world);
         rgb = mix(rgb,camera.fog.rgb,smoothstep(camera.fog.w,camera.fog_end.x,depth)*0.80);
     }
-    return vec4<f32>(rgb, 1.0);
+    return vec4<f32>(rgb, alpha);
 }
