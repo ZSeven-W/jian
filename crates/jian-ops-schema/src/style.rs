@@ -279,6 +279,24 @@ pub struct SidedThickness {
     pub left: Option<f32>,
 }
 
+/// Per-side stroke thickness whose sides may be `$variable` references.
+/// Numeric objects keep deserializing as [`SidedThickness`]; this variant
+/// only captures objects with at least one expression string.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export, export_to = "ops.ts"))]
+#[serde(rename_all = "camelCase")]
+pub struct SidedThicknessExpressions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<NumberOrExpression>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<NumberOrExpression>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<NumberOrExpression>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<NumberOrExpression>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "export-ts", ts(export, export_to = "ops.ts"))]
@@ -286,7 +304,11 @@ pub struct SidedThickness {
 pub enum StrokeThickness {
     Uniform(f32),
     PerSide([f32; 4]),
+    /// Per-side widths where any edge may be a `$variable` reference.
+    PerSideExpressions([NumberOrExpression; 4]),
     Sided(SidedThickness),
+    /// Named-edge widths where any edge may be a `$variable` reference.
+    SidedExpressions(SidedThicknessExpressions),
     /// A `$variable` reference resolved to a uniform thickness before layout
     /// and paint. Per-side thicknesses remain numeric.
     Expression(String),
@@ -308,12 +330,28 @@ impl StrokeThickness {
         match self {
             StrokeThickness::Uniform(width) => Some(*width),
             StrokeThickness::PerSide(sides) => sides.iter().copied().reduce(f32::max),
+            StrokeThickness::PerSideExpressions(entries) => {
+                let mut max = 0.0_f32;
+                for entry in entries {
+                    max = max.max(entry.as_number()? as f32);
+                }
+                Some(max)
+            }
             StrokeThickness::Sided(sides) => Some(
                 [sides.top, sides.right, sides.bottom, sides.left]
                     .into_iter()
                     .flatten()
                     .fold(0.0_f32, f32::max),
             ),
+            StrokeThickness::SidedExpressions(sides) => {
+                let mut max = 0.0_f32;
+                for entry in [&sides.top, &sides.right, &sides.bottom, &sides.left] {
+                    if let Some(entry) = entry {
+                        max = max.max(entry.as_number()? as f32);
+                    }
+                }
+                Some(max)
+            }
             StrokeThickness::Expression(_) => None,
         }
     }
@@ -664,6 +702,66 @@ mod tests {
         );
         let per_side: PenStroke = serde_json::from_str(r#"{"thickness":[1,4,2,3]}"#).unwrap();
         assert_eq!(per_side.thickness.max_px(), Some(4.0));
+    }
+
+    #[test]
+    fn stroke_thickness_per_side_accepts_variable_refs_and_keeps_numbers() {
+        let json = r#"{"thickness":["$stroke-top",2.0,"$stroke-bottom",4.0]}"#;
+        let s: PenStroke = serde_json::from_str(json).unwrap();
+        let StrokeThickness::PerSideExpressions(entries) = &s.thickness else {
+            panic!("expected per-side expressions, got {:?}", s.thickness);
+        };
+        assert_eq!(
+            entries[0],
+            NumberOrExpression::Expression("$stroke-top".into())
+        );
+        assert_eq!(entries[1], NumberOrExpression::Number(2.0));
+        assert_eq!(
+            entries[2],
+            NumberOrExpression::Expression("$stroke-bottom".into())
+        );
+        assert_eq!(entries[3], NumberOrExpression::Number(4.0));
+        assert_eq!(s.thickness.max_px(), None);
+        assert_eq!(serde_json::to_string(&s).unwrap(), json);
+
+        let numeric: PenStroke = serde_json::from_str(r#"{"thickness":[1,4,2,3]}"#).unwrap();
+        assert_eq!(
+            numeric.thickness,
+            StrokeThickness::PerSide([1.0, 4.0, 2.0, 3.0])
+        );
+        assert_eq!(
+            serde_json::to_string(&numeric).unwrap(),
+            r#"{"thickness":[1.0,4.0,2.0,3.0]}"#
+        );
+    }
+
+    #[test]
+    fn stroke_thickness_sided_accepts_variable_refs_and_keeps_numbers() {
+        let json = r#"{"thickness":{"top":"$stroke-top","right":2.0,"left":"$stroke-left"}}"#;
+        let s: PenStroke = serde_json::from_str(json).unwrap();
+        let StrokeThickness::SidedExpressions(sides) = &s.thickness else {
+            panic!("expected sided expressions, got {:?}", s.thickness);
+        };
+        assert_eq!(
+            sides.top,
+            Some(NumberOrExpression::Expression("$stroke-top".into()))
+        );
+        assert_eq!(sides.right, Some(NumberOrExpression::Number(2.0)));
+        assert_eq!(sides.bottom, None);
+        assert_eq!(
+            sides.left,
+            Some(NumberOrExpression::Expression("$stroke-left".into()))
+        );
+        assert_eq!(s.thickness.max_px(), None);
+        assert_eq!(serde_json::to_string(&s).unwrap(), json);
+
+        let numeric: PenStroke =
+            serde_json::from_str(r#"{"thickness":{"top":1.0,"right":2.0}}"#).unwrap();
+        assert!(matches!(numeric.thickness, StrokeThickness::Sided(_)));
+        assert_eq!(
+            serde_json::to_string(&numeric).unwrap(),
+            r#"{"thickness":{"top":1.0,"right":2.0}}"#
+        );
     }
 
     #[test]

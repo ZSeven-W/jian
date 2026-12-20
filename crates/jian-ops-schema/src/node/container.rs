@@ -1,3 +1,4 @@
+use crate::node::base::NumberOrExpression;
 use crate::sizing::SizingBehavior;
 use crate::style::{PenEffect, PenFill, PenStroke};
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,10 @@ pub enum Padding {
 pub enum CornerRadius {
     Uniform(f64),
     PerCorner([f64; 4]),
+    /// Per-corner radii where any corner may be a `$variable` reference.
+    /// Mixed arrays like `["$r-tl", "$r-tr", 16, 16]` land here; the canvas
+    /// resolver turns every entry back into a number before layout/paint.
+    PerCornerExpressions([NumberOrExpression; 4]),
     /// A `$variable` reference, resolved at render time like `gap`.
     Expression(String),
 }
@@ -104,6 +109,7 @@ impl CornerRadius {
         match self {
             CornerRadius::Uniform(r) => Some(*r),
             CornerRadius::PerCorner(c) => Some(c[0]),
+            CornerRadius::PerCornerExpressions(c) => c[0].as_number(),
             CornerRadius::Expression(_) => None,
         }
     }
@@ -113,6 +119,13 @@ impl CornerRadius {
         match self {
             CornerRadius::Uniform(r) => Some([*r; 4]),
             CornerRadius::PerCorner(c) => Some(*c),
+            CornerRadius::PerCornerExpressions(entries) => {
+                let mut out = [0.0; 4];
+                for (slot, entry) in out.iter_mut().zip(entries.iter()) {
+                    *slot = entry.as_number()?;
+                }
+                Some(out)
+            }
             CornerRadius::Expression(_) => None,
         }
     }
@@ -236,5 +249,46 @@ mod tests {
         assert!(matches!(c2.align_items, Some(AlignItems::End)));
         // Garbage is still rejected.
         assert!(serde_json::from_str::<ContainerProps>(r#"{"alignItems":"sideways"}"#).is_err());
+    }
+
+    #[test]
+    fn corner_radius_per_corner_accepts_variable_refs_and_keeps_numbers() {
+        let json = r#"{"cornerRadius":["$r-tl","$r-tr",16,16]}"#;
+        let c: ContainerProps = serde_json::from_str(json).unwrap();
+        let Some(CornerRadius::PerCornerExpressions(entries)) = &c.corner_radius else {
+            panic!("expected per-corner expressions, got {:?}", c.corner_radius);
+        };
+        assert_eq!(
+            entries[0],
+            crate::node::base::NumberOrExpression::Expression("$r-tl".into())
+        );
+        assert_eq!(
+            entries[1],
+            crate::node::base::NumberOrExpression::Expression("$r-tr".into())
+        );
+        assert_eq!(
+            entries[2],
+            crate::node::base::NumberOrExpression::Number(16.0)
+        );
+        assert_eq!(c.corner_radius.as_ref().unwrap().corners_px(), None);
+        assert_eq!(
+            serde_json::to_string(&c).unwrap(),
+            r#"{"cornerRadius":["$r-tl","$r-tr",16.0,16.0]}"#
+        );
+
+        let numeric: ContainerProps =
+            serde_json::from_str(r#"{"cornerRadius":[1,2,3,4]}"#).unwrap();
+        assert_eq!(
+            numeric.corner_radius,
+            Some(CornerRadius::PerCorner([1.0, 2.0, 3.0, 4.0]))
+        );
+        assert_eq!(
+            serde_json::to_string(&numeric).unwrap(),
+            r#"{"cornerRadius":[1.0,2.0,3.0,4.0]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&CornerRadius::Uniform(12.0)).unwrap(),
+            "12.0"
+        );
     }
 }

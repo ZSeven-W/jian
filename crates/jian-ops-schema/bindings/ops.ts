@@ -118,7 +118,7 @@ export type ConversionKind = "token" | "component" | "screen";
  */
 export type ConversionSpec = { entries: Array<ConversionEntry>, };
 
-export type CornerRadius = number | [number, number, number, number] | string;
+export type CornerRadius = number | [number, number, number, number] | [NumberOrExpression, NumberOrExpression, NumberOrExpression, NumberOrExpression] | string;
 
 /**
  * One named colour from the design-md colour palette.
@@ -747,6 +747,13 @@ spread: NumberOrExpression, color: string, };
 export type SidedThickness = { top: number | null, right: number | null, bottom: number | null, left: number | null, };
 
 /**
+ * Per-side stroke thickness whose sides may be `$variable` references.
+ * Numeric objects keep deserializing as [`SidedThickness`]; this variant
+ * only captures objects with at least one expression string.
+ */
+export type SidedThicknessExpressions = { top: NumberOrExpression | null, right: NumberOrExpression | null, bottom: NumberOrExpression | null, left: NumberOrExpression | null, };
+
+/**
  * Sizing value: a number, a fixed keyword, or an arbitrary string (typically `$variable` ref).
  */
 export type SizingBehavior = number | SizingKeyword | string;
@@ -785,7 +792,7 @@ export type StrokeCap = "none" | "round" | "square";
 
 export type StrokeJoin = "miter" | "bevel" | "round";
 
-export type StrokeThickness = number | [number, number, number, number] | SidedThickness | string;
+export type StrokeThickness = number | [number, number, number, number] | [NumberOrExpression, NumberOrExpression, NumberOrExpression, NumberOrExpression] | SidedThickness | SidedThicknessExpressions | string;
 
 export type StyleOverride = { fill: Array<PenFill> | null, stroke: PenStroke | null, effects: Array<PenEffect> | null, opacity: number | null, };
 
