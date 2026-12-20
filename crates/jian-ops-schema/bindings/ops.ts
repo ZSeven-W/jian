@@ -726,7 +726,23 @@ uniforms: { [key in string]?: ShaderUniformValue } | null, explain: string | nul
  */
 export type ShaderUniformValue = number | Array<number> | string;
 
-export type ShadowBody = { inner: boolean | null, visible: boolean | null, offsetX: number, offsetY: number, blur: number, spread: number, color: string, };
+export type ShadowBody = { inner: boolean | null, visible: boolean | null,
+/**
+ * X offset in doc-px, or a `$variable` reference resolved before layout.
+ */
+offsetX: NumberOrExpression,
+/**
+ * Y offset in doc-px, or a `$variable` reference resolved before layout.
+ */
+offsetY: NumberOrExpression,
+/**
+ * Blur radius in doc-px, or a `$variable` reference resolved before layout.
+ */
+blur: NumberOrExpression,
+/**
+ * Spread in doc-px, or a `$variable` reference resolved before layout.
+ */
+spread: NumberOrExpression, color: string, };
 
 export type SidedThickness = { top: number | null, right: number | null, bottom: number | null, left: number | null, };
 
@@ -769,7 +785,7 @@ export type StrokeCap = "none" | "round" | "square";
 
 export type StrokeJoin = "miter" | "bevel" | "round";
 
-export type StrokeThickness = number | [number, number, number, number] | SidedThickness;
+export type StrokeThickness = number | [number, number, number, number] | SidedThickness | string;
 
 export type StyleOverride = { fill: Array<PenFill> | null, stroke: PenStroke | null, effects: Array<PenEffect> | null, opacity: number | null, };
 

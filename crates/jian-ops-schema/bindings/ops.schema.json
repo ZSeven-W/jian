@@ -8757,6 +8757,10 @@
         },
         {
           "$ref": "#/definitions/SidedThickness"
+        },
+        {
+          "description": "A `$variable` reference resolved to a uniform thickness before layout and paint. Per-side thicknesses remain numeric.",
+          "type": "string"
         }
       ]
     },
@@ -8899,20 +8903,36 @@
               ]
             },
             "offsetX": {
-              "type": "number",
-              "format": "float"
+              "description": "X offset in doc-px, or a `$variable` reference resolved before layout.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NumberOrExpression"
+                }
+              ]
             },
             "offsetY": {
-              "type": "number",
-              "format": "float"
+              "description": "Y offset in doc-px, or a `$variable` reference resolved before layout.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NumberOrExpression"
+                }
+              ]
             },
             "blur": {
-              "type": "number",
-              "format": "float"
+              "description": "Blur radius in doc-px, or a `$variable` reference resolved before layout.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NumberOrExpression"
+                }
+              ]
             },
             "spread": {
-              "type": "number",
-              "format": "float"
+              "description": "Spread in doc-px, or a `$variable` reference resolved before layout.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NumberOrExpression"
+                }
+              ]
             },
             "color": {
               "type": "string"

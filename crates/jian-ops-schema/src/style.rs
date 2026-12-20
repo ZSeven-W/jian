@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::node::base::NumberOrExpression;
+
 // --- Blend mode ---
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -285,6 +287,36 @@ pub enum StrokeThickness {
     Uniform(f32),
     PerSide([f32; 4]),
     Sided(SidedThickness),
+    /// A `$variable` reference resolved to a uniform thickness before layout
+    /// and paint. Per-side thicknesses remain numeric.
+    Expression(String),
+}
+
+impl StrokeThickness {
+    /// The uniform thickness in doc-px, or `None` for per-side and unresolved
+    /// `$variable` values.
+    pub fn uniform_px(&self) -> Option<f32> {
+        match self {
+            StrokeThickness::Uniform(width) => Some(*width),
+            _ => None,
+        }
+    }
+
+    /// The widest numeric edge in doc-px. Unresolved `$variable` refs report
+    /// `None` rather than inventing a width.
+    pub fn max_px(&self) -> Option<f32> {
+        match self {
+            StrokeThickness::Uniform(width) => Some(*width),
+            StrokeThickness::PerSide(sides) => sides.iter().copied().reduce(f32::max),
+            StrokeThickness::Sided(sides) => Some(
+                [sides.top, sides.right, sides.bottom, sides.left]
+                    .into_iter()
+                    .flatten()
+                    .fold(0.0_f32, f32::max),
+            ),
+            StrokeThickness::Expression(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -368,11 +400,36 @@ pub struct ShadowBody {
     pub inner: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible: Option<bool>,
-    pub offset_x: f32,
-    pub offset_y: f32,
-    pub blur: f32,
-    pub spread: f32,
+    /// X offset in doc-px, or a `$variable` reference resolved before layout.
+    pub offset_x: NumberOrExpression,
+    /// Y offset in doc-px, or a `$variable` reference resolved before layout.
+    pub offset_y: NumberOrExpression,
+    /// Blur radius in doc-px, or a `$variable` reference resolved before layout.
+    pub blur: NumberOrExpression,
+    /// Spread in doc-px, or a `$variable` reference resolved before layout.
+    pub spread: NumberOrExpression,
     pub color: String,
+}
+
+impl ShadowBody {
+    /// Numeric shadow geometry in doc-px; an unresolved `$variable` ref falls
+    /// back to 0. The canvas resolver substitutes refs before layout/render.
+    pub fn offset_x_px(&self) -> f32 {
+        number_or_zero(&self.offset_x)
+    }
+    pub fn offset_y_px(&self) -> f32 {
+        number_or_zero(&self.offset_y)
+    }
+    pub fn blur_px(&self) -> f32 {
+        number_or_zero(&self.blur)
+    }
+    pub fn spread_px(&self) -> f32 {
+        number_or_zero(&self.spread)
+    }
+}
+
+fn number_or_zero(value: &NumberOrExpression) -> f32 {
+    value.as_number().map(|n| n as f32).unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -587,10 +644,63 @@ mod tests {
     }
 
     #[test]
+    fn stroke_thickness_accepts_variable_ref_and_keeps_numbers() {
+        let s: PenStroke = serde_json::from_str(r#"{"thickness":"$stroke-card"}"#).unwrap();
+        assert_eq!(
+            s.thickness,
+            StrokeThickness::Expression("$stroke-card".into())
+        );
+        assert_eq!(s.thickness.uniform_px(), None);
+        assert_eq!(s.thickness.max_px(), None);
+        let saved = serde_json::to_string(&s).unwrap();
+        assert!(saved.contains(r#""thickness":"$stroke-card""#), "{saved}");
+
+        let numeric: PenStroke = serde_json::from_str(r#"{"thickness":2.0}"#).unwrap();
+        assert_eq!(numeric.thickness.uniform_px(), Some(2.0));
+        assert_eq!(numeric.thickness.max_px(), Some(2.0));
+        assert_eq!(
+            serde_json::to_string(&numeric).unwrap(),
+            r#"{"thickness":2.0}"#
+        );
+        let per_side: PenStroke = serde_json::from_str(r#"{"thickness":[1,4,2,3]}"#).unwrap();
+        assert_eq!(per_side.thickness.max_px(), Some(4.0));
+    }
+
+    #[test]
     fn shadow_effect_roundtrip() {
         let json = r##"{"type":"shadow","offsetX":2.0,"offsetY":4.0,"blur":8.0,"spread":0.0,"color":"#00000080"}"##;
         let e: PenEffect = serde_json::from_str(json).unwrap();
         assert!(matches!(e, PenEffect::Shadow(_)));
+        let saved = serde_json::to_string(&e).unwrap();
+        assert!(saved.contains(r#""offsetX":2.0"#), "{saved}");
+    }
+
+    #[test]
+    fn shadow_effect_accepts_variable_refs_in_geometry() {
+        let json = r##"{"type":"shadow","offsetX":"$shadow-x","offsetY":"$shadow-y","blur":"$shadow-blur","spread":"$shadow-spread","color":"#00000080"}"##;
+        let e: PenEffect = serde_json::from_str(json).unwrap();
+        let PenEffect::Shadow(body) = e else {
+            panic!("shadow variant");
+        };
+        assert_eq!(
+            body.offset_x,
+            NumberOrExpression::Expression("$shadow-x".into())
+        );
+        assert_eq!(
+            body.offset_y,
+            NumberOrExpression::Expression("$shadow-y".into())
+        );
+        assert_eq!(
+            body.blur,
+            NumberOrExpression::Expression("$shadow-blur".into())
+        );
+        assert_eq!(
+            body.spread,
+            NumberOrExpression::Expression("$shadow-spread".into())
+        );
+        assert_eq!(body.offset_x_px(), 0.0);
+        let saved = serde_json::to_string(&PenEffect::Shadow(body)).unwrap();
+        assert!(saved.contains(r#""offsetY":"$shadow-y""#), "{saved}");
     }
 
     #[test]
