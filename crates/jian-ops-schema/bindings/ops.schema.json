@@ -8142,6 +8142,15 @@
           "minItems": 4
         },
         {
+          "description": "Per-corner radii where any corner may be a `$variable` reference. Mixed arrays like `[\"$r-tl\", \"$r-tr\", 16, 16]` land here; the canvas resolver turns every entry back into a number before layout/paint.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NumberOrExpression"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        {
           "description": "A `$variable` reference, resolved at render time like `gap`.",
           "type": "string"
         }
@@ -8756,7 +8765,24 @@
           "minItems": 4
         },
         {
+          "description": "Per-side widths where any edge may be a `$variable` reference.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/NumberOrExpression"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        {
           "$ref": "#/definitions/SidedThickness"
+        },
+        {
+          "description": "Named-edge widths where any edge may be a `$variable` reference.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SidedThicknessExpressions"
+            }
+          ]
         },
         {
           "description": "A `$variable` reference resolved to a uniform thickness before layout and paint. Per-side thicknesses remain numeric.",
@@ -8794,6 +8820,52 @@
             "null"
           ],
           "format": "float"
+        }
+      }
+    },
+    "SidedThicknessExpressions": {
+      "description": "Per-side stroke thickness whose sides may be `$variable` references. Numeric objects keep deserializing as [`SidedThickness`]; this variant only captures objects with at least one expression string.",
+      "type": "object",
+      "properties": {
+        "top": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NumberOrExpression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NumberOrExpression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bottom": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NumberOrExpression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NumberOrExpression"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
