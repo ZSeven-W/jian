@@ -2668,11 +2668,15 @@
               "format": "double"
             },
             "lineHeight": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "format": "double"
+              "description": "A unitless multiplier, or a `$variable` reference resolved at render time.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/NumberOrExpression"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "textAlign": {
               "anyOf": [

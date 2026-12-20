@@ -87,8 +87,9 @@ pub struct TextNode {
     pub font_style: Option<FontStyleKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing: Option<f64>,
+    /// A unitless multiplier, or a `$variable` reference resolved at render time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line_height: Option<f64>,
+    pub line_height: Option<NumberOrExpression>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +129,14 @@ impl TextNode {
             .and_then(NumberOrExpression::as_number)
     }
 
+    /// The authored line-height multiplier, or `None` when unset or an
+    /// unresolved `$variable` ref.
+    pub fn line_height_value(&self) -> Option<f64> {
+        self.line_height
+            .as_ref()
+            .and_then(NumberOrExpression::as_number)
+    }
+
     /// Return the canonical unitless `lineHeight` multiplier used by both
     /// measurement and paint.
     ///
@@ -137,7 +146,7 @@ impl TextNode {
     /// still paints lines hundreds of pixels apart. Invalid or pixel-like
     /// values therefore fall back to the shared renderer default everywhere.
     pub fn layout_line_height_multiplier(&self) -> Option<f64> {
-        canonical_line_height_multiplier(self.line_height)
+        canonical_line_height_multiplier(self.line_height_value())
     }
 }
 
@@ -163,4 +172,22 @@ mod tests {
         assert_eq!(canonical_line_height_multiplier(Some(f64::NAN)), None);
         assert_eq!(canonical_line_height_multiplier(Some(f64::INFINITY)), None);
     }
+    #[test]
+    fn line_height_accepts_a_variable_ref_and_reads_literal_multipliers() {
+        use super::TextNode;
+        let parsed: TextNode = serde_json::from_str(
+            r#"{"id":"t","content":"x","lineHeight":"$line-body"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.line_height_value(), None);
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap(),
+            r#"{"id":"t","content":"x","lineHeight":"$line-body"}"#
+        );
+        let literal: TextNode =
+            serde_json::from_str(r#"{"id":"t","content":"x","lineHeight":1.5}"#).unwrap();
+        assert_eq!(literal.line_height_value(), Some(1.5));
+        assert_eq!(literal.layout_line_height_multiplier(), Some(1.5));
+    }
+
 }
