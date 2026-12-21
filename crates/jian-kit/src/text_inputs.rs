@@ -47,7 +47,7 @@ impl InputTextElement {
 
 impl Element for InputTextElement {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<usize>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -82,7 +82,15 @@ impl Element for InputTextElement {
         _request_layout: &mut (),
         _window: &mut Window,
         _cx: &mut App,
-    ) {
+    ) -> Self::PrepaintState {
+        // Both IME composition and plain insertion use the same UTF-8 boundary.
+        self.caret_byte.map(|index| {
+            let mut cursor = index.min(self.text.len());
+            while !self.text.is_char_boundary(cursor) {
+                cursor -= 1;
+            }
+            cursor
+        })
     }
 
     fn paint(
@@ -90,30 +98,16 @@ impl Element for InputTextElement {
         _id: Option<&ElementId>,
         bounds: Rect,
         _request_layout: &mut (),
-        _prepaint: &mut (),
+        caret: &mut Self::PrepaintState,
         window: &mut Window,
         _cx: &mut App,
         painter: &mut dyn Painter,
     ) {
-        let preedit = self.caret_byte.and_then(|_| {
-            window
-                .ime_preedit()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        });
-
-        if let (Some(raw_caret), Some(pre)) = (self.caret_byte, preedit) {
-            let mut safe_caret = raw_caret.min(self.text.len());
-            while safe_caret > 0 && !self.text.is_char_boundary(safe_caret) {
-                safe_caret -= 1;
-            }
+        let preedit = window.ime_preedit().filter(|text| !text.is_empty());
+        if let (Some(safe_caret), Some(pre)) = (*caret, preedit) {
             let prefix = &self.text[..safe_caret];
             let suffix = &self.text[safe_caret..];
-            let baseline_sample = if prefix.is_empty() {
-                pre.as_str()
-            } else {
-                prefix
-            };
+            let baseline_sample = if prefix.is_empty() { pre } else { prefix };
             let baseline = painter.text_first_baseline(&TextBaselineRequest {
                 text: baseline_sample,
                 font_family: "sans-serif",
@@ -128,7 +122,7 @@ impl Element for InputTextElement {
                 painter.measure_text_family_styled(prefix, self.font_size, "sans-serif", 400, false)
             };
             let pre_w =
-                painter.measure_text_family_styled(&pre, self.font_size, "sans-serif", 400, false);
+                painter.measure_text_family_styled(pre, self.font_size, "sans-serif", 400, false);
             let caret_w = (self.font_size * 0.14).clamp(1.8, 2.5);
             let caret_top =
                 (bounds.origin.y + baseline - self.font_size * 0.88).max(bounds.origin.y);
@@ -164,7 +158,7 @@ impl Element for InputTextElement {
                 Color::rgba_u8(20, 86, 240, 0.08),
             );
             let pre_layout = TextLayout::single_run(
-                &pre,
+                pre,
                 "sans-serif",
                 self.font_size,
                 self.color.to_jian(),
@@ -243,11 +237,7 @@ impl Element for InputTextElement {
             painter.draw_text(&layout, draw_origin);
         }
 
-        if let Some(raw_caret) = self.caret_byte {
-            let mut safe_caret = raw_caret.min(self.text.len());
-            while safe_caret > 0 && !self.text.is_char_boundary(safe_caret) {
-                safe_caret -= 1;
-            }
+        if let Some(safe_caret) = *caret {
             let prefix_w = if safe_caret == 0 {
                 0.0
             } else {

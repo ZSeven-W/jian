@@ -653,9 +653,8 @@ pub struct AdaptiveAccessoryShell {
     toolbar_builder: ToolbarBuilder,
     overlays: Vec<AnyElement>,
     theme: Theme,
-    bg: Option<Color>,
+    style: jian_ui::StyleRefinement,
     rail_bg: Option<Color>,
-    border_color: Option<Color>,
     fallback_safe_area: DisplaySafeArea,
 }
 
@@ -672,9 +671,8 @@ impl AdaptiveAccessoryShell {
             toolbar_builder: Box::new(toolbar_builder),
             overlays: Vec::new(),
             theme: Theme::default(),
-            bg: None,
+            style: jian_ui::StyleRefinement::default(),
             rail_bg: None,
-            border_color: None,
             fallback_safe_area: DisplaySafeArea::default(),
         }
     }
@@ -685,7 +683,7 @@ impl AdaptiveAccessoryShell {
     }
 
     pub fn bg(mut self, color: Color) -> Self {
-        self.bg = Some(color);
+        self.style = self.style.bg(color);
         self
     }
 
@@ -695,7 +693,7 @@ impl AdaptiveAccessoryShell {
     }
 
     pub fn border_color(mut self, color: Color) -> Self {
-        self.border_color = Some(color);
+        self.style = self.style.border_color(color);
         self
     }
 
@@ -725,9 +723,9 @@ impl RenderOnce for AdaptiveAccessoryShell {
         let right = if sa.right > 0.0 { sa.right } else { fb.right };
 
         let (vw, vh) = window.viewport_size();
-        let bg = self.bg.unwrap_or(self.theme.background);
+        let bg = self.style.background.unwrap_or(self.theme.background);
         let rail_bg = self.rail_bg.unwrap_or(self.theme.surface);
-        let border = self.border_color.unwrap_or(self.theme.border);
+        let border = self.style.border_color.unwrap_or(self.theme.border);
 
         match dm.side_accessory_slot(vw, vh) {
             Some(slot) if slot.edge == SideAccessoryEdge::Trailing => h_flex()
