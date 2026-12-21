@@ -158,7 +158,23 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let velvet = mix(0.013,0.73,clamp(dot(base,vec3<f32>(0.26,0.60,0.14)),0.,1.));
             let satin = pow(nh, mix(90.0,5.0,rough))*(0.004+0.34*velvet);
             let bounce = vec3<f32>(0.85,0.92,1.0)*max(edge,0.0)*velvet;
-            let soft = base*light_field + satin*sunlight + bounce + bounce_key*bounce_key*velvet*0.19;
+            var soft = base*light_field + satin*sunlight + bounce + bounce_key*bounce_key*velvet*0.19;
+            // A directional highlight follows the UV weave on polished cloth.
+            // Smooth beads without a tangent receive a round light and an iridescent rim.
+            let gloss = 1.0 - smoothstep(0.17,0.38,rough);
+            if (gloss > 0.0) {
+                let highlight = pow(nh, 72.0);
+                let fiber = px*ty.y-py*tx.y;
+                if (dot(fiber,fiber)>1e-15 && in.finish.w>=0.0) {
+                    let axis=normalize(fiber);
+                    let anisotropy=exp(-18.0*pow(abs(dot(axis,H)),2.0))*pow(nh,7.0);
+                    soft += gloss*(0.14*highlight+anisotropy*0.38)*(vec3<f32>(0.58)+base*0.42);
+                } else {
+                    let fringe=pow(1.0-nv,1.8);
+                    let pearl=mix(vec3<f32>(0.62,0.76,1.0),vec3<f32>(1.0,0.68,0.59),skylight);
+                    soft += gloss*(0.60*highlight+0.24*fringe*pearl);
+                }
+            }
             let shade = pow(in.occlusion, 1.6);
             // A second diffuse bounce is tinted by the surface. Restrict
             // it to occluded areas and keep neutral finishes neutral.
