@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn cutout_preserves_covered_area_at_distance() {
         let mut data = [255; 8 * 4 * 4];
-        for px in data.chunks_exact_mut(8) {
+        for px in data.as_chunks_mut::<8>().0 {
             px[3] = 0;
         }
         let half = super::half_rgba(&data, 8, 4);
