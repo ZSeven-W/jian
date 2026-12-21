@@ -49,6 +49,8 @@ struct Fragment {
     @location(4) occlusion: f32,
     @location(5) finish: vec4<f32>,
     @location(6) opacity: f32,
+    @location(7) layer: vec4<f32>, // specular, coat weight, coat roughness, sheen weight
+    @location(8) fabric: vec2<f32>, // sheen roughness, anisotropy
 }
 
 @vertex
@@ -57,11 +59,12 @@ fn vs_main(@location(0) position: vec3<f32>,
            @location(3) z: vec4<f32>, @location(4) t: vec4<f32>,
            @location(5) color: vec4<f32>, @location(6) uv: vec2<f32>, @location(7) normal: vec3<f32>,
            @location(8) occlusion: f32, @location(9) finish: vec4<f32>,
-           @location(10) opacity: f32) -> Fragment {
+           @location(10) opacity: f32, @location(11) layer: vec4<f32>,
+           @location(12) fabric: vec2<f32>) -> Fragment {
     let world = mat4x4<f32>(x, y, z, t) * vec4<f32>(position, 1.0);
     // Cofactor matrix handles nonuniform scale without inverting singular transforms.
     let cofactor = mat3x3<f32>(cross(y.xyz,z.xyz),cross(z.xyz,x.xyz),cross(x.xyz,y.xyz));
-    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish, opacity);
+    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish, opacity, layer, fabric);
 }
 
 @fragment
@@ -127,7 +130,8 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let nh = max(dot(normal,H),0.0);
         let hv = max(dot(H,V),0.0);
         let base = pow(max(in.color.rgb*texel.rgb,vec3<f32>(0.0)),vec3<f32>(2.2));
-        let f0 = mix(vec3<f32>(0.04),base,m);
+        let specularWeight = in.layer.x;
+        let f0 = mix(vec3<f32>(0.04*specularWeight),base,m);
         let f = f0+(1.0-f0)*pow(1.0-hv,5.0);
         let a2 = rough*rough*rough*rough;
         let denom = nh*nh*(a2-1.0)+1.0;
@@ -158,10 +162,10 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let velvet = mix(0.013,0.73,clamp(dot(base,vec3<f32>(0.26,0.60,0.14)),0.,1.));
             let satin = pow(nh, mix(90.0,5.0,rough))*(0.004+0.34*velvet);
             let bounce = vec3<f32>(0.85,0.92,1.0)*max(edge,0.0)*velvet;
-            var soft = base*light_field + satin*sunlight + bounce + bounce_key*bounce_key*velvet*0.19;
+            var soft = base*light_field + satin*sunlight*specularWeight + bounce + bounce_key*bounce_key*velvet*0.19;
             // A directional highlight follows the UV weave on polished cloth.
             // Smooth beads without a tangent receive a round light and an iridescent rim.
-            let gloss = 1.0 - smoothstep(0.17,0.38,rough);
+            let gloss = specularWeight * (1.0 - smoothstep(0.17,0.38,rough));
             if (gloss > 0.0) {
                 let highlight = pow(nh, 72.0);
                 let fiber = px*ty.y-py*tx.y;
@@ -182,6 +186,36 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let hue = mix(vec3<f32>(1.0),base/albedo_peak,smoothstep(0.06,0.4,albedo_peak));
             let reflected = mix(vec3<f32>(1.0),hue,0.84*(1.0-in.occlusion));
             energy = mix(soft*shade*reflected*reflected,energy,m) + base*in.finish.z*2.6*(1.0-m);
+        }
+        // Separate the cloth lobe from the clear top layer. Anisotropy
+        // follows the material coordinates, including mirrored UV islands.
+        let ao = in.occlusion * in.occlusion;
+        if (in.fabric.y > 0.0 && dot(tangent,tangent)>1e-15) {
+            let fiberT = normalize(tangent);
+            let fiberB = cross(normal,fiberT);
+            let stretch = 1.0 + 4.0*in.fabric.y;
+            let hx = dot(fiberT,H)/stretch;
+            let hy = dot(fiberB,H)*sqrt(stretch);
+            let lobe = exp(-(hx*hx+hy*hy)/max(0.004,rough*rough*0.65))*nh;
+            energy += (0.12+3.6*f0)*mix(specularWeight,1.0,m)*in.fabric.y*lobe*sunlight*ao;
+        }
+        if (in.layer.w>0.0) {
+            let nap = in.fabric.x;
+            let tint = mix(vec3<f32>(1.0),sqrt(base),0.68);
+            let fuzz = pow(clamp(1.0-nv,0.0,1.0),mix(6.0,1.1,nap));
+            let reflection = pow(clamp(1.0-hv,0.0,1.0),mix(5.0,1.4,nap));
+            let weight = in.layer.w*(1.0-m);
+            energy = energy*(1.0-0.13*weight) + weight*tint*ao*
+                (fuzz*(0.42+0.15*camera.light.w)+reflection*sunlight*diffuse);
+        }
+        if (in.layer.y>0.0) {
+            let cr = in.layer.z;
+            let fresnel = 0.04 + 0.96*pow(clamp(1.0-nv,0.0,1.0),5.0);
+            let coat = in.layer.y*fresnel;
+            let direct = pow(nh,mix(360.0,4.0,cr*cr))*(1.0-0.88*cr);
+            let band = exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0));
+            let coatEnv = sky*(1.0-0.72*cr)+vec3<f32>(band*4.0*(1.0-cr));
+            energy = energy*(1.0-coat)+ao*(coat*coatEnv+vec3<f32>(in.layer.y*direct*sunlight*0.68));
         }
         let film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));

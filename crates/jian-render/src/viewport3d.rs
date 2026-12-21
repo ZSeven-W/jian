@@ -16,7 +16,7 @@ use crate::{
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-const INSTANCE_BYTES: u64 = 6 * 16 + 4;
+const INSTANCE_BYTES: u64 = 31 * 4;
 
 #[derive(Default)]
 pub(crate) struct Viewports {
@@ -227,7 +227,7 @@ fn create_pipeline(
                 },
                 wgpu::VertexBufferLayout {
                     array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,10=>Float32],
+                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,10=>Float32,11=>Float32x4,12=>Float32x2],
                 }
             ],
         },
@@ -424,9 +424,18 @@ impl Viewports {
                     ]
                 }),
             ];
-            let mut row = [0.0_f32; 25];
+            let mut row = [0.0_f32; 31];
             row[..24].copy_from_slice(fields.as_flattened());
             row[24] = mesh.opacity();
+            let r = mesh.reflectance();
+            row[25..].copy_from_slice(&[
+                r.specular,
+                r.clearcoat,
+                r.coat_roughness,
+                r.sheen,
+                r.sheen_roughness,
+                r.anisotropy,
+            ]);
             instances.push(row);
         }
         if instances.is_empty() {

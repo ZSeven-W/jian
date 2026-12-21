@@ -81,6 +81,30 @@ pub struct Finish3d {
     pub normal_map: Option<Texture3d>,
 }
 
+/// Extra lobes of a layered surface, in the unit interval. The defaults
+/// retain the existing single-layer shading and require no new textures.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reflectance3d {
+    pub specular: f32,
+    pub clearcoat: f32,
+    pub coat_roughness: f32,
+    pub sheen: f32,
+    pub sheen_roughness: f32,
+    pub anisotropy: f32,
+}
+impl Default for Reflectance3d {
+    fn default() -> Self {
+        Self {
+            specular: 1.,
+            clearcoat: 0.,
+            coat_roughness: 0.15,
+            sheen: 0.,
+            sheen_roughness: 0.45,
+            anisotropy: 0.,
+        }
+    }
+}
+
 /// Immutable indexed triangles. Cloning shares both geometry and GPU buffers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh3d {
@@ -90,6 +114,7 @@ pub struct Mesh3d {
     normals: Option<Arc<[[f32; 3]]>>,
     texture: Option<Texture3d>,
     finish: Option<Finish3d>,
+    reflectance: Reflectance3d,
     occlusion: Option<Arc<[f32]>>,
 }
 
@@ -113,8 +138,33 @@ impl Mesh3d {
             normals: None,
             texture: None,
             finish: None,
+            reflectance: Reflectance3d::default(),
             occlusion: None,
         })
+    }
+
+    pub fn reflectance(&self) -> Reflectance3d {
+        self.reflectance
+    }
+
+    /// Configure dielectric reflection, clear lacquer, grazing cloth fibers
+    /// and highlights along the UV tangent. Applied to meshes with a finish.
+    pub fn with_reflectance(mut self, r: Reflectance3d) -> Result<Self, &'static str> {
+        if [
+            r.specular,
+            r.clearcoat,
+            r.coat_roughness,
+            r.sheen,
+            r.sheen_roughness,
+            r.anisotropy,
+        ]
+        .into_iter()
+        .any(|v| !(0.0..=1.).contains(&v))
+        {
+            return Err("reflectance parameters must lie in 0..1");
+        }
+        self.reflectance = r;
+        Ok(self)
     }
 
     pub fn opacity(&self) -> f32 {

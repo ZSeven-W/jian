@@ -233,3 +233,79 @@ fn directional_shadow_darkens_receiver_and_can_be_disabled() {
     let (_, again) = host.render_offscreen_rgba8().unwrap();
     assert_eq!(lit, again);
 }
+
+#[test]
+fn layered_reflection_changes_the_same_mesh_in_both_light_modes() {
+    struct Surface(Reflectance3d, bool);
+    impl Render for Surface {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mesh = Mesh3d::cube()
+                .with_finish(Finish3d {
+                    opacity: 1.,
+                    metallic: 0.,
+                    roughness: 0.32,
+                    emission: 0.,
+                    normal_scale: 0.,
+                    normal_map: None,
+                })
+                .unwrap()
+                .with_reflectance(self.0)
+                .unwrap();
+            let mut s = Scene3d {
+                softbox: self.1,
+                light_direction: Vec3::new(0.36, 0.38, 1.),
+                ..Default::default()
+            };
+            s.objects.push(Object3d::new(
+                1,
+                mesh,
+                Mat4::from_rotation_y(0.31),
+                Color::rgb_u8(113, 65, 84),
+            ));
+            viewport_3d(s).size(128.)
+        }
+    }
+    assert!(Mesh3d::cube()
+        .with_reflectance(Reflectance3d {
+            sheen: f32::NAN,
+            ..Default::default()
+        })
+        .is_err());
+    let mut host = WgpuWindowHost::new_offscreen(128, 128, 1.).unwrap();
+    let root = host.new_entity(|_| Surface(Default::default(), false));
+    host.mount_root_view(&root);
+    for soft in [false, true] {
+        let mut paint = |props| {
+            host.update_entity(&root, |v, cx| {
+                *v = Surface(props, soft);
+                cx.notify()
+            });
+            host.render_offscreen_rgba8().unwrap().1
+        };
+        let base = paint(Reflectance3d::default());
+        for r in [
+            Reflectance3d {
+                specular: 0.,
+                ..Default::default()
+            },
+            Reflectance3d {
+                clearcoat: 1.,
+                ..Default::default()
+            },
+            Reflectance3d {
+                sheen: 0.9,
+                ..Default::default()
+            },
+            Reflectance3d {
+                anisotropy: 0.94,
+                ..Default::default()
+            },
+        ] {
+            let changed = paint(r);
+            assert!(
+                base.iter().zip(&changed).filter(|(a, b)| a != b).count() > 16,
+                "{soft} {r:?}"
+            );
+        }
+    }
+}
