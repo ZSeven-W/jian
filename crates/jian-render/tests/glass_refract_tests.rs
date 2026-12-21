@@ -58,6 +58,7 @@ fn glass_scene(strength: f32, dispersion: f32) -> RenderScene {
             strength,
             width: 16.0,
             dispersion,
+            merge: None,
         },
     );
     scene.pop_layer();
@@ -118,6 +119,7 @@ fn glass_with_a_frost_radius_blurs_then_refracts() {
             strength: 12.0,
             width: 16.0,
             dispersion: 0.0,
+            merge: None,
         },
     );
     scene.pop_layer();
@@ -189,6 +191,7 @@ fn frosted_glass_on_an_unsampleable_swapchain_root_raises_no_gpu_error() {
                 strength: 12.0,
                 width: 16.0,
                 dispersion: 0.3,
+                merge: None,
             },
         );
         scene.pop_layer();

@@ -2,8 +2,8 @@
 
 use crate::geometry::{fold_alpha, Color, Point2D, Rect};
 pub use crate::painter_types::{
-    GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, TextBaselineRequest,
-    TextLayout, TextMetrics,
+    GlassMerge, GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode,
+    TextBaselineRequest, TextLayout, TextMetrics,
 };
 
 /// Backend abstraction used by cross-platform widgets.

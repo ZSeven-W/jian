@@ -123,28 +123,41 @@ struct GlassPx {
     strength: f32,
     width: f32,
     dispersion: f32,
+    /// Second lobe (shape, radii) and smooth-union radius, all in parent px.
+    merge: Option<([f32; 4], [f32; 4], f32)>,
+}
+
+/// `r` mapped through `xf`, as the axis-aligned box `[x, y, w, h]`.
+fn map_rect(r: RectF, xf: Affine2D) -> [f32; 4] {
+    let mut b = None;
+    for (x, y) in [
+        (r.x, r.y),
+        (r.x + r.w, r.y),
+        (r.x, r.y + r.h),
+        (r.x + r.w, r.y + r.h),
+    ] {
+        grow(&mut b, xf.transform_point(x, y));
+    }
+    let [x0, y0, x1, y1] = b.unwrap_or([0.0; 4]);
+    [x0, y0, x1 - x0, y1 - y0]
 }
 
 impl GlassPx {
     fn new(g: GlassParams, xf: Affine2D) -> Self {
-        let r = g.rect;
-        let mut b = None;
-        for (x, y) in [
-            (r.x, r.y),
-            (r.x + r.w, r.y),
-            (r.x, r.y + r.h),
-            (r.x + r.w, r.y + r.h),
-        ] {
-            grow(&mut b, xf.transform_point(x, y));
-        }
-        let [x0, y0, x1, y1] = b.unwrap_or([0.0; 4]);
         let s = xf.max_scale();
         Self {
-            shape: [x0, y0, x1 - x0, y1 - y0],
+            shape: map_rect(g.rect, xf),
             radii: g.radii.0.map(|v| v * s),
             strength: g.strength * s,
             width: g.width * s,
             dispersion: g.dispersion,
+            merge: g.merge.map(|l| {
+                (
+                    map_rect(l.rect, xf),
+                    l.radii.0.map(|v| v * s),
+                    (l.smooth * s).max(1e-3),
+                )
+            }),
         }
     }
 
@@ -334,6 +347,9 @@ impl GpuRenderer {
                 src_origin: [src_origin.0 as f32, src_origin.1 as f32],
                 src_size: [bw, bh],
                 src_extent: [src_extent.0 as f32, src_extent.1 as f32],
+                shape2: g.merge.map_or([0.0; 4], |m| m.0),
+                radii2: g.merge.map_or([0.0; 4], |m| m.1),
+                merge: g.merge.map_or([0.0; 4], |m| [m.2, 1.0, 0.0, 0.0]),
             };
             run_glass_refract_pass(
                 ctx,

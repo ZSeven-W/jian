@@ -86,7 +86,7 @@ pub use text_engine::JianTextEngine;
 pub use text_fallback::{FallbackTextRasterizer, TextRasterizer};
 pub use types::{
     Affine2D, AtlasSpritePrimitive, AtlasUpload, BlendMode, ClipShape, Color4, CornerRadii,
-    CustomShaderPrimitive, CustomShaderSource, FillRule, GlassParams, GradientStopF,
+    CustomShaderPrimitive, CustomShaderSource, FillRule, GlassLobe, GlassParams, GradientStopF,
     ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, LinePrimitive, LinearGradientDef,
     MaskMode, MeshGradientPrimitive, PathSeg, QuadFill, RadialGradientDef, RectF, SdfQuadPrimitive,
     ShaderUniformBinding, ShadowKind, ShadowPrimitive, SpriteFormat, StrokeCap, StrokeJoin,

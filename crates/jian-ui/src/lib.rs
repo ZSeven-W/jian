@@ -28,6 +28,7 @@ pub mod entity;
 mod entity_handle;
 pub mod error;
 pub mod focus;
+mod glass_melt;
 mod glass_style;
 mod icon;
 mod op_dsl_paint;
@@ -56,6 +57,7 @@ pub use element::{
 pub use entity::{AnyEntity, AnyView, App, Context, Entity, EntityId, Subscription, WeakEntity};
 pub use error::{UiError, UiResult};
 pub use focus::{FocusHandle, FocusId, FocusTracker};
+pub use glass_melt::GlassMelt;
 pub use glass_style::GlassStyle;
 pub use icon::{icon, IconElement};
 pub use jian_a11y::{accesskit, A11yPreferences, LiveAnnounceQueue};

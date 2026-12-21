@@ -610,4 +610,33 @@ pub struct GlassParams {
     pub width: f32,
     /// 0..1: red and blue sample this fraction further / nearer than green.
     pub dispersion: f32,
+    /// A second lobe the lens melts into (smooth union), for liquid blobs.
+    pub merge: Option<GlassLobe>,
+}
+
+impl GlassParams {
+    /// The widget-level description, with lengths clamped to be non-negative.
+    pub fn from_widget(g: jian_widgets::GlassRefraction) -> Self {
+        Self {
+            rect: RectF::from_widget(g.rect),
+            radii: CornerRadii(g.radii),
+            strength: g.strength,
+            width: g.width.max(0.0),
+            dispersion: g.dispersion.clamp(0.0, 1.0),
+            merge: g.merge.map(|m| GlassLobe {
+                rect: RectF::from_widget(m.rect),
+                radii: CornerRadii(m.radii),
+                smooth: m.smooth.max(0.0),
+            }),
+        }
+    }
+}
+
+/// A rounded rect that a glass lens smoothly unions with its main shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassLobe {
+    pub rect: RectF,
+    pub radii: CornerRadii,
+    /// Smooth-union radius: how far apart the two rims start to bridge.
+    pub smooth: f32,
 }

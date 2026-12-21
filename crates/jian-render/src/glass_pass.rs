@@ -19,6 +19,11 @@ pub(crate) struct GlassUniform {
     pub src_origin: [f32; 2],
     pub src_size: [f32; 2],
     pub src_extent: [f32; 2],
+    /// Second lobe of a merged blob (x, y, w, h) and its radii.
+    pub shape2: [f32; 4],
+    pub radii2: [f32; 4],
+    /// smooth-union radius, enabled (0 / 1), unused, unused.
+    pub merge: [f32; 4],
 }
 
 /// Run the refraction shader over all of `target` (a freshly acquired layer

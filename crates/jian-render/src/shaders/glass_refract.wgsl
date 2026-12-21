@@ -19,6 +19,11 @@ struct GlassUniform {
     src_size: vec2<f32>,
     // Size of the valid region inside the source texture.
     src_extent: vec2<f32>,
+    // Optional second lobe the lens melts into (smooth union): x, y, w, h.
+    shape2: vec4<f32>,
+    radii2: vec4<f32>,
+    // smooth-union radius, enabled (> 0.5), unused, unused.
+    merge: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u_glass: GlassUniform;
@@ -46,20 +51,37 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOutput {
     return out;
 }
 
-// Signed distance to the rounded rect (negative inside), per-corner radii,
+// Signed distance to a rounded rect (negative inside), per-corner radii,
 // each raised to at least `min_r`.
-fn sd_round_rect_min_r(p: vec2<f32>, min_r: f32) -> f32 {
-    let half = u_glass.shape.zw * 0.5;
-    let rel = p - (u_glass.shape.xy + half);
-    var r = u_glass.radii.w;
+fn sd_rrect(p: vec2<f32>, shape: vec4<f32>, radii: vec4<f32>, min_r: f32) -> f32 {
+    let half = shape.zw * 0.5;
+    let rel = p - (shape.xy + half);
+    var r = radii.w;
     if (rel.y < 0.0) {
-        r = select(u_glass.radii.x, u_glass.radii.y, rel.x > 0.0);
+        r = select(radii.x, radii.y, rel.x > 0.0);
     } else {
-        r = select(u_glass.radii.w, u_glass.radii.z, rel.x > 0.0);
+        r = select(radii.w, radii.z, rel.x > 0.0);
     }
     r = min(max(r, min_r), min(half.x, half.y));
     let q = abs(rel) - half + vec2<f32>(r);
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Polynomial smooth minimum: bridges two distance fields within `k` px.
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+// The lens: the main rounded rect, smoothly unioned with the second lobe
+// when one is set.
+fn sd_round_rect_min_r(p: vec2<f32>, min_r: f32) -> f32 {
+    let d = sd_rrect(p, u_glass.shape, u_glass.radii, min_r);
+    if (u_glass.merge.y < 0.5) {
+        return d;
+    }
+    let d2 = sd_rrect(p, u_glass.shape2, u_glass.radii2, min_r);
+    return smin(d, d2, max(u_glass.merge.x, 1e-3));
 }
 
 fn sd_round_rect(p: vec2<f32>) -> f32 {

@@ -6,7 +6,9 @@
 //! stroke over it, under its children. The drop shadow comes from the
 //! element's ordinary `box_shadows`.
 
-use jian_widgets::{Color, GlassRefraction, Painter, Rect};
+use jian_widgets::{Color, GlassMerge, GlassRefraction, Painter, Rect};
+
+use crate::glass_melt::{melt_outline, GlassMelt};
 
 /// How a glass element bends, frosts and tints its backdrop. Lengths in px.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +30,8 @@ pub struct GlassStyle {
     pub rim_glow: Color,
     /// Rim stroke colour and width.
     pub rim: (Color, f32),
+    /// A second shape this glass melts into (see [`GlassStyle::melt_into`]).
+    pub melt: Option<GlassMelt>,
 }
 
 const WHITE: Color = Color::rgb_u8(255, 255, 255);
@@ -48,6 +52,7 @@ impl GlassStyle {
             sheen: 0.55,
             rim_glow: white(0.5),
             rim: (white(1.0), 1.25),
+            melt: None,
         }
     }
 
@@ -62,6 +67,7 @@ impl GlassStyle {
             sheen: 0.75,
             rim_glow: white(0.7),
             rim: (white(0.85), 1.5),
+            melt: None,
         }
     }
 
@@ -77,6 +83,7 @@ impl GlassStyle {
             sheen: 0.5,
             rim_glow: white(0.35),
             rim: (white(0.45), 1.5),
+            melt: None,
         }
     }
 
@@ -88,6 +95,59 @@ impl GlassStyle {
     pub fn with_frost(mut self, frost: f32) -> Self {
         self.frost = frost;
         self
+    }
+
+    /// Melt into a second rounded rect at `rect` (relative to the element's
+    /// top-left): within `smooth` px the two rims bridge into one liquid
+    /// outline, which refracts, frosts and highlights as a single piece of
+    /// glass. Children still lay out and clip to the element's own box.
+    pub fn melt_into(mut self, rect: Rect, radius: f32, smooth: f32) -> Self {
+        self.melt = Some(GlassMelt {
+            rect,
+            radii: [radius; 4],
+            smooth: smooth.max(0.0),
+        });
+        self
+    }
+}
+
+/// What a glass element paints into: its rounded rect, or the traced
+/// outline of the rounded rect melted into a second shape.
+enum Silhouette {
+    RoundRect,
+    Path(String, Rect),
+}
+
+impl Silhouette {
+    fn of(glass: &GlassStyle, bounds: Rect, radii: [f32; 4]) -> (Self, Option<GlassMerge>) {
+        let Some(m) = glass.melt else {
+            return (Self::RoundRect, None);
+        };
+        let rect = Rect::xywh(
+            bounds.origin.x + m.rect.origin.x,
+            bounds.origin.y + m.rect.origin.y,
+            m.rect.size.x,
+            m.rect.size.y,
+        );
+        match melt_outline(bounds, radii, rect, m.radii, m.smooth) {
+            Some((d, bb)) => (
+                Self::Path(d, bb),
+                Some(GlassMerge {
+                    rect,
+                    radii: m.radii,
+                    smooth: m.smooth,
+                }),
+            ),
+            None => (Self::RoundRect, None),
+        }
+    }
+
+    /// The silhouette's bounds and an SVG path that fits them.
+    fn path(&self, bounds: Rect, radii: [f32; 4]) -> (String, Rect) {
+        match self {
+            Self::RoundRect => (rounded_rect_d(bounds.size.x, bounds.size.y, radii), bounds),
+            Self::Path(d, bb) => (d.clone(), *bb),
+        }
     }
 }
 
@@ -118,8 +178,13 @@ pub(crate) fn open_glass(
         a: (c.a * opacity).clamp(0.0, 1.0),
         ..c
     };
+    let (shape, merge) = Silhouette::of(glass, bounds, radii);
+    let (d, area) = shape.path(bounds, radii);
     painter.save();
-    painter.clip_round_rect_per_corner(bounds, radii);
+    match shape {
+        Silhouette::RoundRect => painter.clip_round_rect_per_corner(bounds, radii),
+        Silhouette::Path(..) => painter.clip_svg_path_in_rect(&d, area, false),
+    }
     let short = bounds.size.x.min(bounds.size.y);
     painter.push_glass_layer(
         (glass.frost * 0.5).max(0.0),
@@ -129,38 +194,34 @@ pub(crate) fn open_glass(
             strength: glass.refraction,
             width: glass.refraction_width.unwrap_or(short / 3.0),
             dispersion: glass.dispersion.clamp(0.0, 1.0),
+            merge,
         },
     );
-    painter.fill_round_rect_linear_gradient_per_corner(
-        bounds,
-        radii,
-        &[(0.0, fold(glass.body.0)), (1.0, fold(glass.body.1))],
-        90.0,
-        1.0,
-    );
-    painter.fill_round_rect_linear_gradient_per_corner(
-        bounds,
-        radii,
-        &[
-            (0.0, fold(white(glass.sheen))),
-            (0.42, fold(white(0.0))),
-            (1.0, fold(white(0.0))),
-        ],
-        90.0,
-        1.0,
-    );
-    let d = rounded_rect_d(bounds.size.x, bounds.size.y, radii);
+    let body = [(0.0, fold(glass.body.0)), (1.0, fold(glass.body.1))];
+    let sheen = [
+        (0.0, fold(white(glass.sheen))),
+        (0.42, fold(white(0.0))),
+        (1.0, fold(white(0.0))),
+    ];
+    for stops in [&body[..], &sheen[..]] {
+        match merge {
+            None => {
+                painter.fill_round_rect_linear_gradient_per_corner(bounds, radii, stops, 90.0, 1.0)
+            }
+            Some(_) => painter.fill_svg_path_in_rect_linear_gradient(&d, area, stops, 90.0, 1.0),
+        }
+    }
     // Hard top highlight, a darker lower lip, and a glow that thickens the rim.
-    painter.fill_inner_shadow_svg_path(&d, bounds, 0.0, 1.5, 0.5, fold(WHITE));
+    painter.fill_inner_shadow_svg_path(&d, area, 0.0, 1.5, 0.5, fold(WHITE));
     painter.fill_inner_shadow_svg_path(
         &d,
-        bounds,
+        area,
         0.0,
         -1.5,
         2.0,
         fold(Color::rgba_u8(0, 0, 0, 0.15)),
     );
-    painter.fill_inner_shadow_svg_path(&d, bounds, 0.0, 0.0, 5.0, fold(glass.rim_glow));
+    painter.fill_inner_shadow_svg_path(&d, area, 0.0, 0.0, 5.0, fold(glass.rim_glow));
 }
 
 /// Close a glass element opened by [`open_glass`]: pop the backdrop layer and
@@ -175,12 +236,16 @@ pub(crate) fn close_glass(
     painter.restore();
     painter.restore();
     let (color, width) = glass.rim;
-    if width > 0.0 {
-        let color = Color {
-            a: (color.a * opacity).clamp(0.0, 1.0),
-            ..color
-        };
-        painter.stroke_round_rect_per_corner(bounds, radii, color, width);
+    if width <= 0.0 {
+        return;
+    }
+    let color = Color {
+        a: (color.a * opacity).clamp(0.0, 1.0),
+        ..color
+    };
+    match Silhouette::of(glass, bounds, radii).0 {
+        Silhouette::RoundRect => painter.stroke_round_rect_per_corner(bounds, radii, color, width),
+        Silhouette::Path(d, area) => painter.stroke_svg_path_in_rect(&d, area, color, width),
     }
 }
 

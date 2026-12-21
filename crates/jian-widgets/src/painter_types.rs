@@ -206,4 +206,15 @@ pub struct GlassRefraction {
     pub strength: f32,
     pub width: f32,
     pub dispersion: f32,
+    /// A second lobe the lens smoothly melts into, for liquid blobs.
+    pub merge: Option<GlassMerge>,
+}
+
+/// The second lobe of a merged glass blob: a rounded rect in device px and
+/// the smooth-union radius over which its rim bridges into the main shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassMerge {
+    pub rect: crate::geometry::Rect,
+    pub radii: [f32; 4],
+    pub smooth: f32,
 }

@@ -20,8 +20,8 @@ pub(crate) mod test_support;
 
 pub use geometry::{Color, Point2D, Rect};
 pub use painter::{
-    GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, Painter, TextBaselineRequest,
-    TextLayout, TextMetrics,
+    GlassMerge, GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, Painter,
+    TextBaselineRequest, TextLayout, TextMetrics,
 };
 pub use pointer_trail::PointerTrail;
 pub use text_box::{HorizontalAlign, TextBox, VerticalAlign};

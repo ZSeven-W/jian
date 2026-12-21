@@ -463,13 +463,7 @@ impl Painter for PainterSceneAdapter {
     }
 
     fn push_glass_layer(&mut self, sigma: f32, glass: GlassRefraction) {
-        let glass = crate::types::GlassParams {
-            rect: RectF::from_widget(glass.rect),
-            radii: CornerRadii(glass.radii),
-            strength: glass.strength,
-            width: glass.width.max(0.0),
-            dispersion: glass.dispersion.clamp(0.0, 1.0),
-        };
+        let glass = crate::types::GlassParams::from_widget(glass);
         self.scene.push_glass_layer(sigma.max(0.0), glass);
         self.stack.push(FrameStackEntry::Layer);
     }
