@@ -139,6 +139,41 @@ impl WgpuWindowHost {
         Ok(host)
     }
 
+    /// Choose the GPU adapter against the actual window and return a ready-to-present host.
+    ///
+    /// On the web, use this instead of opening a headless adapter and attaching
+    /// a canvas later. WebGL2 requires a compatible surface during adapter
+    /// selection. The WebGPU probe leaves the canvas untouched for that fallback.
+    ///
+    /// # Safety
+    /// The window and display must meet the lifetime requirements of
+    /// [`GpuContext::new_with_raw_surface_async`].
+    pub async unsafe fn new_with_raw_surface_async(
+        config: GpuConfig,
+        window: RawWindowHandle,
+        display: RawDisplayHandle,
+        physical_size: PhysicalSize,
+        scale_factor: f32,
+    ) -> WgpuHostResult<Self> {
+        let mut host =
+            Self::new_scene_only(physical_size.width, physical_size.height, scale_factor);
+        // SAFETY: the caller keeps both handles valid as required above.
+        let (ctx, surface) = unsafe {
+            GpuContext::new_with_raw_surface_async(
+                config,
+                window,
+                display,
+                host.physical_size,
+                host.scale_factor,
+            )
+            .await?
+        };
+        host.renderer = Some(GpuRenderer::new(&ctx));
+        host.gpu = Some(ctx);
+        host.surface_slot = surface;
+        Ok(host)
+    }
+
     /// Synchronously initialize a GPU-backed native host ready for `attach_surface`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_native(
@@ -204,6 +239,13 @@ impl WgpuWindowHost {
 
     pub fn set_clear_color(&mut self, color: Color) {
         self.clear_color = color;
+    }
+
+    /// Selected graphics backend, or `None` for a scene-only host.
+    pub fn graphics_backend(&self) -> Option<jian_gpu::wgpu::Backend> {
+        self.gpu
+            .as_ref()
+            .map(|ctx| ctx.adapter().get_info().backend)
     }
 
     pub fn is_gpu_ready(&self) -> bool {

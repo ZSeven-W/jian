@@ -86,3 +86,9 @@ cargo check -p jian-ui --features game-3d --target wasm32-unknown-unknown
 ```
 
 设置 `JIAN_ISLAND_FRAMES` 为已存在的目录后运行游戏测试，可以保存开局、收集、过门和重置等阶段的 GPU 渲染截图。WebAssembly 编译检查仅验证构建。
+
+## 浏览器画布
+
+在 wasm32 上使用 `WgpuWindowHost::new_with_raw_surface_async` 可以将同一份 JianUI 视图挂到浏览器画布。该入口先请求 WebGPU 设备。如果 WebGPU 不可用，Jian 会在选择 WebGL2 适配器时传入目标画布。调用前请保留一张尚未获取绘图上下文的画布。
+
+使用 `WebCanvasWindowHandle` 时，让承载画布的 `JsValue` 保持地址稳定，并确保其生命周期覆盖宿主。例如可用 `Box<JsValue>` 保存画布，先销毁宿主，再释放这个对象。挂载根视图后，在浏览器的动画帧中调用 `present_surface_frame`。尺寸变化时，先更新画布的物理宽高，再对宿主调用 `resize`。`graphics_backend()` 可用于确认实际选中的图形后端。
