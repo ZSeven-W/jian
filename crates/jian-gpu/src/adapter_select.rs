@@ -66,14 +66,26 @@ pub(crate) fn instance_flags() -> wgpu::InstanceFlags {
 pub(crate) fn new_instance(
     backends: wgpu::Backends,
     display: Option<DisplayHandleBox>,
+    compiler: &wgpu::Dx12Compiler,
 ) -> wgpu::Instance {
+    wgpu::Instance::new(instance_descriptor(backends, display, compiler))
+}
+
+fn instance_descriptor(
+    backends: wgpu::Backends,
+    display: Option<DisplayHandleBox>,
+    compiler: &wgpu::Dx12Compiler,
+) -> wgpu::InstanceDescriptor {
     let mut desc = match display {
         Some(display) => wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)),
         None => wgpu::InstanceDescriptor::new_without_display_handle(),
     };
     desc.backends = backends;
     desc.flags = instance_flags();
-    wgpu::Instance::new(desc)
+    if backends.contains(wgpu::Backends::DX12) {
+        desc.backend_options.dx12.shader_compiler = compiler.clone();
+    }
+    desc
 }
 
 #[cfg(not(target_arch = "wasm32"))]
