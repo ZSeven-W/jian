@@ -596,7 +596,7 @@ pub struct SceneNode {
     /// Resolved SkSL shader body — populated when `fill_type` is
     /// `Shader`. Parallel to `gradient`; `fill` still holds the
     /// fallback solid colour for painters that can't run the program.
-    pub shader: Option<SceneShader>,
+    pub shader: Option<Box<SceneShader>>,
     /// Resolved stroke (colour + width). `$ref` stroke colours are
     /// resolved at build time. `None` = no stroke.
     pub stroke: Option<SceneStroke>,
@@ -712,7 +712,7 @@ pub struct SceneNode {
     /// design-surface painter draws a recognizable static visual
     /// (track + knob, box + check, chevron, bar, …) instead of the
     /// bare degraded rect / text. `None` for ordinary shapes.
-    pub widget: Option<SceneWidget>,
+    pub widget: Option<Box<SceneWidget>>,
     /// Child render nodes, in paint order.
     pub children: Vec<SceneNode>,
 }

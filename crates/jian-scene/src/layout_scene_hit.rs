@@ -559,7 +559,7 @@ mod tests {
     /// painter draws may be hittable.
     fn tabs_scene(active: Option<&str>) -> LayoutScene {
         let mut tabs = leaf("tabs", NodeKind::Frame, Rect::xywh(0.0, 0.0, 200.0, 200.0));
-        tabs.widget = Some(crate::layout_scene::SceneWidget {
+        tabs.widget = Some(Box::new(crate::layout_scene::SceneWidget {
             kind: "tabs".into(),
             value_str: active.map(str::to_owned),
             options: vec![
@@ -573,7 +573,7 @@ mod tests {
                 },
             ],
             ..Default::default()
-        });
+        }));
         // The panels carry a fill because this test is about which panel
         // the walk routes to, not about whether an empty container claims
         // its own body — an unfilled panel would opt out via `paints_body`

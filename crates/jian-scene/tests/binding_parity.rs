@@ -58,9 +58,11 @@ fn value(value: Value) -> RuntimeValue {
 fn scene_node(widget: Option<&str>) -> SceneNode {
     let mut node = SceneNode::leaf("n", NodeKind::Rect);
     node.bounds = Rect::xywh(10.0, 20.0, 100.0, 40.0);
-    node.widget = widget.map(|kind| SceneWidget {
-        kind: kind.to_owned(),
-        ..SceneWidget::default()
+    node.widget = widget.map(|kind| {
+        Box::new(SceneWidget {
+            kind: kind.to_owned(),
+            ..SceneWidget::default()
+        })
     });
     node
 }

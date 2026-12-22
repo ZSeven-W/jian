@@ -172,11 +172,11 @@ mod tests {
         card.bounds = Rect::xywh(10.0, 20.0, 100.0, 40.0);
         card.fill = Some(Color::rgb_u8(255, 0, 0));
         let mut toggle = SceneNode::leaf("toggle", NodeKind::Rect);
-        toggle.widget = Some(SceneWidget {
+        toggle.widget = Some(Box::new(SceneWidget {
             kind: "switch".into(),
             checked: Some(true),
             ..SceneWidget::default()
-        });
+        }));
         card.children.push(toggle);
         LayoutScene {
             pages: vec![ScenePage {
