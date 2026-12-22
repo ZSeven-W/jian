@@ -188,7 +188,7 @@ Depending on the crates from your own project:
 
 ```toml
 [dependencies]
-jian-core = "0.1"
+jian-core = "0.2"
 ```
 
 Embedding the runtime directly:

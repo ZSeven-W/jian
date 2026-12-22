@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Named parts, GLB compiler and local modeling tools for Jian UI"
 
 [dependencies]
-jian-ui = { path = "../jian-ui", version = "0.1.4", features = ["game-3d"] }
+jian-ui = { path = "../jian-ui", version = "0.2.0", features = ["game-3d"] }
 serde.workspace = true
 serde_json.workspace = true
 schemars = "1.2"
