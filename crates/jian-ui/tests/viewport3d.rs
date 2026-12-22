@@ -309,3 +309,49 @@ fn layered_reflection_changes_the_same_mesh_in_both_light_modes() {
         }
     }
 }
+
+#[test]
+fn vertex_colors_tint_the_object_and_strands_keep_the_light_of_their_root() {
+    struct Painted(Color, [u8; 4], [f32; 3]);
+    impl Render for Painted {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let sheet = Mesh3d::new(
+                vec![[-2., -2., 0.], [2., -2., 0.], [2., 2., 0.], [-2., 2., 0.]],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+            .unwrap()
+            .with_normals(vec![self.2; 4])
+            .unwrap()
+            .with_colors(vec![self.1; 4])
+            .unwrap();
+            viewport_3d(Scene3d {
+                light_direction: Vec3::Y,
+                ambient: if self.2 == [0., 0., 1.] { 1. } else { 0.2 },
+                objects: vec![Object3d::new(1, sheet, Mat4::IDENTITY, self.0)],
+                ..Default::default()
+            })
+            .size(64.)
+        }
+    }
+    let mut host = WgpuWindowHost::new_offscreen(64, 64, 1.).unwrap();
+    let root = host.new_entity(|_| Painted(Color::WHITE, [0; 4], [0., 0., 1.]));
+    host.mount_root_view(&root);
+    let mut center = |color, tint, normal| {
+        host.update_entity(&root, |v, cx| {
+            *v = Painted(color, tint, normal);
+            cx.notify()
+        });
+        let (_, rgba) = host.render_offscreen_rgba8().unwrap();
+        let i = (32 * 64 + 32) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let front = [0., 0., 1.];
+    assert_eq!(center(Color::WHITE, [200, 30, 10, 0], front), [200, 30, 10]);
+    assert_eq!(center(Color::RED, [200, 30, 10, 0], front), [200, 0, 0]);
+    // This normal leans away from the camera and up to the light. A sheet
+    // shows its unlit back; a strand stays lit from above.
+    let away = [0., 0.8, -0.6];
+    let sheet = center(Color::WHITE, [255, 255, 255, 0], away);
+    let strand = center(Color::WHITE, [255; 4], away);
+    assert!(strand[0] > sheet[0] + 40, "{sheet:?} {strand:?}");
+}
