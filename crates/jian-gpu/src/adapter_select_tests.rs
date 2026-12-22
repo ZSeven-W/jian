@@ -5,6 +5,31 @@ const INTEL: u32 = 0x8086;
 const NVIDIA: u32 = 0x10de;
 const AMD: u32 = 0x1002;
 
+#[test]
+fn dx12_compiler_is_scoped_to_the_requesting_context() {
+    use wgpu::{Backends, Dx12Compiler};
+
+    let options = crate::GpuContextOptions::from(crate::GpuConfig::headless());
+    let compiler = |backends, choice| {
+        super::instance_descriptor(backends, None, choice)
+            .backend_options
+            .dx12
+            .shader_compiler
+    };
+    assert!(matches!(
+        compiler(Backends::DX12, &options.dx12_compiler),
+        Dx12Compiler::Auto
+    ));
+    assert!(matches!(
+        compiler(Backends::DX12 | Backends::VULKAN, &Dx12Compiler::Fxc),
+        Dx12Compiler::Fxc
+    ));
+    assert!(matches!(
+        compiler(Backends::VULKAN, &Dx12Compiler::Fxc),
+        Dx12Compiler::Auto
+    ));
+}
+
 fn probe(backend: Backend, vendor: u32, device_type: DeviceType) -> AdapterProbe {
     AdapterProbe {
         backend,

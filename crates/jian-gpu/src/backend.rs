@@ -115,6 +115,21 @@ pub struct GpuConfig {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GpuContextOptions {
+    pub config: GpuConfig,
+    pub dx12_compiler: wgpu::Dx12Compiler,
+}
+
+impl From<GpuConfig> for GpuContextOptions {
+    fn from(config: GpuConfig) -> Self {
+        Self {
+            config,
+            dx12_compiler: wgpu::Dx12Compiler::Auto,
+        }
+    }
+}
+
 impl Default for GpuConfig {
     fn default() -> Self {
         Self {

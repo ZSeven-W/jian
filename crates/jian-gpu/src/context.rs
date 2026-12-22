@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use crate::adapter_select::{new_instance, select_adapter, DisplayHandleBox};
-use crate::backend::{AdapterCapabilities, GpuConfig, PlatformKind};
+use crate::backend::{AdapterCapabilities, GpuConfig, GpuContextOptions, PlatformKind};
 use crate::device_hooks::{install_error_hooks, DeviceLossHooks, DeviceLostNotifier};
 use crate::error::GpuError;
 use crate::format::{select_sample_count, supports_rgba16f_filtering};
@@ -23,7 +23,7 @@ pub struct GpuContext {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     capabilities: AdapterCapabilities,
-    config: GpuConfig,
+    options: GpuContextOptions,
     /// Window display the instance is bound to; `recover` rebuilds against it
     /// so a GL context can still present after a device loss.
     display: Option<DisplayHandleBox>,
@@ -36,22 +36,25 @@ pub struct GpuContext {
 impl GpuContext {
     /// Synchronously initialize a headless `GpuContext` on native platforms.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new_headless(config: GpuConfig) -> Result<Self, GpuError> {
+    pub fn new_headless(config: impl Into<GpuContextOptions>) -> Result<Self, GpuError> {
         pollster::block_on(Self::new_headless_async(config))
     }
 
     /// Asynchronously initialize a headless `GpuContext` (works on native and `wasm32`).
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub async fn new_headless_async(config: GpuConfig) -> Result<Self, GpuError> {
+    pub async fn new_headless_async(
+        config: impl Into<GpuContextOptions>,
+    ) -> Result<Self, GpuError> {
+        let options = config.into();
         let (instance, adapter, device, queue, capabilities) =
-            create_device_stack(&config, None).await?;
+            create_device_stack(&options, None).await?;
         Ok(Self::from_parts(
             instance,
             adapter,
             device,
             queue,
             capabilities,
-            config,
+            options,
         ))
     }
 
@@ -65,7 +68,7 @@ impl GpuContext {
     /// Same contract as [`Self::new_with_raw_surface_async`].
     #[cfg(not(target_arch = "wasm32"))]
     pub unsafe fn new_with_raw_surface(
-        config: GpuConfig,
+        config: impl Into<GpuContextOptions>,
         raw_window_handle: RawWindowHandle,
         raw_display_handle: RawDisplayHandle,
         physical_size: PhysicalSize,
@@ -106,12 +109,14 @@ impl GpuContext {
     /// behind `raw_display_handle` outlives the returned `GpuContext`.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub async unsafe fn new_with_raw_surface_async(
-        config: GpuConfig,
+        config: impl Into<GpuContextOptions>,
         raw_window_handle: RawWindowHandle,
         raw_display_handle: RawDisplayHandle,
         physical_size: PhysicalSize,
         dpr: f32,
     ) -> Result<(Self, SurfaceSlot), GpuError> {
+        let options = config.into();
+        let config = &options.config;
         #[cfg(target_arch = "wasm32")]
         {
             let allowed_backends = config
@@ -128,7 +133,8 @@ impl GpuContext {
             // 1. Probe WebGPU without touching the `<canvas>` so a failing
             //    `navigator.gpu.requestAdapter()` never poisons `getContext("webgl2")`.
             if allowed_backends.contains(wgpu::Backends::BROWSER_WEBGPU) {
-                let webgpu_instance = new_instance(wgpu::Backends::BROWSER_WEBGPU, None);
+                let webgpu_instance =
+                    new_instance(wgpu::Backends::BROWSER_WEBGPU, None, &options.dx12_compiler);
 
                 for &force_fallback in fallback_flags {
                     let Ok(adapter) = webgpu_instance
@@ -143,7 +149,7 @@ impl GpuContext {
                     };
 
                     if let Ok((device, queue, capabilities)) =
-                        request_device_and_caps(&adapter, &config).await
+                        request_device_and_caps(&adapter, config).await
                     {
                         let surface = unsafe {
                             create_raw_surface(
@@ -158,7 +164,7 @@ impl GpuContext {
                             device,
                             queue,
                             capabilities,
-                            config,
+                            options,
                         );
                         let slot = SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr)?;
                         return Ok((ctx, slot));
@@ -169,7 +175,7 @@ impl GpuContext {
             // 2. Fallback to WebGL2 on the untouched `<canvas>`: `wgpu` GL
             //    requires `compatible_surface: Some(&surface)` during adapter lookup.
             if allowed_backends.contains(wgpu::Backends::GL) || config.backends.is_none() {
-                let gl_instance = new_instance(wgpu::Backends::GL, None);
+                let gl_instance = new_instance(wgpu::Backends::GL, None, &options.dx12_compiler);
                 let surface = unsafe {
                     create_raw_surface(&gl_instance, raw_window_handle, raw_display_handle)
                 }?;
@@ -187,9 +193,15 @@ impl GpuContext {
                     };
 
                     let (device, queue, capabilities) =
-                        request_device_and_caps(&adapter, &config).await?;
-                    let ctx =
-                        Self::from_parts(gl_instance, adapter, device, queue, capabilities, config);
+                        request_device_and_caps(&adapter, config).await?;
+                    let ctx = Self::from_parts(
+                        gl_instance,
+                        adapter,
+                        device,
+                        queue,
+                        capabilities,
+                        options,
+                    );
                     let slot = SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr)?;
                     return Ok((ctx, slot));
                 }
@@ -212,7 +224,7 @@ impl GpuContext {
 
             for &(backends, force_fallback) in &plan.attempts {
                 last_backends = format!("{backends:?} (fallback={force_fallback})");
-                let instance = new_instance(backends, Some(display));
+                let instance = new_instance(backends, Some(display), &options.dx12_compiler);
 
                 let surface = match unsafe {
                     create_raw_surface(&instance, raw_window_handle, raw_display_handle)
@@ -242,7 +254,7 @@ impl GpuContext {
                     continue;
                 }
                 let (device, queue, capabilities) =
-                    match request_device_and_caps(&adapter, &config).await {
+                    match request_device_and_caps(&adapter, config).await {
                         Ok(parts) => parts,
                         Err(err) => {
                             last_device_err = Some(err);
@@ -255,7 +267,7 @@ impl GpuContext {
                     device,
                     queue,
                     capabilities,
-                    config.clone(),
+                    options.clone(),
                 );
                 ctx.display = Some(display);
                 let slot = match SurfaceSlot::from_surface(&ctx, surface, physical_size, dpr) {
@@ -288,7 +300,7 @@ impl GpuContext {
         device: wgpu::Device,
         queue: wgpu::Queue,
         capabilities: AdapterCapabilities,
-        config: GpuConfig,
+        options: GpuContextOptions,
     ) -> Self {
         let device_epoch = Arc::new(AtomicU64::new(1));
         let device_lost = Arc::new(AtomicBool::new(false));
@@ -312,7 +324,7 @@ impl GpuContext {
             device: Arc::new(device),
             queue: Arc::new(queue),
             capabilities,
-            config,
+            options,
             display: None,
             device_epoch,
             device_lost,
@@ -407,7 +419,7 @@ impl GpuContext {
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub async fn recover_async(&mut self) -> Result<u64, GpuError> {
         let (instance, adapter, device, queue, capabilities) =
-            create_device_stack(&self.config, self.display).await?;
+            create_device_stack(&self.options, self.display).await?;
 
         // Bump the epoch before the old device is dropped: its lost callback
         // may still fire (reason `Destroyed`) and must not flag the new device.
@@ -491,7 +503,7 @@ async fn request_device_and_caps(
 }
 
 async fn create_device_stack(
-    config: &GpuConfig,
+    options: &GpuContextOptions,
     display: Option<DisplayHandleBox>,
 ) -> Result<
     (
@@ -503,13 +515,14 @@ async fn create_device_stack(
     ),
     GpuError,
 > {
+    let config = &options.config;
     let plan = config.device_plan(display.is_some());
     let mut last_backends = String::new();
     let mut last_device_err: Option<GpuError> = None;
 
     for &(backends, force_fallback) in &plan.attempts {
         last_backends = format!("{backends:?} (fallback={force_fallback})");
-        let instance = new_instance(backends, display);
+        let instance = new_instance(backends, display, &options.dx12_compiler);
 
         let Some(adapter) = select_adapter(
             &instance,

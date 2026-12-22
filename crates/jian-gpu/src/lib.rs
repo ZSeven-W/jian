@@ -17,7 +17,7 @@ pub mod pool;
 pub mod surface;
 pub mod tile_cache;
 
-pub use backend::{AdapterCapabilities, GpuConfig, PlatformKind};
+pub use backend::{AdapterCapabilities, GpuConfig, GpuContextOptions, PlatformKind};
 pub use context::GpuContext;
 pub use device_hooks::DeviceLostNotifier;
 pub use error::{GpuError, MAX_OFFSCREEN_DIMENSION, MAX_OFFSCREEN_PIXELS};
