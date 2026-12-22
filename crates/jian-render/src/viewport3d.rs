@@ -26,6 +26,7 @@ pub(crate) struct Viewports {
     depth_pipeline: Option<wgpu::RenderPipeline>,
     targets: Vec<Target>,
     meshes: HashMap<GeometryKey, Geometry>,
+    retired: Vec<Retired>,
     materials: HashMap<MaterialKey, Material>,
     next: usize,
 }
@@ -36,6 +37,15 @@ struct Geometry {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     used: bool,
+}
+
+/// Geometry no longer drawn. An animated mesh replaces its vertices on every
+/// frame while its triangles stay, so both buffers serve the next pose.
+/// Holding the mesh keeps the triangle allocation, and so its address, alive.
+struct Retired {
+    mesh: Mesh3d,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
 }
 
 struct Target {
@@ -272,7 +282,23 @@ impl Viewports {
         }
         self.targets.truncate(self.next);
         self.materials.retain(|_, m| m.used);
-        self.meshes.retain(|_, g| g.used);
+        // One frame of grace: whatever the next frame does not pick up goes.
+        self.retired.clear();
+        let unused: Vec<_> = self
+            .meshes
+            .iter()
+            .filter(|(_, g)| !g.used)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in unused {
+            if let Some(g) = self.meshes.remove(&key) {
+                self.retired.push(Retired {
+                    mesh: g.mesh,
+                    vertices: g.vertices,
+                    indices: g.indices,
+                });
+            }
+        }
     }
 
     pub fn draw(
@@ -378,11 +404,28 @@ impl Viewports {
                             ]
                         })
                         .collect();
+                    let contents: &[u8] = bytemuck::cast_slice(&vertices);
+                    let previous = self.retired.iter().position(|old| {
+                        std::ptr::eq(old.mesh.indices(), mesh.indices())
+                            && old.vertices.size() == contents.len() as u64
+                    });
+                    if let Some(at) = previous {
+                        // Nothing recorded for this frame reads a retired
+                        // buffer, so the queued write cannot reach a draw early.
+                        let old = self.retired.swap_remove(at);
+                        ctx.queue().write_buffer(&old.vertices, 0, contents);
+                        return Geometry {
+                            mesh: mesh.clone(),
+                            vertices: old.vertices,
+                            indices: old.indices,
+                            used: true,
+                        };
+                    }
                     Geometry {
                         mesh: mesh.clone(),
                         vertices: upload(
-                            bytemuck::cast_slice(&vertices),
-                            wgpu::BufferUsages::VERTEX,
+                            contents,
+                            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         ),
                         indices: upload(
                             bytemuck::cast_slice(mesh.indices()),
