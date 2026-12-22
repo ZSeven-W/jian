@@ -20,7 +20,9 @@ pub struct RefNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descendants: Option<DescendantOverrides>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<super::PenNode>>,
+    #[schemars(with = "Option<Vec<super::PenNode>>")]
+    #[cfg_attr(feature = "export-ts", ts(as = "Option<Vec<super::PenNode>>"))]
+    pub children: Option<super::NodeList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<crate::state::StateSchema>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

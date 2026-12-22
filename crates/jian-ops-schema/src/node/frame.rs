@@ -14,7 +14,9 @@ pub struct FrameNode {
     #[serde(flatten)]
     pub container: ContainerProps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<super::PenNode>>,
+    #[schemars(with = "Option<Vec<super::PenNode>>")]
+    #[cfg_attr(feature = "export-ts", ts(as = "Option<Vec<super::PenNode>>"))]
+    pub children: Option<super::NodeList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_search_query: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,7 +58,9 @@ pub struct GroupNode {
     #[serde(flatten)]
     pub container: ContainerProps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<super::PenNode>>,
+    #[schemars(with = "Option<Vec<super::PenNode>>")]
+    #[cfg_attr(feature = "export-ts", ts(as = "Option<Vec<super::PenNode>>"))]
+    pub children: Option<super::NodeList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<crate::state::StateSchema>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,7 +87,9 @@ pub struct RectangleNode {
     #[serde(flatten)]
     pub container: ContainerProps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<super::PenNode>>,
+    #[schemars(with = "Option<Vec<super::PenNode>>")]
+    #[cfg_attr(feature = "export-ts", ts(as = "Option<Vec<super::PenNode>>"))]
+    pub children: Option<super::NodeList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<crate::state::StateSchema>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

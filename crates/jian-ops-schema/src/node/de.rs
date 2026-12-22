@@ -23,7 +23,7 @@
 
 use super::buf::Buf;
 use super::{
-    CheckboxNode, EllipseNode, FrameNode, GroupNode, IconFontNode, ImageNode, LineNode,
+    CheckboxNode, EllipseNode, FrameNode, GroupNode, IconFontNode, ImageNode, LineNode, NodeList,
     NumberInputNode, PathNode, PenNode, PolygonNode, ProgressNode, RadioGroupNode, RectangleNode,
     RefNode, SelectNode, SliderNode, SwitchNode, TabsNode, TextAreaNode, TextInputNode, TextNode,
 };
@@ -111,7 +111,7 @@ impl<'de> Visitor<'de> for TagVisitor {
 }
 
 impl PenNode {
-    fn children_slot(&mut self) -> Option<&mut Option<Vec<PenNode>>> {
+    fn children_slot(&mut self) -> Option<&mut Option<NodeList>> {
         match self {
             PenNode::Frame(n) => Some(&mut n.children),
             PenNode::Group(n) => Some(&mut n.children),
@@ -209,7 +209,7 @@ impl Pending {
         } = self;
         if children.is_some() {
             if let Some(slot) = node.children_slot() {
-                *slot = Some(built);
+                *slot = Some(built.into());
             }
         }
         node

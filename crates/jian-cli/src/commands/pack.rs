@@ -401,7 +401,7 @@ fn walk_node_ids_typed(
     if !seen.insert(id.to_owned()) {
         return Some(id.to_owned());
     }
-    let children: Option<&Vec<PenNode>> = match node {
+    let children = match node {
         PenNode::Frame(x) => x.children.as_ref(),
         PenNode::Group(x) => x.children.as_ref(),
         PenNode::Rectangle(x) => x.children.as_ref(),

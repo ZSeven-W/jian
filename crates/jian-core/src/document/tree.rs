@@ -8,7 +8,7 @@
 //!   node_id (string)  → SlotKey
 //!   SlotKey           → { parent, children, kind, schema_ref }
 
-use jian_ops_schema::node::PenNode;
+use jian_ops_schema::node::{NodeList, PenNode};
 use slotmap::{new_key_type, SecondaryMap, SlotMap};
 use std::collections::BTreeMap;
 
@@ -55,8 +55,8 @@ impl NodeTree {
         } else if let Some(p) = parent {
             self.nodes[p].children.push(key);
         }
-        for child in children_schema {
-            self.insert_subtree(child, Some(key));
+        for child in &children_schema {
+            self.insert_subtree(child.clone(), Some(key));
         }
         key
     }
@@ -125,15 +125,15 @@ pub fn node_schema_id(n: &PenNode) -> &str {
     }
 }
 
-/// Extract the children collection from a container-style node, cloning.
-fn take_children(n: &PenNode) -> Vec<PenNode> {
+/// The children of a container-style node, shared with it.
+fn take_children(n: &PenNode) -> NodeList {
     match n {
         PenNode::Frame(x) => x.children.clone().unwrap_or_default(),
         PenNode::Group(x) => x.children.clone().unwrap_or_default(),
         PenNode::Rectangle(x) => x.children.clone().unwrap_or_default(),
         PenNode::Tabs(x) => x.children.clone().unwrap_or_default(),
         PenNode::Ref(x) => x.children.clone().unwrap_or_default(),
-        _ => Vec::new(),
+        _ => NodeList::new(),
     }
 }
 

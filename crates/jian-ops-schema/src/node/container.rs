@@ -121,7 +121,7 @@ impl CornerRadius {
 /// Container props — shared by Frame/Group/Rectangle.
 /// `children` is NOT included here because PenNode children are recursively
 /// defined in node/mod.rs to avoid circular module dependency. Each concrete
-/// node type that has children declares it explicitly via `children: Option<Vec<PenNode>>`.
+/// node type that has children declares it explicitly via `children: Option<NodeList>`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "export-ts", ts(export, export_to = "ops.ts"))]

@@ -14,7 +14,7 @@
 use crate::document::PenDocument;
 use crate::node::text::TextContent;
 use crate::node::{
-    CheckboxNode, FrameNode, NumberInputNode, NumberOrExpression, PenNode, ProgressNode,
+    CheckboxNode, FrameNode, NodeList, NumberInputNode, NumberOrExpression, PenNode, ProgressNode,
     RadioGroupNode, SelectNode, SelectOption, SliderNode, SwitchNode, TextAreaNode, TextInputNode,
 };
 use crate::semantics::SemanticRole;
@@ -437,7 +437,7 @@ pub fn promote_frame(frame: &FrameNode, kind: WidgetKind) -> PenNode {
 
 /// Mutable children of a container-style node (those that can hold a
 /// marked frame). Widget nodes are leaves and never recursed into.
-fn children_mut(node: &mut PenNode) -> Option<&mut Vec<PenNode>> {
+fn children_mut(node: &mut PenNode) -> Option<&mut NodeList> {
     match node {
         PenNode::Frame(f) => f.children.as_mut(),
         PenNode::Group(g) => g.children.as_mut(),

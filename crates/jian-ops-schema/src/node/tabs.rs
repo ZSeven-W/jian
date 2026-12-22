@@ -31,7 +31,9 @@ pub struct TabsNode {
     pub value: Option<String>,
     /// Panel subtrees, one per tab (parallel to `tabs` by index).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<Vec<super::PenNode>>,
+    #[schemars(with = "Option<Vec<super::PenNode>>")]
+    #[cfg_attr(feature = "export-ts", ts(as = "Option<Vec<super::PenNode>>"))]
+    pub children: Option<super::NodeList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<Vec<PenFill>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

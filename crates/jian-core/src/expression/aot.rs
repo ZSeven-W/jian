@@ -16,7 +16,7 @@ use jian_ops_schema::document::PenDocument;
 use jian_ops_schema::events::{Action, ActionList, Bindings, EventHandlers};
 use jian_ops_schema::lifecycle::{AppLifecycleHooks, NodeLifecycleHooks, PageLifecycleHooks};
 use jian_ops_schema::node::base::{BoolOrExpression, NumberOrExpression};
-use jian_ops_schema::node::PenNode;
+use jian_ops_schema::node::{NodeList, PenNode};
 use jian_ops_schema::pack::{ExpressionsSnapshot, PackedChunk, PackedOpCode};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -283,7 +283,7 @@ fn node_expression_surface(
     Option<&Bindings>,
     Option<&EventHandlers>,
     Option<&NodeLifecycleHooks>,
-    Option<&Vec<PenNode>>,
+    Option<&NodeList>,
 ) {
     macro_rules! surface {
         ($n:expr) => {
