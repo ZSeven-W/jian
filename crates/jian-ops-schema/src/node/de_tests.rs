@@ -273,3 +273,19 @@ fn the_variant_table_covers_every_pen_node_variant() {
     ];
     assert_eq!(super::VARIANTS, expected);
 }
+
+#[test]
+fn decoded_paint_lists_keep_no_spare_room() {
+    let node: PenNode = serde_json::from_str(
+        r##"{"type":"rectangle","id":"r","fill":[{"type":"solid","color":"#112233"}],
+            "stroke":{"thickness":1,"fill":[{"type":"solid","color":"#445566"}]}}"##,
+    )
+    .unwrap();
+    let PenNode::Rectangle(node) = node else {
+        panic!("a rectangle");
+    };
+    let stroke = node.container.stroke.unwrap().fill.unwrap();
+    for list in [node.container.fill.unwrap(), stroke] {
+        assert_eq!((list.len(), list.capacity()), (1, 1));
+    }
+}

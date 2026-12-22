@@ -121,6 +121,43 @@ impl PenNode {
             _ => None,
         }
     }
+
+    /// Decoding grows a list by pushing, which reserves room for four fills
+    /// where nearly every node has one. Documents hold a list or two per
+    /// node, so give the spare room back.
+    fn trim_paints(&mut self) {
+        macro_rules! paints {
+            ($node:expr) => {
+                (&mut $node.fill, &mut $node.stroke)
+            };
+        }
+        let (fill, stroke) = match self {
+            PenNode::Frame(n) => paints!(n.container),
+            PenNode::Group(n) => paints!(n.container),
+            PenNode::Rectangle(n) => paints!(n.container),
+            PenNode::Ellipse(n) => paints!(n),
+            PenNode::Line(n) => (&mut None, &mut n.stroke),
+            PenNode::Polygon(n) => paints!(n),
+            PenNode::Path(n) => paints!(n),
+            PenNode::Text(n) => (&mut n.fill, &mut None),
+            PenNode::TextInput(n) => paints!(n),
+            PenNode::IconFont(n) => paints!(n),
+            PenNode::TextArea(n) => paints!(n),
+            PenNode::Select(n) => paints!(n),
+            PenNode::Switch(n) => paints!(n),
+            PenNode::Checkbox(n) => paints!(n),
+            PenNode::Slider(n) => paints!(n),
+            PenNode::RadioGroup(n) => paints!(n),
+            PenNode::NumberInput(n) => paints!(n),
+            PenNode::Progress(n) => paints!(n),
+            PenNode::Tabs(n) => paints!(n),
+            PenNode::Image(_) | PenNode::Ref(_) => return,
+        };
+        let stroke = stroke.as_mut().and_then(|stroke| stroke.fill.as_mut());
+        for list in fill.as_mut().into_iter().chain(stroke) {
+            list.shrink_to_fit();
+        }
+    }
 }
 
 /// A node decoded without its `children`, plus that undecoded array.
@@ -221,7 +258,9 @@ fn decode_parts(variant: usize, body: Buf) -> Result<Shallow, Error> {
         }
         other => (other, None),
     };
-    Ok((decode_variant(variant, body)?, children))
+    let mut node = decode_variant(variant, body)?;
+    node.trim_paints();
+    Ok((node, children))
 }
 
 fn take_children(fields: &mut Vec<(String, Buf)>) -> Option<Vec<Buf>> {
