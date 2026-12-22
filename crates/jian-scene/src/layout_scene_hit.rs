@@ -33,7 +33,12 @@ impl LayoutScene {
         let zoom = zoom.max(0.0001);
         let page = self.active_page()?;
         for child in &page.children {
-            if let Some(hit) = hit_test_walk(child, point, zoom) {
+            let hit = || hit_test_walk(child, point, zoom);
+            if child.is_out_of_reach(point, screen_slack(zoom)) {
+                debug_assert_eq!(hit(), None, "a hit outside the reach");
+                continue;
+            }
+            if let Some(hit) = hit() {
                 return Some(hit);
             }
         }
@@ -75,7 +80,12 @@ impl LayoutScene {
         let page = self.active_page()?;
         let mut path = Vec::new();
         for child in &page.children {
-            if hit_test_path_walk(child, point, zoom, &mut path, include_empty_body) {
+            let mut hit = || hit_test_path_walk(child, point, zoom, &mut path, include_empty_body);
+            if child.is_out_of_reach(point, screen_slack(zoom)) {
+                debug_assert!(!hit(), "a hit outside the reach");
+                continue;
+            }
+            if hit() {
                 return Some(path.into_iter().map(str::to_owned).collect());
             }
             debug_assert!(path.is_empty());
@@ -113,6 +123,11 @@ impl LayoutScene {
         }
         out
     }
+}
+
+/// Screen distance at which a thin stroke still answers, in doc units.
+fn screen_slack(zoom: f32) -> f32 {
+    4.0 / zoom.max(0.0001)
 }
 
 /// Recursive hit-test — returns the topmost id whose geometry
@@ -220,7 +235,7 @@ fn point_in_node_space(node: &SceneNode, point: Point2D, bounds: Rect) -> Point2
 /// a Line with a negative-size dimension collapses its aggregate to
 /// `Rect::ZERO` (the segment midpoint is still well defined from
 /// `bounds`). Returns `None` when no valid pivot exists.
-fn rotation_pivot(node: &SceneNode, bounds: Rect) -> Option<Point2D> {
+pub(crate) fn rotation_pivot(node: &SceneNode, bounds: Rect) -> Option<Point2D> {
     if matches!(node.kind, NodeKind::Line) {
         let raw = node.bounds;
         if raw.size.x.abs() < f32::EPSILON && raw.size.y.abs() < f32::EPSILON {
@@ -265,7 +280,7 @@ fn point_in_node(
         let stroke_half = node.stroke.map(|s| s.width / 2.0).unwrap_or(1.0);
         // 4 screen px of slack regardless of zoom — the point is in
         // doc space, so scale by `1/zoom`.
-        let screen_slack = 4.0 / zoom.max(0.0001);
+        let screen_slack = screen_slack(zoom);
         return distance_point_to_segment(local, from, to) <= stroke_half + screen_slack;
     }
     // Paths hit-test against their flattened (bezier-aware) outline,
@@ -279,7 +294,7 @@ fn point_in_node(
             return false;
         }
         let stroke_half = node.stroke.map(|s| s.width / 2.0).unwrap_or(1.0);
-        let slack = 4.0 / zoom.max(0.0001);
+        let slack = screen_slack(zoom);
         for seg in points.windows(2) {
             if distance_point_to_segment(local, seg[0], seg[1]) <= stroke_half + slack {
                 return true;

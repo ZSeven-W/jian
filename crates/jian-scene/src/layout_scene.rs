@@ -28,6 +28,7 @@
 //! scenes too.
 
 pub use crate::layout_scene_fill::SceneFillLayer;
+pub use crate::layout_scene_reach::HitReach;
 use crate::scene_geometry::rect_has_extent;
 pub use crate::scene_geometry::{regular_polygon_points, stable_image_source_id};
 pub use jian_ops_schema::node::MaskType;
@@ -346,8 +347,10 @@ fn translate_matching_nodes(nodes: &mut [SceneNode], ids: &[String], dx: f32, dy
     for node in nodes {
         if ids.iter().any(|id| id == &node.id) {
             node.translate_subtree(dx, dy);
+            node.forget_hit_reach();
             changed = true;
         } else if translate_matching_nodes(&mut node.children, ids, dx, dy) {
+            node.forget_hit_reach();
             changed = true;
         }
     }
@@ -536,6 +539,8 @@ pub struct SceneNode {
     /// bottom up, so hot paint / hit-test paths do not repeatedly
     /// union large subtrees every frame.
     pub aggregate_bounds_cache: Rect,
+    /// Set on page roots only: where a hit-test can find this subtree.
+    pub hit_reach: HitReach,
     /// Opacity (0.0..=1.0) applied directly to this node's paints. The leaf
     /// fast path includes local opacity here; when this node's complete output
     /// is isolated, its local opacity moves to `composite_opacity` and this
@@ -891,6 +896,7 @@ impl SceneNode {
             kind,
             bounds: Rect::ZERO,
             aggregate_bounds_cache: Rect::ZERO,
+            hit_reach: HitReach::default(),
             opacity: 1.0,
             composite_opacity: 1.0,
             blend_mode: ImageBlendMode::Normal,

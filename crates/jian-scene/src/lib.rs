@@ -9,6 +9,7 @@ mod layout_scene_bounds;
 mod layout_scene_fill;
 pub mod layout_scene_hit;
 pub mod layout_scene_motion;
+mod layout_scene_reach;
 pub mod path_geometry;
 mod scene_geometry;
 pub use layout_scene::{SceneTextAlign, SceneTextVerticalAlign};
