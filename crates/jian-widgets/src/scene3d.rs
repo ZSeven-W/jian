@@ -4,7 +4,9 @@ pub use crate::texture3d::{Texture3d, Wrap3d};
 use crate::{Color, Point2D, Rect};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
 mod fibers;
+mod skin;
 pub use fibers::FiberCoat;
+pub use skin::VertexWeights;
 use std::sync::{Arc, OnceLock};
 
 /// Perspective camera. Angles are in radians. Depth is in WebGPU's 0..1 range.
