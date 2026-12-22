@@ -202,9 +202,7 @@ impl TextInputState {
 
     pub fn insert_str(&mut self, s: &str, now_ms: u64) {
         let (start, end) = self.take_pending_range();
-        self.text.replace_range(start..end, s);
-        self.selection = Selection::caret(start + s.len());
-        self.touch(now_ms);
+        self.replace_range(start, end, s, now_ms);
     }
 
     fn consume_pending(&mut self, now_ms: u64) -> bool {
@@ -212,9 +210,7 @@ impl TextInputState {
         if start == end {
             return false;
         }
-        self.text.replace_range(start..end, "");
-        self.selection = Selection::caret(start);
-        self.touch(now_ms);
+        self.replace_range(start, end, "", now_ms);
         true
     }
 
@@ -227,9 +223,7 @@ impl TextInputState {
             return;
         }
         let prev = prev_char_boundary(&self.text, caret - 1);
-        self.text.replace_range(prev..caret, "");
-        self.selection = Selection::caret(prev);
-        self.touch(now_ms);
+        self.replace_range(prev, caret, "", now_ms);
     }
 
     pub fn delete_forward(&mut self, now_ms: u64) {
@@ -241,8 +235,7 @@ impl TextInputState {
             return;
         }
         let next = next_char_boundary(&self.text, caret + 1);
-        self.text.replace_range(caret..next, "");
-        self.touch(now_ms);
+        self.replace_range(caret, next, "", now_ms);
     }
 
     fn move_caret_to(&mut self, byte: usize, select: bool, now_ms: u64) {
@@ -388,6 +381,11 @@ impl TextInputState {
         let (raw_start, raw_end) = (start.min(end), start.max(end));
         let start = prev_char_boundary(&self.text, raw_start);
         let end = prev_char_boundary(&self.text, raw_end);
+        // Direct edits target the durable buffer. Preedit offsets belong to
+        // the old buffer, even when they still happen to be in bounds.
+        if start != end || !replacement.is_empty() {
+            self.clear_composition();
+        }
         self.text.replace_range(start..end, replacement);
         self.selection = Selection::caret(start + replacement.len());
         self.select_all = false;
@@ -509,6 +507,47 @@ pub fn next_char_boundary(text: &str, mut index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_edits_retire_preedit_offsets_before_the_next_read() {
+        let mut input = TextInputState::with_text("查找");
+        input.set_composition("pin", 3, 0);
+        input.backspace(1);
+        assert_eq!(input.effective_text(), "查");
+        assert!(input.composition().is_none());
+
+        input.set_composition("", 0, 2);
+        input.select_all();
+        input.insert_str("a", 3);
+        assert_eq!(input.effective_text(), "a");
+        assert_eq!(input.effective_selection(), Selection::caret(1));
+    }
+
+    #[test]
+    fn deleting_or_replacing_a_composing_region_clears_its_old_end() {
+        let mut input = TextInputState::with_text("A🔎");
+        input.set_composing_region(1, 5);
+        input.delete_forward(1);
+        assert_eq!(input.effective_text(), "A");
+        assert!(!input.cancel_composition(2));
+
+        input.set_composing_region(0, 1);
+        input.replace_range(0, 1, "", 3);
+        input.commit_composition(4);
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn no_op_deletion_preserves_preedit_until_a_real_edit() {
+        let mut input = TextInputState::with_text("a中");
+        input.set_composition("pin", 3, 0);
+        input.delete_forward(1);
+        assert_eq!(input.effective_text(), "a中pin");
+        input.move_home(true, 2);
+        input.backspace(3);
+        assert_eq!(input.effective_text(), "");
+        assert_eq!(input.effective_composing_range(), None);
+    }
 
     #[test]
     fn insert_and_backspace_respect_cjk_boundaries() {
