@@ -5,7 +5,7 @@ use jian_gpu::{wgpu, GpuContext};
 use jian_widgets::scene3d::{Mesh3d, Texture3d, Wrap3d};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct GeometryKey(usize, usize, usize, usize, usize);
+pub(crate) struct GeometryKey(usize, usize, usize, usize, usize, usize);
 
 impl GeometryKey {
     pub fn of(mesh: &Mesh3d) -> Self {
@@ -15,6 +15,7 @@ impl GeometryKey {
             mesh.uvs().map_or(0, |p| p.as_ptr() as usize),
             mesh.normals().map_or(0, |p| p.as_ptr() as usize),
             mesh.occlusion().map_or(0, |p| p.as_ptr() as usize),
+            mesh.colors().map_or(0, |p| p.as_ptr() as usize),
         )
     }
 }

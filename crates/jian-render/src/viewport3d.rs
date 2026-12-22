@@ -16,6 +16,8 @@ use crate::{
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// Position, UV, normal, visibility, then the packed tint.
+const VERTEX_BYTES: u64 = 40;
 const INSTANCE_BYTES: u64 = 31 * 4;
 
 #[derive(Default)]
@@ -232,8 +234,8 @@ fn create_pipeline(
             compilation_options: Default::default(),
             buffers: &[
                 wgpu::VertexBufferLayout {
-                    array_stride: 36, step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x3,8 => Float32],
+                    array_stride: VERTEX_BYTES, step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x3,8 => Float32,13 => Unorm8x4],
                 },
                 wgpu::VertexBufferLayout {
                     array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
@@ -369,7 +371,7 @@ impl Viewports {
                     entry.insert(Material::new(ctx, pipeline, mesh.texture(), normal)?);
                 }
             }
-            if mesh.positions().len() as u64 * 36 > limits.max_buffer_size
+            if mesh.positions().len() as u64 * VERTEX_BYTES > limits.max_buffer_size
                 || std::mem::size_of_val(mesh.indices()) as u64 > limits.max_buffer_size
             {
                 return Err(RenderError::GeometryTooLarge);
@@ -384,24 +386,22 @@ impl Viewports {
                             usage,
                         })
                     };
-                    let vertices: Vec<[f32; 9]> = mesh
+                    let vertices: Vec<[u32; 10]> = mesh
                         .positions()
                         .iter()
                         .enumerate()
                         .map(|(i, &[x, y, z])| {
                             let [u, v] = mesh.uvs().map_or([0.; 2], |uv| uv[i]);
                             let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
-                            [
-                                x,
-                                y,
-                                z,
-                                u,
-                                v,
-                                a,
-                                b,
-                                c,
-                                mesh.occlusion().map_or(1., |s| s[i]),
-                            ]
+                            let shade = mesh.occlusion().map_or(1., |s| s[i]);
+                            let tint = mesh.colors().map_or([255, 255, 255, 0], |c| c[i]);
+                            let mut row = [0; 10];
+                            row[..9].copy_from_slice(
+                                &[x, y, z, u, v, a, b, c, shade].map(f32::to_bits),
+                            );
+                            // Bytes keep their order on either endianness.
+                            row[9] = u32::from_ne_bytes(tint);
+                            row
                         })
                         .collect();
                     let contents: &[u8] = bytemuck::cast_slice(&vertices);

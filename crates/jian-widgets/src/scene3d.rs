@@ -118,6 +118,7 @@ pub struct Mesh3d {
     finish: Option<Finish3d>,
     reflectance: Reflectance3d,
     occlusion: Option<Arc<[f32]>>,
+    colors: Option<Arc<[[u8; 4]]>>,
 }
 
 impl Mesh3d {
@@ -142,6 +143,7 @@ impl Mesh3d {
             finish: None,
             reflectance: Reflectance3d::default(),
             occlusion: None,
+            colors: None,
         })
     }
 
@@ -219,6 +221,22 @@ impl Mesh3d {
     }
     pub fn occlusion(&self) -> Option<&[f32]> {
         self.occlusion.as_deref()
+    }
+
+    /// Tint every vertex. RGB is display color and multiplies the object's
+    /// color. The fourth byte says how far the surface is a coat of strands:
+    /// at 0 a normal facing away from the camera is mirrored, as on a sheet
+    /// seen from behind; at 255 it bends to the silhouette, so a strand keeps
+    /// the light of the skin it grows from.
+    pub fn with_colors(mut self, colors: Vec<[u8; 4]>) -> Result<Self, &'static str> {
+        if colors.len() != self.positions.len() {
+            return Err("expected one color per vertex");
+        }
+        self.colors = Some(colors.into());
+        Ok(self)
+    }
+    pub fn colors(&self) -> Option<&[[u8; 4]]> {
+        self.colors.as_deref()
     }
     pub fn finish(&self) -> Option<&Finish3d> {
         self.finish.as_ref()

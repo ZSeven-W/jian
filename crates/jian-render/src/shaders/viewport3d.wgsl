@@ -51,6 +51,7 @@ struct Fragment {
     @location(6) opacity: f32,
     @location(7) layer: vec4<f32>, // specular, coat weight, coat roughness, sheen weight
     @location(8) fabric: vec2<f32>, // sheen roughness, anisotropy
+    @location(9) tint: vec4<f32>, // vertex color, strand coat
 }
 
 @vertex
@@ -60,17 +61,18 @@ fn vs_main(@location(0) position: vec3<f32>,
            @location(5) color: vec4<f32>, @location(6) uv: vec2<f32>, @location(7) normal: vec3<f32>,
            @location(8) occlusion: f32, @location(9) finish: vec4<f32>,
            @location(10) opacity: f32, @location(11) layer: vec4<f32>,
-           @location(12) fabric: vec2<f32>) -> Fragment {
+           @location(12) fabric: vec2<f32>, @location(13) tint: vec4<f32>) -> Fragment {
     let world = mat4x4<f32>(x, y, z, t) * vec4<f32>(position, 1.0);
     // Cofactor matrix handles nonuniform scale without inverting singular transforms.
     let cofactor = mat3x3<f32>(cross(y.xyz,z.xyz),cross(z.xyz,x.xyz),cross(x.xyz,y.xyz));
-    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish, opacity, layer, fabric);
+    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish, opacity, layer, fabric, tint);
 }
 
 @fragment
 fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // Face normals derived after non-uniform scale, for two-sided flat shading.
     let texel = textureSample(albedo, tex_sampler, in.uv);
+    let surface = in.color.rgb * in.tint.rgb;
     let px = dpdx(in.world);
     let py = dpdy(in.world);
     let tx = dpdx(in.uv);
@@ -91,8 +93,22 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    if (unlit) {return vec4<f32>(in.color.rgb * texel.rgb,alpha);}
-    var normal = select(-n, n, dot(n, camera.eye.xyz - in.world) >= 0.0);
+    if (unlit) {return vec4<f32>(surface * texel.rgb,alpha);}
+    let toward = normalize(camera.eye.xyz - in.world);
+    let facing = dot(n, toward);
+    var normal = select(-n, n, facing >= 0.0);
+    if (in.tint.a > 0.0) {
+        // A strand has no back. Mirroring would light the far rim of a coat
+        // from below and outline it in black, so ease the normal round to
+        // the visible side while it keeps its direction in the view plane.
+        let across = n - toward * facing;
+        let lifted = min(0.5 * (facing + sqrt(facing * facing + 0.16)), 1.0);
+        var strand = toward;
+        if (dot(across, across) > 1e-8) {
+            strand = normalize(across) * sqrt(max(1.0 - lifted * lifted, 0.0)) + toward * lifted;
+        }
+        normal = normalize(mix(normal, strand, in.tint.a));
+    }
     let determinant = tx.x*ty.y-tx.y*ty.x;
     let raw_t = (px*ty.y-py*tx.y)*sign(determinant);
     let raw_b = (py*tx.x-px*ty.x)*sign(determinant);
@@ -117,7 +133,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let edge = pow(1.0-clamp(dot(view,normal),0.0,1.0),3.0);
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
-    var rgb = in.color.rgb * texel.rgb * light * in.occlusion;
+    var rgb = surface * texel.rgb * light * in.occlusion;
     // Opt-in metallic/roughness lighting. The original flat material path
     // stays unchanged for clients that do not provide a surface finish.
     if (in.finish.x >= 0.0) {
@@ -129,7 +145,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let nv = max(dot(normal,V),0.001);
         let nh = max(dot(normal,H),0.0);
         let hv = max(dot(H,V),0.0);
-        let base = pow(max(in.color.rgb*texel.rgb,vec3<f32>(0.0)),vec3<f32>(2.2));
+        let base = pow(max(surface*texel.rgb,vec3<f32>(0.0)),vec3<f32>(2.2));
         let specularWeight = in.layer.x;
         let f0 = mix(vec3<f32>(0.04*specularWeight),base,m);
         let f = f0+(1.0-f0)*pow(1.0-hv,5.0);

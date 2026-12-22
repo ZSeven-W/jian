@@ -63,6 +63,7 @@ impl Mesh3d {
             .occlusion()
             .map_or_else(|| vec![1.; points.len()], |v| v.to_vec());
         let mut uv = self.uvs().map(|v| v.to_vec());
+        let mut colors = self.colors().map(|v| v.to_vec());
         let mut seed = coat.seed.max(1);
         let mut random = || {
             seed ^= seed << 13;
@@ -135,6 +136,14 @@ impl Mesh3d {
                     std::array::from_fn(|k| (0..3).map(|j| tex[ids[j]][k] * weights[j]).sum());
                 tex.extend([value; 5]);
             }
+            if let Some(rgb) = colors.as_mut() {
+                let mut root = [255; 4];
+                for (k, v) in root.iter_mut().take(3).enumerate() {
+                    let mix: f32 = (0..3).map(|j| f32::from(rgb[ids[j]][k]) * weights[j]).sum();
+                    *v = mix.round() as u8;
+                }
+                rgb.extend([root; 5]);
+            }
             idx.extend([0, 1, 2, 2, 1, 3, 2, 3, 4].map(|k| start + k));
         }
         let mut hair = Self::new(pos, idx)?
@@ -142,6 +151,9 @@ impl Mesh3d {
             .with_occlusion(ao)?;
         if let Some(uv) = uv {
             hair = hair.with_uvs(uv)?;
+        }
+        if let Some(rgb) = colors {
+            hair = hair.with_colors(rgb)?;
         }
         if let Some(tex) = self.texture() {
             hair = hair.with_texture(tex.clone())?;
@@ -155,6 +167,23 @@ impl Mesh3d {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fibers_take_the_color_of_their_roots() {
+        let red = Mesh3d::cube()
+            .with_normals(vec![[0., 1., 0.]; 24])
+            .unwrap()
+            .with_colors(vec![[200, 30, 10, 0]; 24])
+            .unwrap();
+        let coat = red.with_fibers(FiberCoat {
+            count: 3,
+            ..Default::default()
+        });
+        let grown = coat.unwrap();
+        assert_eq!(grown.colors().unwrap().len(), grown.positions().len());
+        assert_eq!(grown.colors().unwrap()[0], [200, 30, 10, 0]);
+        assert_eq!(grown.colors().unwrap()[24], [200, 30, 10, 255]);
+        assert!(red.with_colors(vec![[0; 4]; 3]).is_err());
+    }
     #[test]
     fn fibers_are_repeatable_and_keep_surface_data() {
         let m = Mesh3d::cube().with_normals(vec![[0., 1., 0.]; 24]).unwrap();
