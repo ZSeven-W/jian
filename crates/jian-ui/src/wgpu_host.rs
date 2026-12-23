@@ -666,10 +666,45 @@ impl WgpuWindowHost {
         Ok(report)
     }
 
+    /// Render an entire 3D view with no 2D overlay. Keep the
+    /// premultiplied, CPU-readable frame alive until the consumer is done.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_viewport_rgba8(
+        &mut self,
+        scene: &crate::scene3d::Scene3d,
+    ) -> WgpuHostResult<jian_gpu::offscreen::CaptureFrame> {
+        if self.is_device_lost() {
+            let _ = self.recover_device()?;
+        }
+        let ctx = self.gpu.as_ref().ok_or(WgpuHostError::GpuNotInitialized)?;
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or(WgpuHostError::GpuNotInitialized)?;
+        Ok(renderer.render_viewport_rgba8(
+            ctx,
+            scene,
+            self.physical_size.width,
+            self.physical_size.height,
+        )?)
+    }
     /// Render the mounted root view to the headless [`OffscreenTarget`] and read
     /// back tightly-packed RGBA8 pixels (auto-recovering if `DeviceLost` is set).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render_offscreen_rgba8(&mut self) -> WgpuHostResult<(FrameReport, Vec<u8>)> {
+        let (report, pixels) = self.render_offscreen_frame()?;
+        let owned = match pixels {
+            jian_gpu::offscreen::CaptureFrame::Owned(v) => v,
+            mapped => mapped.to_vec(),
+        };
+        Ok((report, owned))
+    }
+    /// Capture a full UI frame. A mapped row-aligned frame can be consumed
+    /// directly by an encoder without allocating a second image.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_offscreen_frame(
+        &mut self,
+    ) -> WgpuHostResult<(FrameReport, jian_gpu::offscreen::CaptureFrame)> {
         let mut recovered = false;
         if self.is_device_lost() {
             let _ = self.recover_device()?;
@@ -694,7 +729,12 @@ impl WgpuWindowHost {
             .ok_or(WgpuHostError::OffscreenNotInitialized)?;
 
         renderer.render_to_offscreen(ctx, target, &scene)?;
-        let rgba8 = target.readback_rgba8(ctx)?;
+        let encoder =
+            ctx.device()
+                .create_command_encoder(&jian_gpu::wgpu::CommandEncoderDescriptor {
+                    label: Some("jian-capture"),
+                });
+        let rgba8 = target.submit_and_readback(ctx, encoder)?;
         Ok((report, rgba8))
     }
 }

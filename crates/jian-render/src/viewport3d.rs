@@ -14,6 +14,21 @@ use crate::{
     GpuImageCache, RenderError,
 };
 
+mod pipeline;
+mod skin;
+use pipeline::{color_layout, create_pipeline};
+
+#[derive(Copy, Clone)]
+struct Batch {
+    id: GeometryKey,
+    material: MaterialKey,
+    offset: u64,
+    count: u32,
+    blend: bool,
+    model: Mat4,
+    pose: Option<usize>,
+}
+
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Position, UV, normal, visibility, then the packed tint.
@@ -22,7 +37,9 @@ const INSTANCE_BYTES: u64 = 31 * 4;
 
 #[derive(Default)]
 pub(crate) struct Viewports {
+    opaque_pipe: Option<wgpu::RenderPipeline>,
     pipeline: Option<wgpu::RenderPipeline>,
+    rig: Option<skin::Pipelines>,
     layout: Option<wgpu::PipelineLayout>,
     blend_pipeline: Option<wgpu::RenderPipeline>,
     depth_pipeline: Option<wgpu::RenderPipeline>,
@@ -33,7 +50,45 @@ pub(crate) struct Viewports {
     next: usize,
 }
 
+#[derive(Clone, Copy)]
+struct Box3 {
+    center: Vec3,
+    radius: Vec3,
+}
+impl Box3 {
+    fn new(mesh: &Mesh3d) -> Option<Self> {
+        if mesh.joints().is_some() {
+            return None;
+        }
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &v in mesh.positions() {
+            lo = lo.min(Vec3::from_array(v));
+            hi = hi.max(Vec3::from_array(v));
+        }
+        Some(Self {
+            center: (hi + lo) * 0.5,
+            radius: (hi - lo) * 0.5,
+        })
+    }
+    fn intersects(self, clip: Mat4) -> bool {
+        let w = clip.row(3);
+        let x = clip.row(0);
+        let y = clip.row(1);
+        let z = clip.row(2);
+        // WebGPU NDC z is 0..1. Test the furthest AABB corner, conservatively.
+        for plane in [w + x, w - x, w + y, w - y, z, w - z] {
+            let p = plane.truncate();
+            if p.dot(self.center) + plane.w + p.abs().dot(self.radius) < -0.0005 {
+                return false;
+            }
+        }
+        true
+    }
+}
 struct Geometry {
+    bounds: Option<Box3>,
+    weights: Option<wgpu::Buffer>,
     // Keeping the shared allocation alive makes its address a stable cache key.
     mesh: Mesh3d,
     vertices: wgpu::Buffer,
@@ -57,6 +112,8 @@ struct Target {
     bind_group: wgpu::BindGroup,
     instances: wgpu::Buffer,
     shadow_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    poses: Vec<skin::Pose>,
     shadow_bind: Option<wgpu::BindGroup>,
 }
 
@@ -162,112 +219,17 @@ impl Target {
             bind_group,
             shadow_bind,
             shadow_view,
+            sampler,
+            poses: Vec::new(),
             instances: instance_buffer(device, count),
         })
     }
 }
 
-// The two color pipelines share an explicit layout so switching depth writes
-// off for translucent surfaces never invalidates the camera or material groups.
-fn color_layout(device: &wgpu::Device) -> wgpu::PipelineLayout {
-    use wgpu::{BindingType as B, SamplerBindingType as Sampler, ShaderStages as Stages};
-    let slot = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty,
-        count: None,
-    };
-    let tex = |sample_type| B::Texture {
-        sample_type,
-        view_dimension: wgpu::TextureViewDimension::D2,
-        multisampled: false,
-    };
-    let camera = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("jian-3d-view"),
-        entries: &[
-            slot(
-                0,
-                Stages::VERTEX_FRAGMENT,
-                B::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            ),
-            slot(1, Stages::FRAGMENT, tex(wgpu::TextureSampleType::Depth)),
-            slot(2, Stages::FRAGMENT, B::Sampler(Sampler::Comparison)),
-        ],
-    });
-    let rgba = tex(wgpu::TextureSampleType::Float { filterable: true });
-    let images = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("jian-3d-images"),
-        entries: &[
-            slot(0, Stages::FRAGMENT, rgba),
-            slot(1, Stages::FRAGMENT, B::Sampler(Sampler::Filtering)),
-            slot(2, Stages::FRAGMENT, rgba),
-        ],
-    });
-    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("jian-3d-color"),
-        bind_group_layouts: &[Some(&camera), Some(&images)],
-        immediate_size: 0,
-    })
-}
-
-fn create_pipeline(
-    device: &wgpu::Device,
-    samples: u32,
-    layout: Option<&wgpu::PipelineLayout>,
-    blend: bool,
-) -> wgpu::RenderPipeline {
-    let depth = layout.is_none();
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("jian-3d-shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/viewport3d.wgsl").into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("jian-3d-pipeline"),
-        layout,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some(if depth {"vs_shadow"}else{"vs_main"}),
-            compilation_options: Default::default(),
-            buffers: &[
-                wgpu::VertexBufferLayout {
-                    array_stride: VERTEX_BYTES, step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x3,8 => Float32,13 => Unorm8x4],
-                },
-                wgpu::VertexBufferLayout {
-                    array_stride: INSTANCE_BYTES, step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,10=>Float32,11=>Float32x4,12=>Float32x2],
-                }
-            ],
-        },
-        fragment: (!depth).then_some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: COLOR,
-                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: if depth {wgpu::TextureFormat::Depth24Plus} else {DEPTH},
-            depth_write_enabled: Some(!blend),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {count: samples, ..Default::default()},
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
 impl Viewports {
+    pub(crate) fn first_target(&self) -> &OffscreenTarget {
+        &self.targets[0].frame
+    }
     pub fn begin_frame(&mut self) {
         self.next = 0;
         for mat in self.materials.values_mut() {
@@ -283,7 +245,9 @@ impl Viewports {
             cache.release(&key(i));
         }
         self.targets.truncate(self.next);
-        self.materials.retain(|_, m| m.used);
+        // A resident level can switch cameras without reopening every texture.
+        // Drop inactive materials once the last scene owner is gone.
+        self.materials.retain(|_, m| m.used || m.still_referenced());
         // One frame of grace: whatever the next frame does not pick up goes.
         self.retired.clear();
         let unused: Vec<_> = self
@@ -294,6 +258,9 @@ impl Viewports {
             .collect();
         for key in unused {
             if let Some(g) = self.meshes.remove(&key) {
+                if g.weights.is_some() {
+                    continue;
+                }
                 self.retired.push(Retired {
                     mesh: g.mesh,
                     vertices: g.vertices,
@@ -334,10 +301,21 @@ impl Viewports {
             return Err(RenderError::GeometryTooLarge);
         }
         let samples = ctx.capabilities().msaa_sample_count;
-        let layout = self.layout.get_or_insert_with(|| color_layout(device));
-        let pipeline = self
-            .pipeline
-            .get_or_insert_with(|| create_pipeline(device, samples, Some(layout), false));
+        let layout = self
+            .layout
+            .get_or_insert_with(|| color_layout(device, false));
+        let opaque = scene
+            .objects
+            .iter()
+            .all(|obj| obj.mesh.texture().is_none_or(|tex| tex.cutoff == 0.));
+        let pipeline: &wgpu::RenderPipeline = if opaque {
+            &mut self.opaque_pipe
+        } else {
+            &mut self.pipeline
+        }
+        .get_or_insert_with(|| {
+            create_pipeline(device, samples, Some(layout), false, opaque, false)
+        });
         let mut visible: Vec<_> = scene
             .objects
             .iter()
@@ -346,8 +324,9 @@ impl Viewports {
         let forward = (scene.camera.target - scene.camera.eye).normalize_or_zero();
         let transparent = visible.iter().any(|o| o.mesh.opacity() < 1.);
         if transparent {
-            self.blend_pipeline
-                .get_or_insert_with(|| create_pipeline(device, samples, Some(layout), true));
+            self.blend_pipeline.get_or_insert_with(|| {
+                create_pipeline(device, samples, Some(layout), true, false, false)
+            });
             // Opaque surfaces first, then blended objects sorted back to front.
             visible.sort_by(
                 |a, b| match (a.mesh.opacity() < 1., b.mesh.opacity() < 1.) {
@@ -359,9 +338,15 @@ impl Viewports {
             );
         }
         let mut instances = Vec::with_capacity(scene.objects.len());
-        let mut batches: Vec<((GeometryKey, MaterialKey), u64, u32, bool)> = Vec::new();
+        let mut batches: Vec<Batch> = Vec::new();
+        let mut poses = Vec::new();
         for object in visible {
             let mesh = &object.mesh;
+            let pose = mesh.joints().map(|(_, palette)| {
+                let index = poses.len();
+                poses.push(palette);
+                index
+            });
             let id = GeometryKey::of(mesh);
             let normal = mesh.finish().and_then(|f| f.normal_map.as_ref());
             let mat = MaterialKey::of(mesh.texture(), normal);
@@ -376,73 +361,81 @@ impl Viewports {
             {
                 return Err(RenderError::GeometryTooLarge);
             }
-            self.meshes
-                .entry(id)
-                .or_insert_with(|| {
-                    let upload = |contents, usage| {
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("jian-3d-geometry"),
-                            contents,
-                            usage,
-                        })
-                    };
-                    let vertices: Vec<[u32; 10]> = mesh
-                        .positions()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &[x, y, z])| {
-                            let [u, v] = mesh.uvs().map_or([0.; 2], |uv| uv[i]);
-                            let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
-                            let shade = mesh.occlusion().map_or(1., |s| s[i]);
-                            let tint = mesh.colors().map_or([255, 255, 255, 0], |c| c[i]);
-                            let mut row = [0; 10];
-                            row[..9].copy_from_slice(
-                                &[x, y, z, u, v, a, b, c, shade].map(f32::to_bits),
-                            );
-                            // Bytes keep their order on either endianness.
-                            row[9] = u32::from_ne_bytes(tint);
-                            row
-                        })
-                        .collect();
-                    let contents: &[u8] = bytemuck::cast_slice(&vertices);
-                    let previous = self.retired.iter().position(|old| {
-                        std::ptr::eq(old.mesh.indices(), mesh.indices())
-                            && old.vertices.size() == contents.len() as u64
-                    });
-                    if let Some(at) = previous {
-                        // Nothing recorded for this frame reads a retired
-                        // buffer, so the queued write cannot reach a draw early.
-                        let old = self.retired.swap_remove(at);
-                        ctx.queue().write_buffer(&old.vertices, 0, contents);
-                        return Geometry {
-                            mesh: mesh.clone(),
-                            vertices: old.vertices,
-                            indices: old.indices,
-                            used: true,
-                        };
-                    }
-                    Geometry {
+            let geo = self.meshes.entry(id).or_insert_with(|| {
+                let upload = |contents, usage| {
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("jian-3d-geometry"),
+                        contents,
+                        usage,
+                    })
+                };
+                let vertices: Vec<[u32; 10]> = mesh
+                    .positions()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &[x, y, z])| {
+                        let [u, v] = mesh.uvs().map_or([0.; 2], |uv| uv[i]);
+                        let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
+                        let shade = mesh.occlusion().map_or(1., |s| s[i]);
+                        let tint = mesh.colors().map_or([255, 255, 255, 0], |c| c[i]);
+                        let mut row = [0; 10];
+                        row[..9]
+                            .copy_from_slice(&[x, y, z, u, v, a, b, c, shade].map(f32::to_bits));
+                        // Bytes keep their order on either endianness.
+                        row[9] = u32::from_ne_bytes(tint);
+                        row
+                    })
+                    .collect();
+                let contents: &[u8] = bytemuck::cast_slice(&vertices);
+                let previous = self.retired.iter().position(|old| {
+                    std::ptr::eq(old.mesh.indices(), mesh.indices())
+                        && old.vertices.size() == contents.len() as u64
+                });
+                if let Some(at) = previous.filter(|_| pose.is_none()) {
+                    // Nothing recorded for this frame reads a retired
+                    // buffer, so the queued write cannot reach a draw early.
+                    let old = self.retired.swap_remove(at);
+                    ctx.queue().write_buffer(&old.vertices, 0, contents);
+                    return Geometry {
+                        bounds: Box3::new(mesh),
+                        weights: None,
                         mesh: mesh.clone(),
-                        vertices: upload(
-                            contents,
-                            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                        ),
-                        indices: upload(
-                            bytemuck::cast_slice(mesh.indices()),
-                            wgpu::BufferUsages::INDEX,
-                        ),
+                        vertices: old.vertices,
+                        indices: old.indices,
                         used: true,
-                    }
-                })
-                .used = true;
+                    };
+                }
+                Geometry {
+                    mesh: mesh.clone(),
+                    vertices: upload(
+                        contents,
+                        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    ),
+                    weights: mesh.joints().map(|(w, _)| skin::attributes(device, w)),
+                    bounds: Box3::new(mesh),
+                    indices: upload(
+                        bytemuck::cast_slice(mesh.indices()),
+                        wgpu::BufferUsages::INDEX,
+                    ),
+                    used: true,
+                }
+            });
+            geo.used = true;
             let blend = mesh.opacity() < 1.;
-            if let Some(last) = batches
-                .last_mut()
-                .filter(|last| last.0 == (id, mat) && last.3 == blend)
-            {
-                last.2 += 1;
+            if let Some(last) = batches.last_mut().filter(|last| {
+                last.id == id && last.material == mat && last.blend == blend && pose.is_none()
+            }) {
+                last.count += 1;
             } else {
-                batches.push(((id, mat), instances.len() as u64 * INSTANCE_BYTES, 1, blend));
+                batches.push(Batch {
+                    id,
+                    material: mat,
+                    offset: instances.len() as u64 * INSTANCE_BYTES,
+                    count: 1,
+                    blend,
+                    model: object.transform,
+                    pose,
+                });
             }
             let [x, y, z, t] = object.transform.to_cols_array_2d();
             let c = object.color;
@@ -506,7 +499,7 @@ impl Viewports {
         let depth = sun.map(|_| {
             &*self
                 .depth_pipeline
-                .get_or_insert_with(|| create_pipeline(device, 1, None, false))
+                .get_or_insert_with(|| create_pipeline(device, 1, None, false, false, false))
         });
         let mut allocate = || Target::new(ctx, pipeline, cache, slot, size, instances.len(), depth);
         if slot == self.targets.len() {
@@ -517,6 +510,14 @@ impl Viewports {
             self.targets[slot] = allocate()?;
         }
         let target = &mut self.targets[slot];
+        if !poses.is_empty() {
+            let rig = self
+                .rig
+                .get_or_insert_with(|| skin::Pipelines::new(device, samples));
+            target.update_poses(ctx, rig, &poses);
+        } else {
+            target.poses.clear();
+        }
         let bytes = bytemuck::cast_slice(&instances);
         if target.instances.size() < bytes.len() as u64 {
             target.instances = instance_buffer(device, instances.len());
@@ -547,7 +548,14 @@ impl Viewports {
             s2,
             s3,
             [fog.r, fog.g, fog.b, start],
-            [end, if scene.softbox { 1. } else { 0. }, 0., 0.],
+            [
+                end,
+                if scene.softbox { 1. } else { 0. },
+                scene.shadow.map_or(0., |(_, radius)| {
+                    0.66 * radius / device.limits().max_texture_dimension_2d.min(2048) as f32
+                }),
+                0.,
+            ],
         ];
         ctx.queue()
             .write_buffer(&target.camera, 0, bytemuck::cast_slice(&camera));
@@ -570,11 +578,36 @@ impl Viewports {
             });
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, bind, &[]);
-            for &((id, mat), offset, count, blend) in &batches {
+            let mut bound_pose = false;
+            for &Batch {
+                id,
+                material: mat,
+                offset,
+                count,
+                blend,
+                model: xf,
+                pose,
+            } in &batches
+            {
                 let g = &self.meshes[&id];
-                if blend || !mat.casts_shadow() {
+                if blend
+                    || !mat.casts_shadow()
+                    || (count == 1 && g.bounds.is_some_and(|b| !b.intersects(sun.unwrap() * xf)))
+                {
                     continue;
                 }
+                if let Some(i) = pose {
+                    let rig = self.rig.as_ref().expect("active rig");
+                    if !bound_pose {
+                        pass.set_pipeline(&rig.shadow);
+                    }
+                    pass.set_bind_group(0, &target.poses[i].shadow, &[]);
+                    pass.set_vertex_buffer(2, g.weights.as_ref().expect("bound weights").slice(..));
+                } else if bound_pose {
+                    pass.set_pipeline(pipe);
+                    pass.set_bind_group(0, bind, &[]);
+                }
+                bound_pose = pose.is_some();
                 pass.set_vertex_buffer(0, g.vertices.slice(..));
                 pass.set_vertex_buffer(1, target.instances.slice(offset..));
                 pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -608,16 +641,45 @@ impl Viewports {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &target.bind_group, &[]);
-        let mut blending = false;
-        for ((id, mat), offset, count, blend) in batches {
-            if blend && !blending {
-                pass.set_pipeline(self.blend_pipeline.as_ref().expect("blend pass prepared"));
-                blending = true;
-            }
-            pass.set_bind_group(1, &self.materials[&mat].group, &[]);
+        let mut bound = None;
+        for Batch {
+            id,
+            material,
+            offset,
+            count,
+            blend,
+            model,
+            pose,
+        } in batches
+        {
             let g = &self.meshes[&id];
+            if count == 1 && g.bounds.is_some_and(|b| !b.intersects(vp * model)) {
+                continue;
+            }
+            if bound != Some((blend, pose.is_some())) {
+                let active = if pose.is_some() {
+                    let rig = self.rig.as_ref().expect("active rig");
+                    if blend {
+                        &rig.blend
+                    } else {
+                        &rig.solid
+                    }
+                } else if blend {
+                    self.blend_pipeline.as_ref().expect("blend prepared")
+                } else {
+                    pipeline
+                };
+                pass.set_pipeline(active);
+                if pose.is_none() {
+                    pass.set_bind_group(0, &target.bind_group, &[]);
+                }
+                bound = Some((blend, pose.is_some()));
+            }
+            if let Some(i) = pose {
+                pass.set_bind_group(0, &target.poses[i].color, &[]);
+                pass.set_vertex_buffer(2, g.weights.as_ref().expect("bound weights").slice(..));
+            }
+            pass.set_bind_group(1, &self.materials[&material].group, &[]);
             pass.set_vertex_buffer(0, g.vertices.slice(..));
             pass.set_vertex_buffer(1, target.instances.slice(offset..));
             pass.set_index_buffer(g.indices.slice(..), wgpu::IndexFormat::Uint32);

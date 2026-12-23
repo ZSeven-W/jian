@@ -100,6 +100,7 @@ mod shader_invariant_tests {
     #[test]
     fn all_bundled_wgsl_shaders_are_valid_and_contain_zero_compute_shaders() {
         let shaders = [
+            ("viewport3d.wgsl", include_str!("shaders/viewport3d.wgsl")),
             ("sdf_quad.wgsl", include_str!("shaders/sdf_quad.wgsl")),
             (
                 "analytic_shadow.wgsl",

@@ -10,6 +10,7 @@ use crate::format::{assert_non_srgb_format, SurfaceFormat};
 
 /// Offscreen render target backed by non-linear `Rgba8Unorm` textures.
 pub struct OffscreenTarget {
+    staging: std::sync::Arc<std::sync::Mutex<Option<wgpu::Buffer>>>,
     width: u32,
     height: u32,
     sample_count: u32,
@@ -22,6 +23,36 @@ pub struct OffscreenTarget {
     depth_stencil_view: wgpu::TextureView,
 }
 
+/// One complete CPU-accessible frame. The underlying staging buffer is
+/// recycled only when the last read is complete. Padded rows are packed.
+pub enum CaptureFrame {
+    Owned(Vec<u8>),
+    Shared(MappedPixels),
+}
+pub struct MappedPixels {
+    view: Option<wgpu::BufferView>,
+    buffer: wgpu::Buffer,
+    pool: std::sync::Arc<std::sync::Mutex<Option<wgpu::Buffer>>>,
+}
+impl std::ops::Deref for CaptureFrame {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Shared(frame) => frame.view.as_deref().expect("mapped pixels"),
+        }
+    }
+}
+impl Drop for MappedPixels {
+    fn drop(&mut self) {
+        drop(self.view.take());
+        self.buffer.unmap();
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.is_none() {
+            *pool = Some(self.buffer.clone());
+        }
+    }
+}
 impl OffscreenTarget {
     /// Allocate a new headless offscreen target using the adapter's preferred
     /// MSAA sample count (4x when supported).
@@ -103,6 +134,7 @@ impl OffscreenTarget {
             depth_stencil_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         Ok(Self {
+            staging: Default::default(),
             width,
             height,
             sample_count,
@@ -180,6 +212,23 @@ impl OffscreenTarget {
     /// Copy the resolved `Rgba8Unorm` color texture back to CPU memory as
     /// tightly-packed `width * height * 4` premultiplied RGBA8 bytes.
     pub fn readback_rgba8(&self, ctx: &GpuContext) -> Result<Vec<u8>, GpuError> {
+        let encoder = ctx
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("jian-gpu-readback-encoder"),
+            });
+        Ok(match self.submit_and_readback(ctx, encoder)? {
+            CaptureFrame::Owned(v) => v,
+            shared => shared.to_vec(),
+        })
+    }
+
+    /// Append the final copy to the render commands so Metal sees one submission.
+    pub fn submit_and_readback(
+        &self,
+        ctx: &GpuContext,
+        mut encoder: wgpu::CommandEncoder,
+    ) -> Result<CaptureFrame, GpuError> {
         if self.device_epoch != ctx.device_epoch() {
             return Err(GpuError::DeviceLost {
                 epoch: self.device_epoch,
@@ -191,18 +240,17 @@ impl OffscreenTarget {
         let padded_bpr = unpadded_bpr.div_ceil(align) * align;
         let buffer_size = u64::from(padded_bpr) * u64::from(self.height);
 
-        let staging = ctx.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("jian-gpu-offscreen-readback"),
-            size: buffer_size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
+        let mut saved = self.staging.lock().unwrap_or_else(|e| e.into_inner());
+        let staging = saved.take().unwrap_or_else(|| {
+            ctx.device().create_buffer(&wgpu::BufferDescriptor {
+                label: Some("jian-gpu-offscreen-readback"),
+                size: buffer_size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
         });
 
-        let mut encoder = ctx
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("jian-gpu-readback-encoder"),
-            });
+        drop(saved);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.color_texture,
@@ -238,16 +286,20 @@ impl OffscreenTarget {
             .map_err(|e| GpuError::ReadbackFailed(format!("buffer map error: {e}")))?;
 
         let mapped = slice.get_mapped_range();
-        let mut pixels = vec![0u8; (unpadded_bpr * self.height) as usize];
+        let bytes = CaptureFrame::Shared(MappedPixels {
+            view: Some(mapped),
+            buffer: staging,
+            pool: self.staging.clone(),
+        });
+        if unpadded_bpr == padded_bpr {
+            return Ok(bytes);
+        }
+        let mut pixels = Vec::with_capacity((unpadded_bpr * self.height) as usize);
         for row in 0..self.height as usize {
             let src_start = row * padded_bpr as usize;
-            let dst_start = row * unpadded_bpr as usize;
-            pixels[dst_start..dst_start + unpadded_bpr as usize]
-                .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr as usize]);
+            pixels.extend_from_slice(&bytes[src_start..src_start + unpadded_bpr as usize]);
         }
-        drop(mapped);
-        staging.unmap();
-        Ok(pixels)
+        Ok(CaptureFrame::Owned(pixels))
     }
 
     /// Read back a single pixel `(x, y)` from a previously fetched RGBA8 buffer.

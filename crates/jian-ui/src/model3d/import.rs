@@ -88,15 +88,17 @@ impl Model3d {
         let mut images = vec![];
         for img in doc.images() {
             let tex = match img.source() {
-                gltf::image::Source::View { view, .. } => {
-                    decode_texture(view_bytes(view).ok_or("bad image view")?)?
-                }
+                gltf::image::Source::View { view, .. } => Texture3d::streamed(
+                    view_bytes(view).ok_or("bad image view")?.to_vec(),
+                    decode_texture,
+                )?,
                 gltf::image::Source::Uri { uri, .. } => {
-                    decode_texture(&resource(uri, &mut resolve)?)?
+                    Texture3d::streamed(resource(uri, &mut resolve)?, decode_texture)?
                 }
             };
+            let [w, h] = tex.size();
             remaining = remaining
-                .checked_sub(tex.pixels().len())
+                .checked_sub(w as usize * h as usize * 4)
                 .ok_or("texture budget exceeded")?;
             images.push(tex);
         }

@@ -4,6 +4,8 @@ pub use crate::texture3d::{Texture3d, Wrap3d};
 use crate::{Color, Point2D, Rect};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
 mod fibers;
+mod shadow;
+pub use shadow::stable_shadow_volume;
 mod skin;
 pub use fibers::FiberCoat;
 pub use skin::VertexWeights;
@@ -107,9 +109,12 @@ impl Default for Reflectance3d {
     }
 }
 
+type GpuPose = (Arc<[VertexWeights]>, Arc<[Mat4]>);
+
 /// Immutable indexed triangles. Cloning shares both geometry and GPU buffers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh3d {
+    gpu_pose: Option<GpuPose>,
     positions: Arc<[[f32; 3]]>,
     indices: Arc<[u32]>,
     uvs: Option<Arc<[[f32; 2]]>>,
@@ -135,6 +140,7 @@ impl Mesh3d {
             return Err("mesh coordinates must be finite");
         }
         Ok(Self {
+            gpu_pose: None,
             positions: positions.into(),
             indices: indices.into(),
             uvs: None,
@@ -175,6 +181,53 @@ impl Mesh3d {
         self.finish.as_ref().map_or(1.0, |f| f.opacity)
     }
 
+    /// Opt-in, immutable rest mesh with a per-instance joint palette.
+    /// Bindings are checked once when the asset is loaded.
+    pub fn bind_skin(
+        mut self,
+        weights: Arc<[VertexWeights]>,
+        joints: usize,
+    ) -> Result<Self, &'static str> {
+        if joints == 0 || joints > 256 || weights.len() != self.positions.len() {
+            return Err("invalid rig size");
+        }
+        if weights.iter().any(|w| {
+            w.ids.iter().any(|j| *j as usize >= joints)
+                || w.weights.iter().any(|v| !(0.0..=1.0).contains(v))
+                || (w.weights.iter().sum::<f32>() - 1.).abs() > 1e-4
+        }) {
+            return Err("invalid joint weights");
+        }
+        self.gpu_pose = Some((weights, vec![Mat4::IDENTITY; joints].into()));
+        Ok(self)
+    }
+    /// Copy a validated binding and pose between views of the same rest vertices.
+    /// This keeps the receiving mesh's own material and normals.
+    pub fn reuse_skin(&mut self, source: &Self) -> Result<(), &'static str> {
+        if !Arc::ptr_eq(&self.positions, &source.positions) {
+            return Err("different rest vertices");
+        }
+        self.gpu_pose = Some(source.gpu_pose.clone().ok_or("unbound mesh")?);
+        Ok(())
+    }
+
+    /// Update only the pose. Bind vertices and GPU weight buffers remain shared.
+    pub fn pose_skin(&mut self, pose: &[Mat4]) -> Result<(), &'static str> {
+        let (_, palette) = self.gpu_pose.as_mut().ok_or("unbound mesh")?;
+        if pose.len() != palette.len()
+            || pose
+                .iter()
+                .any(|m| !m.is_finite() || !m.row(3).abs_diff_eq(Vec4::W, 1e-4))
+        {
+            return Err("invalid joint palette");
+        }
+        *palette = Arc::from(pose);
+        Ok(())
+    }
+    /// Optional four-influence bindings and the current mesh-space palette.
+    pub fn joints(&self) -> Option<(&[VertexWeights], &[Mat4])> {
+        self.gpu_pose.as_ref().map(|(b, p)| (&**b, &**p))
+    }
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
     }
@@ -405,10 +458,22 @@ impl Scene3d {
             .iter()
             .filter(|o| o.is_affine() && o.mesh.opacity() > 0.)
         {
+            // Picking happens on demand. Preserve rest geometry for the render
+            // cache while testing the exact pose drawn by the vertex shader.
+            let posed;
+            let positions = if let Some((weights, palette)) = object.mesh.joints() {
+                let Ok(p) = object.mesh.skinned(weights, palette) else {
+                    continue;
+                };
+                posed = p;
+                posed.positions()
+            } else {
+                object.mesh.positions()
+            };
             let vertex = |i: u32| {
                 object
                     .transform
-                    .transform_point3(object.mesh.positions[i as usize].into())
+                    .transform_point3(positions[i as usize].into())
             };
             for (triangle, &[ia, b, c]) in object.mesh.indices.as_chunks::<3>().0.iter().enumerate()
             {

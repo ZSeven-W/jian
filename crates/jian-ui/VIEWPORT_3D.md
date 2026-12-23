@@ -92,3 +92,10 @@ cargo check -p jian-ui --features game-3d --target wasm32-unknown-unknown
 在 wasm32 上使用 `WgpuWindowHost::new_with_raw_surface_async` 可以将同一份 JianUI 视图挂到浏览器画布。该入口先请求 WebGPU 设备。如果 WebGPU 不可用，Jian 会在选择 WebGL2 适配器时传入目标画布。调用前请保留一张尚未获取绘图上下文的画布。
 
 使用 `WebCanvasWindowHandle` 时，让承载画布的 `JsValue` 保持地址稳定，并确保其生命周期覆盖宿主。例如可用 `Box<JsValue>` 保存画布，先销毁宿主，再释放这个对象。挂载根视图后，在浏览器的动画帧中调用 `present_surface_frame`。尺寸变化时，先更新画布的物理宽高，再对宿主调用 `resize`。`graphics_backend()` 可用于确认实际选中的图形后端。
+
+## 动画、阴影与逐帧读回
+
+- 同一网格需要多次摆姿势时，调用 `Mesh3d::bind_skin` 绑定每顶点最多四个权重，随后用 `pose_skin` 更新关节矩阵。单个调色板支持 1 到 256 个关节。顶点着色器在颜色和阴影通道读取同一姿态，镜像与非等比缩放会校正法线方向。CPU 拾取按需计算当前姿态。需要导出变形顶点时可调用 `Mesh3d::skinned`。
+- 固定模型可用 `stable_shadow_volume` 为包围球预留阴影纹素。跟随视角移动的相机可用 `scene.shadow = scene.camera.fitted_shadow(aspect, scene.light_direction, distance, 2048)`。参数分别为宽高比、光源方向、覆盖距离和深度贴图边长。
+- 原生离屏宿主可以用 `render_offscreen_frame` 读取带 UI 的完整帧，也可以用 `render_viewport_rgba8` 单独渲染一个 3D 视口。映射帧持有读回缓冲区，交给编码器后及时释放即可复用。行宽不符合 GPU 对齐要求时会返回去除行填充的连续像素。
+- 导入 glTF 后保留压缩贴图。上传 GPU 时按需解码，显式调用 `pixels()` 后会保留解码结果供后续 CPU 操作。设备重建后仍能使用原始数据重新上传。

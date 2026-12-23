@@ -1,0 +1,189 @@
+#![cfg(not(target_arch = "wasm32"))]
+use jian_ui::{Color, WgpuWindowHost};
+
+fn sample_png() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let image = image::RgbaImage::from_fn(4, 3, |x, y| image::Rgba([x as u8, y as u8, 200, 255]));
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn streamed_texture_reuploads_and_recovers_pixels() {
+    use jian_ui::scene3d::{decode_texture, Texture3d};
+    let encoded = &sample_png();
+    let source = decode_texture(encoded).unwrap();
+    let streamed = Texture3d::streamed(encoded.to_vec(), decode_texture).unwrap();
+    assert_eq!(streamed.size(), source.size());
+    let uploaded = streamed.upload_pixels().unwrap();
+    assert_eq!(uploaded.as_ref(), source.pixels());
+    let weak = std::sync::Arc::downgrade(&uploaded);
+    drop(uploaded);
+    assert!(
+        weak.upgrade().is_none(),
+        "staging pixels still retained after upload"
+    );
+    assert_eq!(streamed.upload_pixels().unwrap().as_ref(), source.pixels());
+    assert_eq!(streamed.clone().pixels(), source.pixels());
+    assert!(Texture3d::streamed(vec![0; 3], decode_texture).is_err());
+}
+
+#[test]
+fn capture_keeps_frames_and_updates_bones() -> Result<(), Box<dyn std::error::Error>> {
+    use jian_ui::scene3d::{Mat4, Object3d, Scene3d, Vec3, VertexWeights};
+    let mut scene = Scene3d::default();
+    let mut o = Object3d::cuboid(1, Vec3::ZERO, Vec3::ONE, Color::rgb_u8(250, 169, 52));
+    o.mesh = o
+        .mesh
+        .clone()
+        .bind_skin(
+            vec![VertexWeights::single(0); o.mesh.positions().len()].into(),
+            1,
+        )
+        .unwrap();
+    scene.objects.push(o);
+    for width in [128u32, 129] {
+        let mut host = WgpuWindowHost::new_offscreen(width, 96, 1.)?;
+        scene.objects[0].mesh.pose_skin(&[Mat4::IDENTITY]).unwrap();
+        let first = host.render_viewport_rgba8(&scene)?;
+        assert_eq!(first.len(), width as usize * 96 * 4);
+        let saved = first.to_vec();
+        assert!(saved
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 0 && p[0] > 0));
+        scene.objects[0]
+            .mesh
+            .pose_skin(&[Mat4::from_translation(Vec3::X)])
+            .unwrap();
+        let second = host.render_viewport_rgba8(&scene)?;
+        assert_ne!(&*first, &*second, "pose did not change");
+        assert_eq!(&*first, saved.as_slice(), "an in-use frame was overwritten");
+        drop(first);
+        drop(second);
+        scene.objects[0].mesh.pose_skin(&[Mat4::IDENTITY]).unwrap();
+        let third = host.render_viewport_rgba8(&scene)?;
+        assert_eq!(&*third, saved.as_slice());
+    }
+    Ok(())
+}
+
+#[test]
+fn mirrored_skin_normals_follow_inverse_transpose() {
+    use jian_ui::scene3d::{Mat4, Mesh3d, Vec3, VertexWeights};
+    let n = Vec3::new(1., 2., 1.).normalize();
+    let mesh = Mesh3d::new(
+        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+        vec![0, 1, 2],
+    )
+    .unwrap()
+    .with_normals(vec![n.to_array(); 3])
+    .unwrap();
+    for x in [-2., 2.] {
+        let m = Mat4::from_rotation_y(0.3) * Mat4::from_scale(Vec3::new(x, 0.5, 1.5));
+        let blended = VertexWeights {
+            ids: [0, 1, 0, 0],
+            weights: [0.4, 0.6, 0., 0.],
+        };
+        let deformed = mesh
+            .skinned(
+                &[VertexWeights::single(0), blended, VertexWeights::single(1)],
+                &[m, m],
+            )
+            .unwrap();
+        let expected = m.inverse().transpose().transform_vector3(n).normalize();
+        for normal in deformed.normals().unwrap() {
+            assert!(Vec3::from(*normal).abs_diff_eq(expected, 1e-5));
+        }
+    }
+}
+
+#[test]
+fn mirrored_rig_and_instance_match_baked_normals() -> Result<(), Box<dyn std::error::Error>> {
+    use jian_ui::scene3d::{Mat4, Mesh3d, Object3d, Scene3d, Vec3, VertexWeights};
+    let mut host = WgpuWindowHost::new_offscreen(128, 128, 1.)?;
+    let source = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
+    let n = Vec3::new(0.6, 0., 0.8);
+    let mirror = Mat4::from_scale(Vec3::new(-1., 1., 1.));
+    let build = |v: Vec<[f32; 3]>, normal: Vec3| {
+        Mesh3d::new(v, vec![0, 1, 2])
+            .unwrap()
+            .with_normals(vec![normal.to_array(); 3])
+            .unwrap()
+            .with_colors(vec![[255, 255, 255, 255]; 3])
+            .unwrap()
+    };
+    let mut scene = Scene3d {
+        light_direction: Vec3::new(-1., 0., 1.).normalize(),
+        ..Default::default()
+    };
+    let baked = build(
+        source.map(|p| [-p[0], p[1], p[2]]).to_vec(),
+        Vec3::new(-0.6, 0., 0.8),
+    );
+    scene
+        .objects
+        .push(Object3d::new(1, baked, Mat4::IDENTITY, Color::WHITE));
+    let reference = host.render_viewport_rgba8(&scene)?;
+    let middle = (64 * 128 + 64) * 4;
+    assert!(reference[middle] > 160);
+    let base = build(source.to_vec(), n);
+    scene.objects[0].mesh = base.clone();
+    scene.objects[0].transform = mirror;
+    let instanced = host.render_viewport_rgba8(&scene)?;
+    scene.objects[0].transform = Mat4::IDENTITY;
+    scene.objects[0].mesh = base
+        .bind_skin(vec![VertexWeights::single(0); 3].into(), 1)
+        .unwrap();
+    scene.objects[0].mesh.pose_skin(&[mirror]).unwrap();
+    let skinned = host.render_viewport_rgba8(&scene)?;
+    for frame in [&*instanced, &*skinned] {
+        assert!(frame[middle].abs_diff(reference[middle]) <= 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn poses_are_independent_in_color_shadow_and_pick_paths() -> Result<(), Box<dyn std::error::Error>>
+{
+    use jian_ui::scene3d::{Mat4, Mesh3d, Object3d, Scene3d, Vec3, VertexWeights};
+    use jian_ui::{Point2D, Rect};
+    let base = Mesh3d::cube();
+    let count = base.positions().len();
+    let mut left = base.clone();
+    assert!(left.reuse_skin(&base).is_err());
+    let base = base.bind_skin(vec![VertexWeights::single(0); count].into(), 1)?;
+    left.reuse_skin(&base)?;
+    let mut unrelated = Mesh3d::new(base.positions().to_vec(), base.indices().to_vec())?;
+    assert!(unrelated.reuse_skin(&base).is_err());
+    left.pose_skin(&[Mat4::from_translation(-Vec3::X)])?;
+    let mut right = base;
+    right.pose_skin(&[Mat4::from_translation(Vec3::X)])?;
+    assert!(right.pose_skin(&[]).is_err());
+    let scene = Scene3d {
+        ambient: 1.,
+        shadow: Some((Vec3::ZERO, 4.)),
+        objects: vec![
+            Object3d::new(30, left, Mat4::IDENTITY, Color::RED),
+            Object3d::new(31, right, Mat4::IDENTITY, Color::BLUE),
+            Object3d::cuboid(32, Vec3::new(0., 1.1, 0.), Vec3::splat(0.5), Color::WHITE),
+        ],
+        ..Default::default()
+    };
+    let mut host = WgpuWindowHost::new_offscreen(128, 128, 1.)?;
+    let pixels = host.render_viewport_rgba8(&scene)?;
+    let viewport = Rect::xywh(0., 0., 128., 128.);
+    for (x, id, ch) in [(33, 30, 0), (95, 31, 2)] {
+        assert!(pixels[(64 * 128 + x) * 4 + ch] > 135);
+        assert_eq!(
+            scene
+                .pick(viewport, Point2D::new(x as f32, 64.))
+                .unwrap()
+                .id,
+            id
+        );
+    }
+    assert!(scene.pick(viewport, Point2D::new(64., 64.)).is_none());
+    Ok(())
+}

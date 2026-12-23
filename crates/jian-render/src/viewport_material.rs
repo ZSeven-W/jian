@@ -3,13 +3,14 @@
 use crate::RenderError;
 use jian_gpu::{wgpu, GpuContext};
 use jian_widgets::scene3d::{Mesh3d, Texture3d, Wrap3d};
+use std::sync::Weak;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct GeometryKey(usize, usize, usize, usize, usize, usize);
-
+pub(crate) struct GeometryKey(usize, usize, usize, usize, usize, usize, usize);
 impl GeometryKey {
     pub fn of(mesh: &Mesh3d) -> Self {
         Self(
+            mesh.joints().map_or(0, |(b, _)| b.as_ptr() as usize),
             mesh.positions().as_ptr() as usize,
             mesh.indices().as_ptr() as usize,
             mesh.uvs().map_or(0, |p| p.as_ptr() as usize),
@@ -28,10 +29,10 @@ impl MaterialKey {
         self.3
     }
     pub fn of(texture: Option<&Texture3d>, normal: Option<&Texture3d>) -> Self {
-        let bump = normal.map_or(0, |n| n.pixels().as_ptr() as usize);
+        let bump = normal.map_or(0, |n| n.allocation_id());
         texture.map_or(Self(0, [Wrap3d::Clamp; 2], false, true, bump), |t| {
             Self(
-                t.pixels().as_ptr() as usize,
+                t.allocation_id(),
                 t.wrap,
                 t.nearest,
                 !t.unlit && t.cutoff == 0.,
@@ -42,8 +43,9 @@ impl MaterialKey {
 }
 
 pub(crate) struct Material {
-    _source: Option<Texture3d>,
-    _normal: Option<Texture3d>,
+    source: Option<Weak<[u8]>>,
+    normal: Option<Weak<[u8]>>,
+    streamed: bool,
     pub group: wgpu::BindGroup,
     pub used: bool,
 }
@@ -69,6 +71,14 @@ fn half_rgba(src: &[u8], w: u32, h: u32) -> Vec<u8> {
 }
 
 impl Material {
+    pub fn still_referenced(&self) -> bool {
+        self.streamed
+            && self
+                .source
+                .iter()
+                .chain(self.normal.iter())
+                .all(|w| w.strong_count() > 0)
+    }
     pub fn new(
         ctx: &GpuContext,
         pipeline: &wgpu::RenderPipeline,
@@ -108,7 +118,11 @@ impl Material {
                 usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
-            let mut data = std::borrow::Cow::Borrowed(source.map_or(fallback, Texture3d::pixels));
+            let storage = source
+                .map(Texture3d::upload_pixels)
+                .transpose()
+                .map_err(RenderError::ImageDecode)?;
+            let mut data = std::borrow::Cow::Borrowed(storage.as_deref().unwrap_or(fallback));
             for level in 0..levels {
                 let (w, h) = (width >> level, height >> level);
                 let mut copy = texture.as_image_copy();
@@ -175,8 +189,10 @@ impl Material {
             ],
         });
         Ok(Self {
-            _source: source.cloned(),
-            _normal: normal.cloned(),
+            source: source.map(Texture3d::source_handle),
+            normal: normal.map(Texture3d::source_handle),
+            streamed: source.is_some_and(Texture3d::is_streamed)
+                || normal.is_some_and(Texture3d::is_streamed),
             group,
             used: true,
         })

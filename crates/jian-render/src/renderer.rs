@@ -1,6 +1,7 @@
 //! `GpuRenderer` — spine coordinating Tier-1 instanced WGSL pipelines and Tier-2
 //! MSAA/Stencil/Mesh/CustomShader/RenderPassGraph execution.
 
+mod capture;
 use std::collections::HashMap;
 
 use jian_gpu::{

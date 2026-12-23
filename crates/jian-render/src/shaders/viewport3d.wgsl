@@ -1,10 +1,12 @@
+override alpha_test: bool = true;
+
 struct Camera {
     view_projection: mat4x4<f32>,
     light: vec4<f32>, // direction toward the light, ambient
     eye: vec4<f32>,
     sun: mat4x4<f32>,
     fog: vec4<f32>,
-    fog_end: vec4<f32>, // end distance, softbox enable, reserved, reserved
+    fog_end: vec4<f32>, // end distance, softbox enable, normal bias in world units, reserved
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -22,22 +24,32 @@ fn vs_shadow(@location(0) p: vec3<f32>,
     return camera.sun * mat4x4<f32>(x,y,z,t) * vec4<f32>(p, 1.0);
 }
 
-fn visibility(p: vec3<f32>, diffuse: f32) -> f32 {
-    let clip = camera.sun * vec4<f32>(p,1.0);
+fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>) -> f32 {
+    // Receiver displacement uses the geometric normal so fine normal-map
+    // details cannot shift the silhouette. Remove its depth component.
+    let l = camera.light.xyz;
+    let offset = (geo-l*dot(geo,l)) * (camera.fog_end.z * (1.0-max(0.0,dot(-l,geo))));
+    let clip = camera.sun * vec4<f32>(p+offset,1.0);
     let uv = clip.xy * vec2<f32>(0.5,-0.5) + vec2<f32>(0.5);
     if (clip.z <= 0.0 || clip.z >= 1.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return 1.0;
     }
     let z = clip.z - max(0.00028, (1.0-diffuse)*0.00115);
-    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_tex));
-    var lit = 0.0;
-    for (var y = -1; y<=1; y++) {
-        for (var x = -1; x<=1; x++) {
-            let d = vec2<f32>(f32(x),f32(y)) * texel;
-            lit += textureSampleCompareLevel(shadow_tex,shadow_sampler,uv+d,z);
-        }
-    }
-    return lit/9.0;
+    // Three adjacent linearly filtered comparisons produce weights
+    // (1-f, 1, 1, f). Regroup in pairs, preserving the full 4x4 footprint.
+    let size=vec2<f32>(textureDimensions(shadow_tex));
+    let coord=uv*size-0.5;
+    let frac=fract(coord);
+    let anchor=floor(coord)+0.5;
+    let wa=vec2<f32>(2.)-frac;
+    let wb=vec2<f32>(1.)+frac;
+    let a=(anchor-1.+1./wa)/size;
+    let b=(anchor+1.+frac/wb)/size;
+    let aa=textureSampleCompareLevel(shadow_tex,shadow_sampler,a,z);
+    let ab=textureSampleCompareLevel(shadow_tex,shadow_sampler,vec2<f32>(a.x,b.y),z);
+    let ba=textureSampleCompareLevel(shadow_tex,shadow_sampler,vec2<f32>(b.x,a.y),z);
+    let bb=textureSampleCompareLevel(shadow_tex,shadow_sampler,b,z);
+    return ((aa*wa.x+ba*wb.x)*wa.y+(ab*wa.x+bb*wb.x)*wb.y)/9.;
 }
 
 struct Fragment {
@@ -54,18 +66,70 @@ struct Fragment {
     @location(9) tint: vec4<f32>, // vertex color, strand coat
 }
 
+// Rigid meshes keep their original vertex layout. Animated draws bind a
+// palette in the vertex stage only (256 matrices fit a 16 KiB uniform block).
+@group(0) @binding(3) var<uniform> palette: array<mat4x4<f32>, 256>;
+
+struct Skin {
+    @location(14) joints: vec4<u32>,
+    @location(15) weights: vec4<f32>,
+}
+
+fn skin_matrix(s: Skin) -> mat4x4<f32> {
+    return palette[s.joints.x] * s.weights.x + palette[s.joints.y] * s.weights.y
+         + palette[s.joints.z] * s.weights.z + palette[s.joints.w] * s.weights.w;
+}
+
+fn transformed_normal(b: mat3x3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let cof = mat3x3<f32>(cross(b[1], b[2]), cross(b[2], b[0]), cross(b[0], b[1]));
+    // An inverse transpose preserves the sign even when the joint is mirrored.
+    return (cof * n) * select(1.0, -1.0, dot(b[0], cof[0]) < 0.0);
+}
+
 @vertex
-fn vs_main(@location(0) position: vec3<f32>,
-           @location(1) x: vec4<f32>, @location(2) y: vec4<f32>,
-           @location(3) z: vec4<f32>, @location(4) t: vec4<f32>,
-           @location(5) color: vec4<f32>, @location(6) uv: vec2<f32>, @location(7) normal: vec3<f32>,
-           @location(8) occlusion: f32, @location(9) finish: vec4<f32>,
-           @location(10) opacity: f32, @location(11) layer: vec4<f32>,
-           @location(12) fabric: vec2<f32>, @location(13) tint: vec4<f32>) -> Fragment {
-    let world = mat4x4<f32>(x, y, z, t) * vec4<f32>(position, 1.0);
-    // Cofactor matrix handles nonuniform scale without inverting singular transforms.
-    let cofactor = mat3x3<f32>(cross(y.xyz,z.xyz),cross(z.xyz,x.xyz),cross(x.xyz,y.xyz));
-    return Fragment(camera.view_projection * world, world.xyz, color, uv, cofactor * normal, occlusion, finish, opacity, layer, fabric, tint);
+fn vs_shadow_skin(@location(0) p: vec3<f32>, @location(1) x: vec4<f32>,
+                  @location(2) y: vec4<f32>, @location(3) z: vec4<f32>,
+                  @location(4) t: vec4<f32>, s: Skin) -> @builtin(position) vec4<f32> {
+    let pos = skin_matrix(s) * vec4<f32>(p, 1.);
+    return camera.sun * mat4x4<f32>(x,y,z,t) * vec4<f32>(pos.xyz, 1.);
+}
+
+struct Vertex {
+    @location(0) position: vec3<f32>,
+    @location(1) x: vec4<f32>,
+    @location(2) y: vec4<f32>,
+    @location(3) z: vec4<f32>,
+    @location(4) t: vec4<f32>,
+    @location(5) color: vec4<f32>,
+    @location(6) uv: vec2<f32>,
+    @location(7) normal: vec3<f32>,
+    @location(8) occlusion: f32,
+    @location(9) finish: vec4<f32>,
+    @location(10) opacity: f32,
+    @location(11) layer: vec4<f32>,
+    @location(12) fabric: vec2<f32>,
+    @location(13) tint: vec4<f32>,
+}
+
+fn project(v: Vertex, position: vec3<f32>, normal: vec3<f32>) -> Fragment {
+    let world = mat4x4<f32>(v.x, v.y, v.z, v.t) * vec4<f32>(position, 1.);
+    let n = transformed_normal(mat3x3<f32>(v.x.xyz, v.y.xyz, v.z.xyz), normal);
+    return Fragment(camera.view_projection * world, world.xyz, v.color, v.uv, n,
+                    v.occlusion, v.finish, v.opacity, v.layer, v.fabric, v.tint);
+}
+
+@vertex
+fn vs_main(v: Vertex) -> Fragment {
+    return project(v, v.position, v.normal);
+}
+
+@vertex
+fn vs_skin(v: Vertex, s: Skin) -> Fragment {
+    let transform = skin_matrix(s);
+    let p = transform * vec4<f32>(v.position, 1.);
+    let n = transformed_normal(mat3x3<f32>(transform[0].xyz,transform[1].xyz,transform[2].xyz),v.normal);
+    let len = dot(n,n);
+    return project(v, p.xyz, select(v.normal, n * inverseSqrt(max(len,1e-20)), len>1e-20));
 }
 
 @fragment
@@ -86,7 +150,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // Preserve the area covered by subpixel threads as the camera moves.
     // A solid cutout still tests its original, full-resolution silhouette.
     var alpha = in.opacity;
-    if (cutoff > 0.0) {
+    if (alpha_test && cutoff > 0.0) {
         if (in.opacity < 1.0) {
             alpha *= texel.a;
         } else if (textureSampleLevel(albedo, tex_sampler, in.uv, 0.0).a < cutoff) {
@@ -125,7 +189,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     var light = vec3<f32>(mix(diffuse, 1.0, camera.light.w));
     var sunlight = 1.0;
     if (camera.eye.w > 0.0) {
-        let lit = visibility(in.world,diffuse);
+        let lit = visibility(in.world,diffuse,select(-n,n,facing>=0.));
         sunlight = lit;
         let fill = vec3<f32>(0.87,0.91,1.0) * camera.light.w;
         light = mix(fill,light,lit);

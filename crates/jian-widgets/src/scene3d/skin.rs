@@ -69,6 +69,7 @@ impl Mesh3d {
     /// this mesh's own.
     pub fn in_pose_of(&self, posed: &Self) -> Self {
         Self {
+            gpu_pose: None,
             positions: posed.positions.clone(),
             normals: posed.normals.clone(),
             ..self.clone()
@@ -136,6 +137,7 @@ impl Mesh3d {
             return Err("invalid deformed positions");
         }
         Ok(Self {
+            gpu_pose: None,
             positions,
             normals,
             ..self.clone()
@@ -163,7 +165,10 @@ impl Joint {
         Self {
             linear,
             offset: Vec3A::from_vec4(m.w_axis),
-            cofactor: Mat3A::from_cols(y.cross(z), z.cross(x), x.cross(y)),
+            // The cofactor is det(M) times the inverse transpose. Normalization
+            // removes its magnitude but a mirrored joint still needs the sign.
+            cofactor: Mat3A::from_cols(y.cross(z), z.cross(x), x.cross(y))
+                * if x.dot(y.cross(z)) < 0. { -1. } else { 1. },
         }
     }
     #[inline]
