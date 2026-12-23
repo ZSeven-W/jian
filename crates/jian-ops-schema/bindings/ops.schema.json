@@ -10252,6 +10252,78 @@
             "string",
             "null"
           ]
+        },
+        "segments": {
+          "description": "The parts of the recording that play, in timeline order and without overlap. Empty for a video that is only referenced, not edited.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/VideoSegment"
+          }
+        },
+        "sourceDurationMs": {
+          "description": "Length of the whole recording, which segments cannot reach past.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "hasAudio": {
+          "description": "Whether the recording has sound.",
+          "type": "boolean"
+        },
+        "trigger": {
+          "description": "The motion clip whose clock the segments follow.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MotionTrigger"
+            }
+          ]
+        },
+        "clipId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "VideoSegment": {
+      "description": "One part of a recording placed on the timeline.",
+      "type": "object",
+      "required": [
+        "durationMs",
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "startMs": {
+          "description": "Where the part begins on the timeline.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "trimStartMs": {
+          "description": "Where the part begins inside the recording.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "durationMs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "volume": {
+          "default": 1.0,
+          "type": "number",
+          "format": "float"
+        },
+        "muted": {
+          "default": false,
+          "type": "boolean"
         }
       }
     },

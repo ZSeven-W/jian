@@ -25,6 +25,7 @@ pub mod text;
 pub mod text_area;
 pub mod text_input;
 pub mod video;
+pub mod video_src;
 
 pub use base::{BoolOrExpression, MaskType, NumberOrExpression, PenNodeBase};
 pub use checkbox::CheckboxNode;
@@ -55,7 +56,8 @@ pub use text::{
 };
 pub use text_area::TextAreaNode;
 pub use text_input::TextInputNode;
-pub use video::VideoMeta;
+pub use video::{picture_position_ms, VideoMeta, VideoSegment};
+pub use video_src::VideoSrc;
 
 use serde::Serialize;
 
