@@ -508,7 +508,8 @@ pub struct SceneTextRun {
 }
 
 /// Video playback metadata carried by an image poster in the render scene.
-/// The scene paints only the poster; HTML export consumes the playback fields.
+/// The scene paints the poster until a host that decodes the recording fills
+/// in `frame`; HTML export consumes the playback fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneVideo {
     pub src: Arc<str>,
@@ -517,6 +518,12 @@ pub struct SceneVideo {
     pub muted: bool,
     pub hold_last_frame: bool,
     pub click_to_replay: bool,
+    /// The parts that play; see `VideoMeta::segments`.
+    pub segments: Arc<[jian_ops_schema::node::VideoSegment]>,
+    pub trigger: jian_ops_schema::motion::MotionTrigger,
+    pub clip_id: Option<Arc<str>>,
+    /// Picture at the current position, drawn instead of the poster.
+    pub frame: Option<jian_widgets::VideoFrame>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
