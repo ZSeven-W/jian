@@ -21,7 +21,7 @@ pub(crate) mod test_support;
 pub use geometry::{Color, Point2D, Rect};
 pub use painter::{
     GlassMerge, GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, Painter,
-    TextBaselineRequest, TextLayout, TextMetrics,
+    TextBaselineRequest, TextLayout, TextMetrics, VideoFrame, VideoFramePlacement,
 };
 pub use pointer_trail::PointerTrail;
 pub use text_box::{HorizontalAlign, TextBox, VerticalAlign};

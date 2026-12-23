@@ -119,6 +119,48 @@ impl ImageAdjustments {
     }
 }
 
+/// One decoded picture of a playing video, shared between the scene that shows
+/// it and the painter that draws it.
+#[derive(Clone)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Tells this picture apart from every other one drawn in the same place.
+    pub id: u64,
+    /// `width * height` opaque sRGB pixels as tightly packed RGBA bytes.
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+impl PartialEq for VideoFrame {
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, self.width, self.height) == (other.id, other.width, other.height)
+    }
+}
+
+impl std::fmt::Debug for VideoFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VideoFrame")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where and how [`crate::Painter::draw_video_frame`] places a picture; the
+/// fields mean what they do for an encoded image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoFramePlacement {
+    pub rect: crate::geometry::Rect,
+    pub mode: ImageDrawMode,
+    pub adjustments: ImageAdjustments,
+    pub opacity: f32,
+    pub corner_radius: f32,
+    pub transform: Option<[f32; 6]>,
+    pub blend_mode: ImageBlendMode,
+    pub tile_scale: f32,
+}
+
 impl TextLayout {
     /// Creates one text run whose `origin` is a top-left offset from the
     /// top-left `origin` later passed to [`crate::Painter::draw_text`]. Backends are

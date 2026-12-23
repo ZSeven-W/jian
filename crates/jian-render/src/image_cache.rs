@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use jian_gpu::{assert_non_srgb_format, wgpu};
+use jian_widgets::VideoFrame;
 
 use crate::error::RenderError;
 
@@ -32,6 +33,9 @@ pub struct GpuImageCache {
     /// Keys of externally owned textures (cached layers): never evicted by
     /// the byte budget and never re-decoded.
     external: HashSet<String>,
+    /// Which video picture each playing texture holds. These have no encoded
+    /// source to restore them from, so one drawn this frame is not evicted.
+    frames: HashMap<String, u64>,
     sampler: wgpu::Sampler,
     used_bytes: usize,
     budget_bytes: usize,
@@ -46,6 +50,7 @@ impl GpuImageCache {
             encoded_sources: HashMap::new(),
             textures: HashMap::new(),
             external: HashSet::new(),
+            frames: HashMap::new(),
             sampler,
             used_bytes: 0,
             budget_bytes: DEFAULT_CACHE_BUDGET_BYTES,
@@ -63,6 +68,7 @@ impl GpuImageCache {
             // Re-upload from retained `encoded_sources` lazily on next draw.
             self.textures.clear();
             self.external.clear();
+            self.frames.clear();
             self.used_bytes = 0;
             self.sampler = create_image_sampler(device);
             self.device_epoch = device_epoch;
@@ -108,6 +114,7 @@ impl GpuImageCache {
 
     pub fn release(&mut self, key: &str) {
         self.external.remove(key);
+        self.frames.remove(key);
         self.encoded_sources.remove(key);
         if let Some(removed) = self.textures.remove(key) {
             self.used_bytes = self.used_bytes.saturating_sub(removed.byte_size);
@@ -162,6 +169,55 @@ impl GpuImageCache {
         let byte_size = rgba.len();
         self.evict_until_fits(byte_size);
 
+        self.insert_rgba(device, queue, key, width, height, &rgba)?;
+        Ok(self.textures.get(key).expect("just inserted"))
+    }
+
+    /// Make `frame` the picture under `key`, writing into the texture of the
+    /// previous picture when the size is unchanged.
+    pub fn upload_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        frame: &VideoFrame,
+    ) -> Result<(), RenderError> {
+        let (width, height) = (frame.width, frame.height);
+        let byte_size = checked_rgba_bytes(width, height)?;
+        if frame.rgba.len() != byte_size {
+            return Err(RenderError::ImageDecode(format!(
+                "video frame of {width}x{height} holds {} bytes",
+                frame.rgba.len()
+            )));
+        }
+        let shown = self.frames.get(key).copied();
+        if let Some(entry) = self.textures.get_mut(key) {
+            if shown.is_some() && (entry.width, entry.height) == (width, height) {
+                entry.last_used_frame = self.frame_counter;
+                if shown != Some(frame.id) {
+                    write_rgba(queue, &entry.texture, width, height, &frame.rgba);
+                    self.frames.insert(key.to_owned(), frame.id);
+                }
+                return Ok(());
+            }
+        }
+        self.release(key);
+        self.evict_until_fits(byte_size);
+        self.insert_rgba(device, queue, key, width, height, &frame.rgba)?;
+        self.frames.insert(key.to_owned(), frame.id);
+        Ok(())
+    }
+
+    fn insert_rgba(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: &str,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), RenderError> {
+        let byte_size = rgba.len();
         let format = assert_non_srgb_format(wgpu::TextureFormat::Rgba8Unorm)?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("jian-render-image"),
@@ -177,25 +233,7 @@ impl GpuImageCache {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        write_rgba(queue, &texture, width, height, rgba);
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(format),
             ..Default::default()
@@ -213,7 +251,7 @@ impl GpuImageCache {
                 last_used_frame: self.frame_counter,
             },
         );
-        Ok(self.textures.get(key).expect("just inserted"))
+        Ok(())
     }
 
     fn evict_until_fits(&mut self, incoming: usize) {
@@ -223,17 +261,44 @@ impl GpuImageCache {
             let Some(oldest) = self
                 .textures
                 .iter()
-                .filter(|(key, _)| !self.external.contains(*key))
+                .filter(|(key, image)| {
+                    let playing = self.frames.contains_key(*key)
+                        && image.last_used_frame == self.frame_counter;
+                    !self.external.contains(*key) && !playing
+                })
                 .min_by_key(|(_, img)| img.last_used_frame)
                 .map(|(k, _)| k.clone())
             else {
                 break;
             };
+            self.frames.remove(&oldest);
             if let Some(removed) = self.textures.remove(&oldest) {
                 self.used_bytes = self.used_bytes.saturating_sub(removed.byte_size);
             }
         }
     }
+}
+
+fn write_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, width: u32, height: u32, rgba: &[u8]) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 fn create_image_sampler(device: &wgpu::Device) -> wgpu::Sampler {
@@ -253,6 +318,12 @@ fn decode_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), RenderError> {
         image::load_from_memory(bytes).map_err(|e| RenderError::ImageDecode(e.to_string()))?;
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
+    checked_rgba_bytes(w, h)?;
+    Ok((w, h, rgba.into_raw()))
+}
+
+/// Size of the pixels of a `w` x `h` picture, refusing what no texture holds.
+fn checked_rgba_bytes(w: u32, h: u32) -> Result<usize, RenderError> {
     let total = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
     if w == 0 || h == 0 || w > MAX_IMAGE_EDGE || h > MAX_IMAGE_EDGE || total > MAX_IMAGE_RGBA_BYTES
     {
@@ -260,5 +331,5 @@ fn decode_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), RenderError> {
             "image dimensions {w}x{h} exceed safety budget"
         )));
     }
-    Ok((w, h, rgba.into_raw()))
+    Ok(total as usize)
 }

@@ -74,6 +74,7 @@ impl PainterSceneAdapter {
         self.scene.push_image(ImageQuadPrimitive {
             cache_key: cached_layer_image_key(key),
             encoded_bytes: None,
+            frame: None,
             rect: RectF::from_widget(dest),
             radii: CornerRadii::ZERO,
             mode: ImageFitMode::Stretch,

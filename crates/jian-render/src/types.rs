@@ -431,6 +431,9 @@ impl From<jian_widgets::ImageAdjustments> for ImageColorAdjustments {
 pub struct ImageQuadPrimitive {
     pub cache_key: String,
     pub encoded_bytes: Option<Arc<Vec<u8>>>,
+    /// Already decoded pixels, drawn instead of `encoded_bytes`. A new
+    /// picture under the same `cache_key` replaces the previous one.
+    pub frame: Option<jian_widgets::VideoFrame>,
     pub rect: RectF,
     pub radii: CornerRadii,
     pub mode: ImageFitMode,

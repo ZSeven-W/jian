@@ -688,6 +688,7 @@ impl Viewports {
         Ok(Some(ImageQuadPrimitive {
             cache_key: key(slot),
             encoded_bytes: None,
+            frame: None,
             rect,
             radii: CornerRadii::ZERO,
             mode: ImageFitMode::Stretch,
