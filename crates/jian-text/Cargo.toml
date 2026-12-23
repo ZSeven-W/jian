@@ -55,6 +55,10 @@ unicode-segmentation = "1.13"
 parley   = { version = "0.13", default-features = false, features = ["std", "system", "complex-scripts"] }
 fontique = { version = "0.13", default-features = false, features = ["std", "system"] }
 
+# User language, to pick matching Chinese/Japanese/Korean fallback fonts.
+[target.'cfg(target_os = "windows")'.dependencies]
+sys-locale = "0.3"
+
 # Embedded PNG emoji strikes (`sbix` on macOS/iOS, `CBDT` on Android/OHOS/Linux)
 # are enabled automatically on all non-wasm32 targets.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

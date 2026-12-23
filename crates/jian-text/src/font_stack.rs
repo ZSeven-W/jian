@@ -226,9 +226,84 @@ fn platform_monospace_family() -> &'static str {
     "monospace"
 }
 
+/// System fonts tried after every authored stack, before script fallback.
+///
+/// Script fallback picks one family per script from a single sample character
+/// and without a locale. On Windows that is often a Japanese font, which lacks
+/// simplified Chinese characters, and symbols such as `\u{2318}` have no usable
+/// fallback on Windows or Apple systems at all.
+pub(crate) fn system_fallback_families() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        static FAMILIES: std::sync::OnceLock<&[&str]> = std::sync::OnceLock::new();
+        FAMILIES.get_or_init(|| {
+            windows_fallback_families(&sys_locale::get_locale().unwrap_or_default())
+        })
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        &["Apple Symbols", "Menlo", "Zapf Dingbats"]
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+    {
+        &[]
+    }
+}
+
+/// The shapes of many Han characters differ by language, so the font of the
+/// user's language comes first. Microsoft YaHei covers what the others lack.
+#[cfg(any(target_os = "windows", test))]
+fn windows_fallback_families(locale: &str) -> &'static [&'static str] {
+    let locale = locale.to_ascii_lowercase().replace('_', "-");
+    let tags: Vec<&str> = locale.split('-').collect();
+    let traditional = !tags.contains(&"hans")
+        && ["hant", "tw", "hk", "mo"]
+            .iter()
+            .any(|tag| tags.contains(tag));
+    match tags.first().copied() {
+        Some("ja") => &[
+            "Yu Gothic UI",
+            "Microsoft YaHei",
+            "SimSun",
+            "Segoe UI Symbol",
+        ],
+        Some("ko") => &[
+            "Malgun Gothic",
+            "Microsoft YaHei",
+            "SimSun",
+            "Segoe UI Symbol",
+        ],
+        Some("zh") if traditional => &[
+            "Microsoft JhengHei",
+            "Microsoft YaHei",
+            "SimSun",
+            "Segoe UI Symbol",
+        ],
+        _ => &["Microsoft YaHei", "SimSun", "Segoe UI Symbol"],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_fallback_starts_with_the_font_of_the_user_language() {
+        for (locale, first) in [
+            ("zh-CN", "Microsoft YaHei"),
+            ("zh-Hans-HK", "Microsoft YaHei"),
+            ("zh-Hant-TW", "Microsoft JhengHei"),
+            ("zh_HK", "Microsoft JhengHei"),
+            ("ja-JP", "Yu Gothic UI"),
+            ("ko", "Malgun Gothic"),
+            ("en-US", "Microsoft YaHei"),
+            ("", "Microsoft YaHei"),
+        ] {
+            let families = windows_fallback_families(locale);
+            assert_eq!(families[0], first, "{locale}");
+            assert!(families.contains(&"Microsoft YaHei"), "{locale}");
+        }
+    }
 
     #[test]
     fn splits_quoted_and_escaped_family_names() {

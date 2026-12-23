@@ -13,7 +13,9 @@ use parley::{
     LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty, WhiteSpaceCollapse,
 };
 
-use crate::font_stack::{concrete_family_candidates, parse_font_family_stack, FontFamilyItem};
+use crate::font_stack::{
+    concrete_family_candidates, parse_font_family_stack, system_fallback_families, FontFamilyItem,
+};
 use crate::font_system::{FontFaceRef, FontSystem};
 
 /// Horizontal text alignment within the layout width.
@@ -223,9 +225,9 @@ impl TextShaper {
         ));
         builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
         builder.push_default(StyleProperty::FontSize(default_size));
-        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
-            Cow::Borrowed(default_fallback_family()),
-        )));
+        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(
+            with_system_fallback(default_fallback_family().to_owned()),
+        ))));
 
         if spec.line_height.is_finite() && spec.line_height > 0.0 {
             builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
@@ -443,7 +445,16 @@ pub(crate) fn build_parley_family_source(stack: Option<&str>) -> Option<String> 
     if !parts.iter().any(|p| p == "sans-serif" || p == "system-ui") {
         parts.push("sans-serif".to_string());
     }
-    Some(parts.join(", "))
+    Some(with_system_fallback(parts.join(", ")))
+}
+
+fn with_system_fallback(mut stack: String) -> String {
+    for family in system_fallback_families() {
+        stack.push_str(", \"");
+        stack.push_str(family);
+        stack.push('"');
+    }
+    stack
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
