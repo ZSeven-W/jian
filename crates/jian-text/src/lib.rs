@@ -7,6 +7,7 @@
 //! remain private behind this crate's public API (anti-corruption layer per
 //! Program I §1.4 / §7 risk #4).
 
+mod emoji;
 pub mod error;
 mod font_coverage;
 pub mod font_registry;
