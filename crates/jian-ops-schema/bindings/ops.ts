@@ -1214,7 +1214,37 @@ export type VariableScalar = boolean | number | string;
 
 export type VariableValue = VariableScalar | Array<ThemedValue>;
 
-export type VideoMeta = { src: string, autoplay: boolean, loop: boolean, muted: boolean, holdLastFrame: boolean, clickToReplay: boolean, videoPrompt: string | null, };
+export type VideoMeta = { src: string, autoplay: boolean, loop: boolean, muted: boolean, holdLastFrame: boolean, clickToReplay: boolean, videoPrompt: string | null,
+/**
+ * The parts of the recording that play, in timeline order and without
+ * overlap. Empty for a video that is only referenced, not edited.
+ */
+segments: Array<VideoSegment>,
+/**
+ * Length of the whole recording, which segments cannot reach past.
+ */
+sourceDurationMs: bigint,
+/**
+ * Whether the recording has sound.
+ */
+hasAudio: boolean,
+/**
+ * The motion clip whose clock the segments follow.
+ */
+trigger: MotionTrigger, clipId: string | null, };
+
+/**
+ * One part of a recording placed on the timeline.
+ */
+export type VideoSegment = { id: string,
+/**
+ * Where the part begins on the timeline.
+ */
+startMs: bigint,
+/**
+ * Where the part begins inside the recording.
+ */
+trimStartMs: bigint, durationMs: bigint, volume: number, muted: boolean, };
 
 /**
  * Authored overrides for the four auto-derived interaction states.

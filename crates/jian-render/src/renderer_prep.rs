@@ -312,6 +312,7 @@ impl GpuRenderer {
         ImageDrawCmd {
             cache_key: img.cache_key.clone(),
             encoded_bytes: img.encoded_bytes.clone(),
+            frame: img.frame.clone(),
             uniform: ImageUniform {
                 bounds: img.rect.to_array(),
                 radii: img.radii.0,

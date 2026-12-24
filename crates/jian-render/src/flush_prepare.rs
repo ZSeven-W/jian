@@ -92,16 +92,22 @@ pub(crate) fn stage_and_prepare_cmds(
                 });
             }
             PendingDraw::Image(mut img_cmd) => {
-                if fc
-                    .image_cache
-                    .get_or_upload(
-                        device,
-                        queue,
-                        &img_cmd.cache_key,
-                        img_cmd.encoded_bytes.as_ref(),
-                    )
-                    .is_err()
-                {
+                let uploaded = match &img_cmd.frame {
+                    Some(frame) => {
+                        fc.image_cache
+                            .upload_frame(device, queue, &img_cmd.cache_key, frame)
+                    }
+                    None => fc
+                        .image_cache
+                        .get_or_upload(
+                            device,
+                            queue,
+                            &img_cmd.cache_key,
+                            img_cmd.encoded_bytes.as_ref(),
+                        )
+                        .map(|_| ()),
+                };
+                if uploaded.is_err() {
                     let placeholder = SdfQuadInstance {
                         bounds: img_cmd.uniform.bounds,
                         radii: img_cmd.uniform.radii,

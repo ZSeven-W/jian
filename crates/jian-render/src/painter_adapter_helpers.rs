@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use jian_widgets::{
-    Color, ImageAdjustments, ImageBlendMode, ImageDrawMode, Point2D, Rect, TextLayout,
+    Color, ImageAdjustments, ImageBlendMode, ImageDrawMode, Point2D, Rect, TextLayout, VideoFrame,
+    VideoFramePlacement,
 };
 
 use crate::backend_adapter::classify_shader_source;
@@ -234,25 +235,53 @@ impl PainterSceneAdapter {
         blend_mode: ImageBlendMode,
         tile_scale: f32,
     ) {
+        self.push_image_quad(
+            ImageQuadPrimitive {
+                cache_key: format!("img:{image_id:016x}"),
+                encoded_bytes: Some(Arc::new(encoded.to_vec())),
+                frame: None,
+                rect: RectF::from_widget(rect),
+                radii: CornerRadii::uniform(corner_radius),
+                mode: ImageFitMode::from(mode),
+                uv_transform: transform.map(Affine2D),
+                tile_scale: tile_scale.max(0.01),
+                adjustments: ImageColorAdjustments::from(adjustments),
+                opacity: opacity.clamp(0.0, 1.0),
+            },
+            blend_mode,
+        );
+    }
+
+    pub(crate) fn emit_video_frame(
+        &mut self,
+        slot: u64,
+        frame: &VideoFrame,
+        placement: VideoFramePlacement,
+    ) {
+        self.push_image_quad(
+            ImageQuadPrimitive {
+                cache_key: format!("video:{slot:016x}"),
+                encoded_bytes: None,
+                frame: Some(frame.clone()),
+                rect: RectF::from_widget(placement.rect),
+                radii: CornerRadii::uniform(placement.corner_radius),
+                mode: ImageFitMode::from(placement.mode),
+                uv_transform: placement.transform.map(Affine2D),
+                tile_scale: placement.tile_scale.max(0.01),
+                adjustments: ImageColorAdjustments::from(placement.adjustments),
+                opacity: placement.opacity.clamp(0.0, 1.0),
+            },
+            placement.blend_mode,
+        );
+    }
+
+    fn push_image_quad(&mut self, image: ImageQuadPrimitive, blend_mode: ImageBlendMode) {
         let needs_blend = blend_mode != ImageBlendMode::Normal;
         if needs_blend {
-            self.scene.push_composite_layer(
-                Some(RectF::from_widget(rect)),
-                1.0,
-                BlendMode::from(blend_mode),
-            );
+            self.scene
+                .push_composite_layer(Some(image.rect), 1.0, BlendMode::from(blend_mode));
         }
-        self.scene.push_image(ImageQuadPrimitive {
-            cache_key: format!("img:{image_id:016x}"),
-            encoded_bytes: Some(Arc::new(encoded.to_vec())),
-            rect: RectF::from_widget(rect),
-            radii: CornerRadii::uniform(corner_radius),
-            mode: ImageFitMode::from(mode),
-            uv_transform: transform.map(Affine2D),
-            tile_scale: tile_scale.max(0.01),
-            adjustments: ImageColorAdjustments::from(adjustments),
-            opacity: opacity.clamp(0.0, 1.0),
-        });
+        self.scene.push_image(image);
         if needs_blend {
             self.scene.pop_layer();
         }

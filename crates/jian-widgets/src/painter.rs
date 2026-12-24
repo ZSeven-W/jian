@@ -3,7 +3,7 @@
 use crate::geometry::{fold_alpha, Color, Point2D, Rect};
 pub use crate::painter_types::{
     GlassMerge, GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode,
-    TextBaselineRequest, TextLayout, TextMetrics,
+    TextBaselineRequest, TextLayout, TextMetrics, VideoFrame, VideoFramePlacement,
 };
 
 /// Backend abstraction used by cross-platform widgets.
@@ -510,6 +510,19 @@ pub trait Painter {
             transform,
             blend_mode,
         );
+    }
+
+    /// Draw one decoded video picture. `slot` names the place it plays in, so
+    /// a backend can overwrite the previous picture there instead of keeping
+    /// both. Returns `false` when the backend cannot draw raw pixels and the
+    /// caller should show the poster instead.
+    fn draw_video_frame(
+        &mut self,
+        _slot: u64,
+        _frame: &VideoFrame,
+        _placement: VideoFramePlacement,
+    ) -> bool {
+        false
     }
 
     fn fill_round_rect_linear_gradient(

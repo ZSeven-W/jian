@@ -299,6 +299,7 @@ fn append_non_text_draw_op(scene: &mut RenderScene, op: &DrawOp) {
             scene.push_image(ImageQuadPrimitive {
                 cache_key: key,
                 encoded_bytes: bytes,
+                frame: None,
                 rect: RectF::from_jian(*dst),
                 radii: CornerRadii::ZERO,
                 mode: ImageFitMode::Fill,

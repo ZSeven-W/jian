@@ -730,6 +730,7 @@ fn atlas_sprite_image_quad_crisp_line_and_mesh_gradient() {
     scene.push_image(ImageQuadPrimitive {
         cache_key: "test-gray-4x4".into(),
         encoded_bytes: Some(Arc::new(png_bytes)),
+        frame: None,
         rect: RectF::new(64.0, 0.0, 64.0, 64.0),
         radii: CornerRadii::ZERO,
         mode: ImageFitMode::Fill,

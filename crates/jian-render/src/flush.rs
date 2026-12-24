@@ -29,6 +29,7 @@ use crate::types::{
 pub(crate) struct ImageDrawCmd {
     pub cache_key: String,
     pub encoded_bytes: Option<Arc<Vec<u8>>>,
+    pub frame: Option<jian_widgets::VideoFrame>,
     pub uniform: ImageUniform,
     pub stencil_active: bool,
     pub stencil_ref: u32,

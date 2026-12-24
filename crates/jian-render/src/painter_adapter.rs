@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use jian_widgets::{
     Color, GlassRefraction, ImageAdjustments, ImageBlendMode, ImageDrawMode, Painter, Point2D,
-    Rect, TextBaselineRequest, TextLayout, TextMetrics,
+    Rect, TextBaselineRequest, TextLayout, TextMetrics, VideoFrame, VideoFramePlacement,
 };
 
 use crate::painter_adapter_layers::AdapterLayers;
@@ -597,6 +597,16 @@ impl Painter for PainterSceneAdapter {
             blend_mode,
             tile_scale,
         );
+    }
+
+    fn draw_video_frame(
+        &mut self,
+        slot: u64,
+        frame: &VideoFrame,
+        placement: VideoFramePlacement,
+    ) -> bool {
+        self.emit_video_frame(slot, frame, placement);
+        true
     }
 
     fn fill_round_rect_linear_gradient(
