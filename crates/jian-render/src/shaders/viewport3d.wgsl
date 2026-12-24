@@ -206,7 +206,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let V = normalize(camera.eye.xyz-in.world);
         let L = camera.light.xyz;
         let H = normalize(V+L);
-        let nv = max(dot(normal,V),0.001);
+        // The lifted strand normal can coincide with V. Round-off above
+        // one would give the softbox fringe a negative base for pow.
+        let nv = clamp(dot(normal,V),0.001,1.0);
         let nh = max(dot(normal,H),0.0);
         let hv = max(dot(H,V),0.0);
         let base = pow(max(surface*texel.rgb,vec3<f32>(0.0)),vec3<f32>(2.2));
