@@ -117,6 +117,7 @@ impl Mesh3d {
             }
         }
         Ok(Self {
+            bounds: super::bounds::local(&out),
             positions: out.into(),
             normals: turned.map(Into::into),
             ..self.clone()

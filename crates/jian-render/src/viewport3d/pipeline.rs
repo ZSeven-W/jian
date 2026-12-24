@@ -67,8 +67,9 @@ pub(super) fn create_pipeline(
     rig: bool,
 ) -> wgpu::RenderPipeline {
     // Pack occlusion with the normal to keep locations 14 and 15 for skinning.
-    const VERTEX: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x4,13 => Unorm8x4,8 => Unorm8x4];
-    const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,10=>Float32,11=>Float32x4,12=>Float32x2];
+    const VERTEX: &[wgpu::VertexAttribute] =
+        &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x4,13 => Unorm8x4];
+    const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x2];
     const RIG: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![14=>Uint8x4,15=>Float32x4];
     let depth = layout.is_none();
     let mut buffers = vec![
@@ -83,6 +84,17 @@ pub(super) fn create_pipeline(
             attributes: INSTANCE,
         },
     ];
+    if !depth {
+        const FIRST: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![8 => Unorm8x4];
+        const SECOND: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![10 => Unorm8x4];
+        for attributes in [FIRST, SECOND] {
+            buffers.push(wgpu::VertexBufferLayout {
+                array_stride: 4,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes,
+            });
+        }
+    }
     if rig {
         buffers.push(wgpu::VertexBufferLayout {
             array_stride: 20,
