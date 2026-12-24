@@ -388,7 +388,7 @@ impl GpuRenderer {
                         &mut encoder,
                         &mut self.image_cache,
                         *rect,
-                        cur_transform.max_scale(),
+                        Some(cur_transform.max_scale()),
                         scene,
                     )? {
                         let mut cmd = self.prepare_image_cmd(

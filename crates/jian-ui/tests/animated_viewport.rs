@@ -126,6 +126,7 @@ fn mirrored_rig_and_instance_match_baked_normals() -> Result<(), Box<dyn std::er
         .objects
         .push(Object3d::new(1, baked, Mat4::IDENTITY, Color::WHITE));
     let reference = host.render_viewport_rgba8(&scene)?;
+    assert_eq!(reference.len(), 128 * 128 * 4);
     let middle = (64 * 128 + 64) * 4;
     assert!(reference[middle] > 160);
     let base = build(source.to_vec(), n);

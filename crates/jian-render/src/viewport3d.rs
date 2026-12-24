@@ -277,7 +277,7 @@ impl Viewports {
         encoder: &mut wgpu::CommandEncoder,
         cache: &mut GpuImageCache,
         rect: RectF,
-        scale: f32,
+        composite_scale: Option<f32>,
         scene: &Scene3d,
     ) -> Result<Option<ImageQuadPrimitive>, RenderError> {
         if scene.objects.is_empty()
@@ -292,16 +292,20 @@ impl Viewports {
         let device = ctx.device();
         let limits = device.limits();
         // Downsample huge, zoomed viewports without changing their projection.
-        let scale =
-            scale.min(limits.max_texture_dimension_2d.min(4096) as f32 / rect.w.max(rect.h));
+        let scale = composite_scale
+            .unwrap_or(1.)
+            .min(limits.max_texture_dimension_2d.min(4096) as f32 / rect.w.max(rect.h));
         let size = strand_sampling::resolution(
             (rect.w * scale).round().max(1.) as u32,
             (rect.h * scale).round().max(1.) as u32,
             limits.max_texture_dimension_2d,
-            scene
-                .objects
-                .iter()
-                .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine()),
+            // Only a compositing quad can downsample a supersampled target.
+            // Direct capture must return exactly the requested dimensions.
+            composite_scale.is_some()
+                && scene
+                    .objects
+                    .iter()
+                    .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine()),
         );
         if scene.objects.len() as u64 > limits.max_buffer_size / INSTANCE_BYTES {
             return Err(RenderError::GeometryTooLarge);

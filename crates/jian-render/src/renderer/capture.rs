@@ -24,7 +24,7 @@ impl GpuRenderer {
                 &mut encoder,
                 &mut self.image_cache,
                 RectF::new(0., 0., w as f32, h as f32),
-                1.,
+                None,
                 scene,
             )?
             .ok_or(RenderError::GeometryTooLarge)?;
