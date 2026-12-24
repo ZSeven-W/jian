@@ -6,7 +6,7 @@ struct Camera {
     eye: vec4<f32>,
     sun: mat4x4<f32>,
     fog: vec4<f32>,
-    fog_end: vec4<f32>, // end distance, softbox enable, normal bias in world units, reserved
+    fog_end: vec4<f32>, // end distance, softbox enable, normal bias in world units, orthographic
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -64,6 +64,7 @@ struct Fragment {
     @location(7) layer: vec4<f32>, // specular, coat weight, coat roughness, sheen weight
     @location(8) fabric: vec2<f32>, // sheen roughness, anisotropy
     @location(9) tint: vec4<f32>, // vertex color, strand coat
+    @location(10) radiance: vec4<f32>, // display RGB, capture weight
 }
 
 // Rigid meshes keep their original vertex layout. Animated draws bind a
@@ -102,8 +103,8 @@ struct Vertex {
     @location(4) t: vec4<f32>,
     @location(5) color: vec4<f32>,
     @location(6) uv: vec2<f32>,
-    @location(7) normal: vec3<f32>,
-    @location(8) occlusion: f32,
+    @location(7) normal_occlusion: vec4<f32>,
+    @location(8) radiance: vec4<f32>,
     @location(9) finish: vec4<f32>,
     @location(10) opacity: f32,
     @location(11) layer: vec4<f32>,
@@ -115,21 +116,21 @@ fn project(v: Vertex, position: vec3<f32>, normal: vec3<f32>) -> Fragment {
     let world = mat4x4<f32>(v.x, v.y, v.z, v.t) * vec4<f32>(position, 1.);
     let n = transformed_normal(mat3x3<f32>(v.x.xyz, v.y.xyz, v.z.xyz), normal);
     return Fragment(camera.view_projection * world, world.xyz, v.color, v.uv, n,
-                    v.occlusion, v.finish, v.opacity, v.layer, v.fabric, v.tint);
+                    v.normal_occlusion.w, v.finish, v.opacity, v.layer, v.fabric, v.tint, v.radiance);
 }
 
 @vertex
 fn vs_main(v: Vertex) -> Fragment {
-    return project(v, v.position, v.normal);
+    return project(v, v.position, v.normal_occlusion.xyz);
 }
 
 @vertex
 fn vs_skin(v: Vertex, s: Skin) -> Fragment {
     let transform = skin_matrix(s);
     let p = transform * vec4<f32>(v.position, 1.);
-    let n = transformed_normal(mat3x3<f32>(transform[0].xyz,transform[1].xyz,transform[2].xyz),v.normal);
+    let n = transformed_normal(mat3x3<f32>(transform[0].xyz,transform[1].xyz,transform[2].xyz),v.normal_occlusion.xyz);
     let len = dot(n,n);
-    return project(v, p.xyz, select(v.normal, n * inverseSqrt(max(len,1e-20)), len>1e-20));
+    return project(v, p.xyz, select(v.normal_occlusion.xyz, n * inverseSqrt(max(len,1e-20)), len>1e-20));
 }
 
 @fragment
@@ -158,7 +159,12 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         }
     }
     if (unlit) {return vec4<f32>(surface * texel.rgb,alpha);}
-    let toward = normalize(camera.eye.xyz - in.world);
+    // Orthographic view rays are parallel. Recover the view axis from the
+    // depth row so a moving part does not drag the studio highlights.
+    let vp = camera.view_projection;
+    let parallel = camera.fog_end.w > 0.5;
+    let toward = normalize(select(camera.eye.xyz - in.world,
+        -vec3<f32>(vp[0].z,vp[1].z,vp[2].z), parallel));
     let facing = dot(n, toward);
     var normal = select(-n, n, facing >= 0.0);
     if (in.tint.a > 0.0) {
@@ -193,7 +199,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         sunlight = lit;
         let fill = vec3<f32>(0.87,0.91,1.0) * camera.light.w;
         light = mix(fill,light,lit);
-        let view = normalize(camera.eye.xyz - in.world);
+        let view = toward;
         let edge = pow(1.0-clamp(dot(view,normal),0.0,1.0),3.0);
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
@@ -203,7 +209,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     if (in.finish.x >= 0.0) {
         let m = in.finish.x;
         let rough = clamp(in.finish.y,0.12,1.0);
-        let V = normalize(camera.eye.xyz-in.world);
+        let V = toward;
         let L = camera.light.xyz;
         let H = normalize(V+L);
         let nv = max(dot(normal,V),0.001);
@@ -277,7 +283,16 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let hx = dot(fiberT,H)/stretch;
             let hy = dot(fiberB,H)*sqrt(stretch);
             let lobe = exp(-(hx*hx+hy*hy)/max(0.004,rough*rough*0.65))*nh;
-            energy += (0.12+3.6*f0)*mix(specularWeight,1.0,m)*in.fabric.y*lobe*sunlight*ao;
+            let fabric_spec = (0.12+3.6*f0)*mix(specularWeight,1.0,m)*lobe;
+            // On paired longitudinal ribbons the tangent follows the
+            // filament. Use a shifted, two-lobe cylindrical reflection.
+            let th = dot(fiberT, H);
+            let sigma = max(0.085, rough*0.35);
+            let p = (th-0.080)/sigma;
+            let s = (th+0.182)/(1.45*sigma);
+            let strand_spec = specularWeight*(0.2+0.8*nh)*
+                (vec3<f32>(0.33)*exp(-p*p)+sqrt(base)*0.38*exp(-s*s));
+            energy += mix(fabric_spec, strand_spec, in.tint.a)*in.fabric.y*sunlight*ao;
         }
         if (in.layer.w>0.0) {
             let nap = in.fabric.x;
@@ -297,15 +312,52 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let coatEnv = sky*(1.0-0.72*cr)+vec3<f32>(band*4.0*(1.0-cr));
             energy = energy*(1.0-coat)+ao*(coat*coatEnv+vec3<f32>(in.layer.y*direct*sunlight*0.68));
         }
+        // In an orthographic studio the two vertical light cards leave
+        // narrow, tinted bands on woven satin. The underside receives only
+        // attenuated bounce and the opposite card, not a mirror of the key.
+        let satinWeight = smoothstep(0.54,0.86,in.fabric.y) * smoothstep(0.16,0.38,in.layer.w) * (1.0-m);
+        if (parallel && camera.fog_end.y > 0.5 && satinWeight > 0.0) {
+            let sideAxis = normalize(vec3<f32>(vp[0].x,vp[1].x,vp[2].x));
+            let sx = dot(normal,sideAxis);
+            let main = clamp(1.21*dot(L,sideAxis),-0.84,0.84);
+            let faceOut = facing >= 0.;
+            let center = select(0.73*main, main, faceOut);
+            let width = 0.125+rough*0.49;
+            let ribbon = exp(-pow(abs(sx-center)/width,2.));
+            let rimCard = exp(-pow(abs(sx+main*1.39)/(width*0.64),2.));
+            let glossLevel = specularWeight*max(0.,1.0-rough)*sunlight;
+            let dye = mix(base,sqrt(base)*0.56,0.12);
+            let sheenTint = vec3<f32>(0.018) + sqrt(base)*vec3<f32>(0.91,0.49,0.55);
+            let cloth = dye*(0.105+0.46*camera.light.w+0.22*diffuse)
+                + sheenTint*glossLevel*(ribbon*1.58 + 0.48*rimCard);
+            energy = mix(energy,cloth*select(0.765,1.,faceOut)*ao + base*in.finish.z, satinWeight);
+        }
         let film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));
     }
-    if (camera.fog_end.y > 0.5) {
+    // Calibrated colours describe outgoing light. Mixing before the BRDF
+    // would double-light highlights and turn the shadowed lining opaque.
+    rgb = mix(rgb, in.radiance.rgb * in.color.rgb, in.radiance.a);
+    // The woven-cloth grain is unrelated to a strand's material. Keep
+    // captured strand radiance intact, even for highly anisotropic hair.
+    if (camera.fog_end.y > 0.5 && in.tint.a == 0.0) {
         // Subtle matte grain. Pixel-locked to avoid noise flicker at rest.
         var seed = vec2<u32>(in.clip.xy);
         seed = ((seed >> vec2<u32>(4u)) ^ seed.yx) * vec2<u32>(2246822519u,3266489917u);
         let dither = f32((seed.x ^ seed.y) & 1023u) / 1023.0;
-        rgb += (dither-0.5)*0.014;
+        let weaveWeight = smoothstep(0.54,0.86,in.fabric.y)*smoothstep(0.16,0.38,in.layer.w);
+        let weaveNoise = select(0.,weaveWeight*0.052,parallel);
+        // Fade the periodic thread above the sampling limit. Unfiltered
+        // twists turn into moving bands across the curved inner wall.
+        let axis = vec3<f32>(0.19,1.,0.02)*5.95;
+        let thread = dot(in.world,axis);
+        let phase = max(abs(dot(px,axis)),abs(dot(py,axis)));
+        let amplitude = 1.0 - smoothstep(2.1,3.14,phase);
+        let grain = fract(sin(dot(floor(in.world*1.55),vec3<f32>(19.39,45.27,23.11)))*1451.43)-0.5;
+        let yarn = (sin(thread)*amplitude*0.01686+grain*0.060)*(0.43+0.57*clamp(rgb.r*2.318,0.,1.45));
+        let fibers = smoothstep(0.44,0.60,in.fabric.y)*smoothstep(0.1,0.24,in.layer.w);
+        rgb += mix(vec3<f32>((dither-0.5)*(0.014+weaveNoise)),
+            vec3<f32>(1.,0.66,0.8)*fibers*yarn,in.radiance.a);
     }
     if (camera.fog_end.x > camera.fog.w) {
         let depth = distance(camera.eye.xyz,in.world);

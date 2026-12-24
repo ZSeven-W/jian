@@ -43,6 +43,16 @@ impl Viewport3d {
         self
     }
 
+    /// Use a parallel projection with this vertical extent in scene units.
+    /// For a 1:1 view pass the viewport height in logical pixels. Both
+    /// painting and hit testing share this camera, without mutating siblings.
+    pub fn orthographic_height(mut self, height: f32) -> Self {
+        Arc::make_mut(&mut self.content.scene)
+            .camera
+            .orthographic_height = Some(height);
+        self
+    }
+
     /// Runs for the nearest visible triangle on a click. Empty space is ignored.
     pub fn on_pick(mut self, listener: impl Fn(Hit3d, &mut Window, &mut App) + 'static) -> Self {
         self.content.on_pick = Some(Rc::new(listener));
@@ -131,5 +141,24 @@ impl Element for Content {
         painter: &mut dyn Painter,
     ) {
         painter.draw_scene_3d(bounds, self.scene.clone());
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use jian_widgets::scene3d::Vec3;
+    #[test]
+    fn orthographic_view_does_not_modify_shared_scene() {
+        let original = Arc::new(Scene3d::default());
+        let viewport = viewport_3d(original.clone()).orthographic_height(362.);
+        let camera = viewport.content.scene.camera;
+        assert_eq!(original.camera.orthographic_height, None);
+        for z in [-30., 0., 1.] {
+            let p = camera
+                .project(Rect::xywh(0., 0., 362., 362.), Vec3::new(55., 17., z))
+                .unwrap();
+            assert!((p.x - 236.).abs() < 0.001 && (p.y - 164.).abs() < 0.001);
+        }
     }
 }
