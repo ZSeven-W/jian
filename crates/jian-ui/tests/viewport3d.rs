@@ -399,8 +399,11 @@ fn glossy_strands_keep_their_color_at_normal_incidence() {
     let root = host.new_entity(|_| Swatch);
     host.mount_root_view(&root);
     let (_, pixels) = host.render_offscreen_rgba8().unwrap();
+    let (pixels, trailing) = pixels.as_chunks::<4>();
+    assert!(trailing.is_empty());
+    assert_eq!(pixels.len(), 128 * 128);
     let dark = pixels
-        .chunks_exact(4)
+        .iter()
         .enumerate()
         .filter(|(i, rgba)| {
             (8..120).contains(&(i % 128)) && (8..120).contains(&(i / 128)) && rgba[0] < 90
