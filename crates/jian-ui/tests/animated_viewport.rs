@@ -126,6 +126,7 @@ fn mirrored_rig_and_instance_match_baked_normals() -> Result<(), Box<dyn std::er
         .objects
         .push(Object3d::new(1, baked, Mat4::IDENTITY, Color::WHITE));
     let reference = host.render_viewport_rgba8(&scene)?;
+    assert_eq!(reference.len(), 128 * 128 * 4);
     let middle = (64 * 128 + 64) * 4;
     assert!(reference[middle] > 160);
     let base = build(source.to_vec(), n);
@@ -185,5 +186,49 @@ fn poses_are_independent_in_color_shadow_and_pick_paths() -> Result<(), Box<dyn 
         );
     }
     assert!(scene.pick(viewport, Point2D::new(64., 64.)).is_none());
+    Ok(())
+}
+
+#[test]
+fn shared_view_ring_selects_per_object_and_wraps_between_frames(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jian_ui::scene3d::{Mat4, Mesh3d, Object3d, Scene3d, Vec3};
+    use std::sync::Arc;
+    let mut host = WgpuWindowHost::new_offscreen(128, 96, 1.)?;
+    let base = Mesh3d::cube();
+    let count = base.positions().len();
+    let views: Arc<[u8]> = [[240u8, 0, 0, 255], [0, 0, 240, 0], [0, 240, 0, 255]]
+        .into_iter()
+        .flat_map(|color| color.repeat(count))
+        .collect();
+    let sample = |i, t| {
+        base.clone()
+            .with_radiance_views(views.clone(), i, t, 1.)
+            .unwrap()
+    };
+    let mut scene = Scene3d::default();
+    for (id, x) in [(0, -1.), (1, 1.)] {
+        scene.objects.push(Object3d::new(
+            id,
+            sample(id as usize, 0.),
+            Mat4::from_translation(Vec3::X * x),
+            Color::WHITE,
+        ));
+    }
+    let first = host.render_viewport_rgba8(&scene)?;
+    let left = (48 * 128 + 41) * 4;
+    let right = (48 * 128 + 87) * 4;
+    assert!(first[left] > 235 && first[left + 2] < 3);
+    assert!(first[right + 2] > 235 && first[right] < 3);
+    scene.objects[0].mesh = sample(2, 0.5);
+    scene.objects[1].mesh = sample(0, 0.5);
+    let second = host.render_viewport_rgba8(&scene)?;
+    // Equal confidence averages equally. A zero-confidence neighbor still
+    // contributes 24% of the trusted sample's weight.
+    for (pixel, expected) in [(left, [120, 120, 0]), (right, [194, 0, 46])] {
+        for (channel, value) in expected.into_iter().enumerate() {
+            assert!(second[pixel + channel].abs_diff(value) <= 1);
+        }
+    }
     Ok(())
 }

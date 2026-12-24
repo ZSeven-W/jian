@@ -6,7 +6,17 @@ use jian_widgets::scene3d::{Mesh3d, Texture3d, Wrap3d};
 use std::sync::Weak;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct GeometryKey(usize, usize, usize, usize, usize, usize, usize, usize);
+pub(crate) struct GeometryKey(
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+);
 impl GeometryKey {
     pub fn of(mesh: &Mesh3d) -> Self {
         Self(
@@ -18,6 +28,8 @@ impl GeometryKey {
             mesh.occlusion().map_or(0, |p| p.as_ptr() as usize),
             mesh.colors().map_or(0, |p| p.as_ptr() as usize),
             mesh.radiance().map_or(0, |p| p.as_ptr() as usize),
+            mesh.radiance_views()
+                .map_or(0, |v| v.samples().as_ptr() as usize),
         )
     }
 }

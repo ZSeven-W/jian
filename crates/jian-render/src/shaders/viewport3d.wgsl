@@ -17,11 +17,16 @@ struct Camera {
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
+fn affine(x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> mat4x4<f32> {
+    return mat4x4<f32>(vec4<f32>(x.xyz,0.), vec4<f32>(y.xyz,0.),
+                       vec4<f32>(z.xyz,0.), vec4<f32>(x.w,y.w,z.w,1.));
+}
+
 @vertex
 fn vs_shadow(@location(0) p: vec3<f32>,
              @location(1) x: vec4<f32>, @location(2) y: vec4<f32>,
-             @location(3) z: vec4<f32>, @location(4) t: vec4<f32>) -> @builtin(position) vec4<f32> {
-    return camera.sun * mat4x4<f32>(x,y,z,t) * vec4<f32>(p, 1.0);
+             @location(3) z: vec4<f32>) -> @builtin(position) vec4<f32> {
+    return camera.sun * affine(x,y,z) * vec4<f32>(p, 1.0);
 }
 
 fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>) -> f32 {
@@ -90,9 +95,9 @@ fn transformed_normal(b: mat3x3<f32>, n: vec3<f32>) -> vec3<f32> {
 @vertex
 fn vs_shadow_skin(@location(0) p: vec3<f32>, @location(1) x: vec4<f32>,
                   @location(2) y: vec4<f32>, @location(3) z: vec4<f32>,
-                  @location(4) t: vec4<f32>, s: Skin) -> @builtin(position) vec4<f32> {
+                  s: Skin) -> @builtin(position) vec4<f32> {
     let pos = skin_matrix(s) * vec4<f32>(p, 1.);
-    return camera.sun * mat4x4<f32>(x,y,z,t) * vec4<f32>(pos.xyz, 1.);
+    return camera.sun * affine(x,y,z) * vec4<f32>(pos.xyz, 1.);
 }
 
 struct Vertex {
@@ -100,23 +105,36 @@ struct Vertex {
     @location(1) x: vec4<f32>,
     @location(2) y: vec4<f32>,
     @location(3) z: vec4<f32>,
-    @location(4) t: vec4<f32>,
+    @location(4) params: vec4<f32>,
     @location(5) color: vec4<f32>,
     @location(6) uv: vec2<f32>,
     @location(7) normal_occlusion: vec4<f32>,
     @location(8) radiance: vec4<f32>,
     @location(9) finish: vec4<f32>,
-    @location(10) opacity: f32,
+    @location(10) next_view: vec4<f32>,
     @location(11) layer: vec4<f32>,
     @location(12) fabric: vec2<f32>,
     @location(13) tint: vec4<f32>,
 }
 
+// Blend in display space, before rasterization. Quantize to the same
+// RGBA8 precision as a precomputed single-view map.
+fn capture(v: Vertex) -> vec4<f32> {
+    if (v.params.x < -1.5) { return vec4<f32>(0.); }
+    if (v.params.x < 0.) { return v.radiance; }
+    let a = v.radiance;
+    let b = v.next_view;
+    let wa = (1. - v.params.x) * (0.24 + 0.76 * a.a);
+    let wb = v.params.x * (0.24 + 0.76 * b.a);
+    let rgb = (wa * a.rgb + wb * b.rgb) / (wa + wb);
+    return vec4<f32>(floor(rgb * 255. + 0.5) / 255., v.params.y);
+}
+
 fn project(v: Vertex, position: vec3<f32>, normal: vec3<f32>) -> Fragment {
-    let world = mat4x4<f32>(v.x, v.y, v.z, v.t) * vec4<f32>(position, 1.);
+    let world = affine(v.x, v.y, v.z) * vec4<f32>(position, 1.);
     let n = transformed_normal(mat3x3<f32>(v.x.xyz, v.y.xyz, v.z.xyz), normal);
     return Fragment(camera.view_projection * world, world.xyz, v.color, v.uv, n,
-                    v.normal_occlusion.w, v.finish, v.opacity, v.layer, v.fabric, v.tint, v.radiance);
+                    v.normal_occlusion.w, v.finish, v.params.z, v.layer, v.fabric, v.tint, capture(v));
 }
 
 @vertex

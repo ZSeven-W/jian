@@ -28,13 +28,14 @@ struct Batch {
     blend: bool,
     model: Mat4,
     pose: Option<usize>,
+    views: [u64; 2],
 }
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-/// Position, UV, normal, visibility, then packed tint and weighted radiance.
-const VERTEX_BYTES: u64 = 44;
-const INSTANCE_BYTES: u64 = 31 * 4;
+/// Position, UV, normal, visibility, then packed tint. Capture views are bound separately.
+const VERTEX_BYTES: u64 = 40;
+const INSTANCE_BYTES: u64 = 30 * 4;
 
 #[derive(Default)]
 pub(crate) struct Viewports {
@@ -61,16 +62,8 @@ impl Box3 {
         if mesh.joints().is_some() {
             return None;
         }
-        let mut lo = Vec3::splat(f32::INFINITY);
-        let mut hi = Vec3::splat(f32::NEG_INFINITY);
-        for &v in mesh.positions() {
-            lo = lo.min(Vec3::from_array(v));
-            hi = hi.max(Vec3::from_array(v));
-        }
-        Some(Self {
-            center: (hi + lo) * 0.5,
-            radius: (hi - lo) * 0.5,
-        })
+        let (center, radius) = mesh.local_bounds();
+        Some(Self { center, radius })
     }
     fn intersects(self, clip: Mat4) -> bool {
         let w = clip.row(3);
@@ -90,6 +83,7 @@ impl Box3 {
 struct Geometry {
     bounds: Option<Box3>,
     weights: Option<wgpu::Buffer>,
+    radiance: Option<wgpu::Buffer>,
     // Keeping the shared allocation alive makes its address a stable cache key.
     mesh: Mesh3d,
     vertices: wgpu::Buffer,
@@ -227,13 +221,6 @@ impl Target {
     }
 }
 
-/// Only the composed path has a final image quad to downsample a larger target.
-#[derive(Clone, Copy)]
-pub(crate) enum ViewportOutput {
-    Composited { scale: f32 },
-    Direct,
-}
-
 impl Viewports {
     pub(crate) fn first_target(&self) -> &OffscreenTarget {
         &self.targets[0].frame
@@ -284,7 +271,7 @@ impl Viewports {
         encoder: &mut wgpu::CommandEncoder,
         cache: &mut GpuImageCache,
         rect: RectF,
-        output: ViewportOutput,
+        composite_scale: Option<f32>,
         scene: &Scene3d,
     ) -> Result<Option<ImageQuadPrimitive>, RenderError> {
         if scene.objects.is_empty()
@@ -298,18 +285,17 @@ impl Viewports {
         };
         let device = ctx.device();
         let limits = device.limits();
-        let scale = match output {
-            ViewportOutput::Composited { scale } => scale,
-            ViewportOutput::Direct => 1.,
-        };
         // Downsample huge, zoomed viewports without changing their projection.
-        let scale =
-            scale.min(limits.max_texture_dimension_2d.min(4096) as f32 / rect.w.max(rect.h));
+        let scale = composite_scale
+            .unwrap_or(1.)
+            .min(limits.max_texture_dimension_2d.min(4096) as f32 / rect.w.max(rect.h));
         let size = strand_sampling::resolution(
             (rect.w * scale).round().max(1.) as u32,
             (rect.h * scale).round().max(1.) as u32,
             limits.max_texture_dimension_2d,
-            matches!(output, ViewportOutput::Composited { .. })
+            // Only a compositing quad can downsample a supersampled target.
+            // Direct capture must return exactly the requested dimensions.
+            composite_scale.is_some()
                 && scene
                     .objects
                     .iter()
@@ -366,6 +352,11 @@ impl Viewports {
                 index
             });
             let id = GeometryKey::of(mesh);
+            let ring = mesh.radiance_views();
+            let views = ring.map_or([0; 2], |v| v.offsets());
+            let samples: Option<&[u8]> = ring
+                .map(|v| v.samples())
+                .or_else(|| mesh.radiance().map(bytemuck::cast_slice));
             let normal = mesh.finish().and_then(|f| f.normal_map.as_ref());
             let mat = MaterialKey::of(mesh.texture(), normal);
             match self.materials.entry(mat) {
@@ -375,6 +366,7 @@ impl Viewports {
                 }
             }
             if mesh.positions().len() as u64 * VERTEX_BYTES > limits.max_buffer_size
+                || samples.is_some_and(|s| s.len() as u64 > limits.max_buffer_size)
                 || std::mem::size_of_val(mesh.indices()) as u64 > limits.max_buffer_size
             {
                 return Err(RenderError::GeometryTooLarge);
@@ -387,7 +379,8 @@ impl Viewports {
                         usage,
                     })
                 };
-                let vertices: Vec<[u32; 11]> = mesh
+                let radiance = samples.map(|data| upload(data, wgpu::BufferUsages::VERTEX));
+                let vertices: Vec<[u32; 10]> = mesh
                     .positions()
                     .iter()
                     .enumerate()
@@ -396,12 +389,11 @@ impl Viewports {
                         let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
                         let shade = mesh.occlusion().map_or(1., |s| s[i]);
                         let tint = mesh.colors().map_or([255, 255, 255, 0], |c| c[i]);
-                        let mut row = [0; 11];
+                        let mut row = [0; 10];
                         row[..9]
                             .copy_from_slice(&[x, y, z, u, v, a, b, c, shade].map(f32::to_bits));
                         // Bytes keep their order on either endianness.
                         row[9] = u32::from_ne_bytes(tint);
-                        row[10] = mesh.radiance().map_or(0, |c| u32::from_ne_bytes(c[i]));
                         row
                     })
                     .collect();
@@ -418,6 +410,7 @@ impl Viewports {
                     return Geometry {
                         bounds: Box3::new(mesh),
                         weights: None,
+                        radiance,
                         mesh: mesh.clone(),
                         vertices: old.vertices,
                         indices: old.indices,
@@ -430,6 +423,7 @@ impl Viewports {
                         contents,
                         wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     ),
+                    radiance,
                     weights: mesh.joints().map(|(w, _)| skin::attributes(device, w)),
                     bounds: Box3::new(mesh),
                     indices: upload(
@@ -442,7 +436,11 @@ impl Viewports {
             geo.used = true;
             let blend = mesh.opacity() < 1.;
             if let Some(last) = batches.last_mut().filter(|last| {
-                last.id == id && last.material == mat && last.blend == blend && pose.is_none()
+                last.id == id
+                    && last.views == views
+                    && last.material == mat
+                    && last.blend == blend
+                    && pose.is_none()
             }) {
                 last.count += 1;
             } else {
@@ -452,17 +450,28 @@ impl Viewports {
                     offset: instances.len() as u64 * INSTANCE_BYTES,
                     count: 1,
                     blend,
+                    views,
                     model: object.transform,
                     pose,
                 });
             }
-            let [x, y, z, t] = object.transform.to_cols_array_2d();
+            // The bottom row is always [0,0,0,1]. Store translation in the
+            // three free components, leaving a whole attribute for material data.
+            let [mut x, mut y, mut z, t] = object.transform.to_cols_array_2d();
+            x[3] = t[0];
+            y[3] = t[1];
+            z[3] = t[2];
+            // A negative fraction denotes a single map or no capture.
+            let [fraction, weight] = ring
+                .map_or([if samples.is_some() { -1. } else { -2. }, 0.], |v| {
+                    v.blend()
+                });
             let c = object.color;
             let fields = [
                 x,
                 y,
                 z,
-                t,
+                [fraction, weight, mesh.opacity(), 0.],
                 [
                     c.r,
                     c.g,
@@ -479,11 +488,10 @@ impl Viewports {
                     ]
                 }),
             ];
-            let mut row = [0.0_f32; 31];
+            let mut row = [0.0_f32; 30];
             row[..24].copy_from_slice(fields.as_flattened());
-            row[24] = mesh.opacity();
             let r = mesh.reflectance();
-            row[25..].copy_from_slice(&[
+            row[24..].copy_from_slice(&[
                 r.specular,
                 r.clearcoat,
                 r.coat_roughness,
@@ -610,6 +618,7 @@ impl Viewports {
                 blend,
                 model: xf,
                 pose,
+                ..
             } in &batches
             {
                 let g = &self.meshes[&id];
@@ -673,6 +682,7 @@ impl Viewports {
             blend,
             model,
             pose,
+            views,
         } in batches
         {
             let g = &self.meshes[&id];
@@ -700,8 +710,13 @@ impl Viewports {
             }
             if let Some(i) = pose {
                 pass.set_bind_group(0, &target.poses[i].color, &[]);
-                pass.set_vertex_buffer(2, g.weights.as_ref().expect("bound weights").slice(..));
+                pass.set_vertex_buffer(4, g.weights.as_ref().expect("bound weights").slice(..));
             }
+            // Uncalibrated meshes ignore both inputs. Reuse their vertex
+            // allocation as a valid binding instead of creating a zero map.
+            let samples = g.radiance.as_ref().unwrap_or(&g.vertices);
+            pass.set_vertex_buffer(2, samples.slice(views[0]..));
+            pass.set_vertex_buffer(3, samples.slice(views[1]..));
             pass.set_bind_group(1, &self.materials[&material].group, &[]);
             pass.set_vertex_buffer(0, g.vertices.slice(..));
             pass.set_vertex_buffer(1, target.instances.slice(offset..));

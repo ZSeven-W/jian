@@ -3,8 +3,11 @@
 pub use crate::texture3d::{Texture3d, Wrap3d};
 use crate::{Color, Point2D, Rect};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
+mod bounds;
 mod dual;
 mod fibers;
+mod radiance;
+pub use radiance::RadianceViews;
 mod shadow;
 pub use shadow::stable_shadow_volume;
 mod skin;
@@ -139,6 +142,7 @@ type GpuPose = (Arc<[VertexWeights]>, Arc<[Mat4]>);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh3d {
     gpu_pose: Option<GpuPose>,
+    bounds: (Vec3, Vec3),
     positions: Arc<[[f32; 3]]>,
     indices: Arc<[u32]>,
     uvs: Option<Arc<[[f32; 2]]>>,
@@ -150,6 +154,7 @@ pub struct Mesh3d {
     colors: Option<Arc<[[u8; 4]]>>,
     has_strands: bool,
     radiance: Option<Arc<[[u8; 4]]>>,
+    views: Option<RadianceViews>,
 }
 
 impl Mesh3d {
@@ -167,6 +172,7 @@ impl Mesh3d {
         }
         Ok(Self {
             gpu_pose: None,
+            bounds: bounds::local(&positions),
             positions: positions.into(),
             indices: indices.into(),
             uvs: None,
@@ -178,6 +184,7 @@ impl Mesh3d {
             colors: None,
             has_strands: false,
             radiance: None,
+            views: None,
         })
     }
 
@@ -256,6 +263,11 @@ impl Mesh3d {
     pub fn joints(&self) -> Option<(&[VertexWeights], &[Mat4])> {
         self.gpu_pose.as_ref().map(|(b, p)| (&**b, &**p))
     }
+    /// Local center and half-extents, before any GPU skinning.
+    pub fn local_bounds(&self) -> (Vec3, Vec3) {
+        self.bounds
+    }
+
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
     }
@@ -310,6 +322,7 @@ impl Mesh3d {
         if samples.len() != self.positions.len() {
             return Err("expected one radiance sample per vertex");
         }
+        self.views = None;
         self.radiance = Some(samples.into());
         Ok(self)
     }
@@ -376,6 +389,7 @@ impl Mesh3d {
         {
             return Err("invalid deformed positions");
         }
+        self.bounds = bounds::local(&positions);
         self.positions = positions.into();
         Ok(self)
     }
@@ -513,15 +527,19 @@ impl Scene3d {
             // Picking happens on demand. Preserve rest geometry for the render
             // cache while testing the exact pose drawn by the vertex shader.
             let posed;
-            let positions = if let Some((weights, palette)) = object.mesh.joints() {
+            let mesh = if let Some((weights, palette)) = object.mesh.joints() {
                 let Ok(p) = object.mesh.skinned(weights, palette) else {
                     continue;
                 };
                 posed = p;
-                posed.positions()
+                &posed
             } else {
-                object.mesh.positions()
+                &object.mesh
             };
+            if !bounds::intersects(mesh.local_bounds(), object.transform, start, ray, closest) {
+                continue;
+            }
+            let positions = mesh.positions();
             let vertex = |i: u32| {
                 object
                     .transform
