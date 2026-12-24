@@ -3,6 +3,7 @@
 pub use crate::texture3d::{Texture3d, Wrap3d};
 use crate::{Color, Point2D, Rect};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
+mod dual;
 mod fibers;
 mod shadow;
 pub use shadow::stable_shadow_volume;
@@ -11,13 +12,16 @@ pub use fibers::FiberCoat;
 pub use skin::VertexWeights;
 use std::sync::{Arc, OnceLock};
 
-/// Perspective camera. Angles are in radians. Depth is in WebGPU's 0..1 range.
+/// Perspective or orthographic camera. Angles are in radians. Depth is in WebGPU's 0..1 range.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera3d {
     pub eye: Vec3,
     pub target: Vec3,
     pub up: Vec3,
     pub fov_y: f32,
+    /// Vertical field in world units for a parallel projection.
+    /// None retains the existing perspective field of view.
+    pub orthographic_height: Option<f32>,
     pub near: f32,
     pub far: f32,
 }
@@ -29,6 +33,7 @@ impl Default for Camera3d {
             target: Vec3::ZERO,
             up: Vec3::Y,
             fov_y: 45_f32.to_radians(),
+            orthographic_height: None,
             near: 0.05,
             far: 500.,
         }
@@ -51,9 +56,28 @@ impl Camera3d {
         {
             return None;
         }
-        let vp = Mat4::perspective_rh(self.fov_y, aspect, self.near, self.far)
-            * Mat4::look_at_rh(self.eye, self.target, up);
+        let projection = match self.orthographic_height {
+            None => Mat4::perspective_rh(self.fov_y, aspect, self.near, self.far),
+            Some(height) => {
+                let y = height * 0.5;
+                let x = y * aspect;
+                if !(x.is_finite() && x > 0. && y > 0.) {
+                    return None;
+                }
+                Mat4::orthographic_rh(-x, x, -y, y, self.near, self.far)
+            }
+        };
+        let vp = projection * Mat4::look_at_rh(self.eye, self.target, up);
         vp.is_finite().then_some(vp)
+    }
+
+    /// World-space span of the viewport through a point; use for handles
+    /// and contact radii specified in logical pixels.
+    pub fn vertical_span_at(&self, point: Vec3) -> f32 {
+        self.orthographic_height.unwrap_or_else(|| {
+            let depth = (point - self.eye).dot((self.target - self.eye).normalize_or_zero());
+            2. * (self.fov_y * 0.5).tan() * depth
+        })
     }
 
     /// Project a world-space anchor to a UI position. Does not test occlusion.
@@ -124,6 +148,8 @@ pub struct Mesh3d {
     reflectance: Reflectance3d,
     occlusion: Option<Arc<[f32]>>,
     colors: Option<Arc<[[u8; 4]]>>,
+    has_strands: bool,
+    radiance: Option<Arc<[[u8; 4]]>>,
 }
 
 impl Mesh3d {
@@ -150,6 +176,8 @@ impl Mesh3d {
             reflectance: Reflectance3d::default(),
             occlusion: None,
             colors: None,
+            has_strands: false,
+            radiance: None,
         })
     }
 
@@ -276,6 +304,20 @@ impl Mesh3d {
         self.occlusion.as_deref()
     }
 
+    /// Optional calibrated display RGB and its blend weight at each vertex.
+    /// These values are independent of albedo and never change the geometry.
+    pub fn with_radiance(mut self, samples: Vec<[u8; 4]>) -> Result<Self, &'static str> {
+        if samples.len() != self.positions.len() {
+            return Err("expected one radiance sample per vertex");
+        }
+        self.radiance = Some(samples.into());
+        Ok(self)
+    }
+
+    pub fn radiance(&self) -> Option<&[[u8; 4]]> {
+        self.radiance.as_deref()
+    }
+
     /// Tint every vertex. RGB is display color and multiplies the object's
     /// color. The fourth byte says how far the surface is a coat of strands:
     /// at 0 a normal facing away from the camera is mirrored, as on a sheet
@@ -285,8 +327,14 @@ impl Mesh3d {
         if colors.len() != self.positions.len() {
             return Err("expected one color per vertex");
         }
+        self.has_strands = colors.iter().any(|c| c[3] != 0);
         self.colors = Some(colors.into());
         Ok(self)
+    }
+    /// Cached when authoring the immutable tint stream, so a viewport
+    /// never has to walk all vertices to decide its sampling density.
+    pub fn has_strands(&self) -> bool {
+        self.has_strands
     }
     pub fn colors(&self) -> Option<&[[u8; 4]]> {
         self.colors.as_deref()
@@ -449,8 +497,12 @@ impl Scene3d {
         let p = (point - bounds.origin) / bounds.size;
         let ndc = Point2D::new(2. * p.x - 1., 1. - 2. * p.y);
         let start = inverse.project_point3(ndc.extend(0.));
-        let ray = (start - self.camera.eye).try_normalize()?;
         let forward = (self.camera.target - self.camera.eye).try_normalize()?;
+        let ray = if self.camera.orthographic_height.is_some() {
+            forward
+        } else {
+            (start - self.camera.eye).try_normalize()?
+        };
         let mut closest = (self.camera.far - self.camera.near) / ray.dot(forward);
         let mut hit = None;
         for object in self
@@ -521,6 +573,69 @@ impl Scene3d {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strand_flag_tracks_replacement_and_radiance() {
+        let base = Mesh3d::cube();
+        let n = base.positions().len();
+        assert!(!base.has_strands());
+        let mut tint = vec![[120, 90, 70, 0]; n];
+        tint[n - 1][3] = 255;
+        let m = base
+            .with_colors(tint)
+            .unwrap()
+            .with_radiance(vec![[0; 4]; n])
+            .unwrap();
+        assert!(m.has_strands());
+        assert!(!m
+            .clone()
+            .with_colors(vec![[0; 4]; n])
+            .unwrap()
+            .has_strands());
+        assert!(m.has_strands());
+    }
+
+    #[test]
+    fn calibrated_radiance_keeps_geometry_and_base_colors_intact() {
+        let base = Mesh3d::cube();
+        let n = base.positions().len();
+        assert!(base.clone().with_radiance(vec![[0; 4]; n - 1]).is_err());
+        let samples = vec![[128, 64, 80, 240]; n];
+        let lit = base.clone().with_radiance(samples.clone()).unwrap();
+        assert!(base.radiance().is_none());
+        assert_eq!(lit.radiance().unwrap(), samples.as_slice());
+        assert_eq!(lit.colors(), base.colors());
+        assert!(std::ptr::eq(lit.positions(), base.positions()));
+        assert!(std::ptr::eq(lit.indices(), base.indices()));
+    }
+
+    #[test]
+    fn orthographic_off_axis_picking_and_scale_match_at_every_depth() {
+        let mut scene = Scene3d::default();
+        scene.camera.orthographic_height = Some(6.);
+        let rect = Rect::xywh(17., 23., 600., 300.);
+        let screen = Point2D::new(417., 123.);
+        for z in [-15., -2., 1.] {
+            let p = Vec3::new(2., 1., z);
+            assert!(scene.camera.project(rect, p).unwrap().distance(screen) < 0.001);
+            assert_eq!(scene.camera.vertical_span_at(p), 6.);
+            scene.objects.push(Object3d::cuboid(
+                scene.objects.len() as u64,
+                p,
+                Vec3::splat(0.4),
+                Color::RED,
+            ));
+            assert_eq!(
+                scene.pick(rect, screen).unwrap().id,
+                scene.objects.len() as u64 - 1
+            );
+        }
+        assert!(scene.pick(rect, screen + Point2D::new(12., 0.)).is_none());
+        for h in [0., -0.1, f32::NAN, f32::INFINITY] {
+            scene.camera.orthographic_height = Some(h);
+            assert!(scene.camera.view_projection(2.).is_none());
+        }
+    }
 
     #[test]
     fn reject_malformed_geometry_and_cameras() {
