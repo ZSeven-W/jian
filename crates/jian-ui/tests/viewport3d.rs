@@ -411,3 +411,23 @@ fn glossy_strands_keep_their_color_at_normal_incidence() {
         .count();
     assert_eq!(dark, 0, "unexpected dark pixels on the lit swatch");
 }
+
+#[test]
+fn direct_capture_keeps_the_requested_extent_with_strand_weights() {
+    let (w, h) = (129, 97);
+    let mut host = WgpuWindowHost::new_offscreen(w, h, 1.).unwrap();
+    let mut view = scene(Color::RED);
+    let base = view.objects[0].mesh.clone();
+    let mut tint = vec![[255, 255, 255, 0]; base.positions().len()];
+    tint[0][3] = 1;
+    let coated = base.clone().with_colors(tint).unwrap();
+    // Switch sampling conditions on the same readback target, including
+    // the row-padding path. Even one weighted vertex opts into strands.
+    for mesh in [base.clone(), coated, base] {
+        view.objects[0].mesh = mesh;
+        let pixels = host.render_viewport_rgba8(&view).unwrap();
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        let center = (((h / 2) * w + w / 2) * 4) as usize;
+        assert!(pixels[center] > pixels[center + 2]);
+    }
+}

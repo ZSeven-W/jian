@@ -227,6 +227,13 @@ impl Target {
     }
 }
 
+/// Only the composed path has a final image quad to downsample a larger target.
+#[derive(Clone, Copy)]
+pub(crate) enum ViewportOutput {
+    Composited { scale: f32 },
+    Direct,
+}
+
 impl Viewports {
     pub(crate) fn first_target(&self) -> &OffscreenTarget {
         &self.targets[0].frame
@@ -277,7 +284,7 @@ impl Viewports {
         encoder: &mut wgpu::CommandEncoder,
         cache: &mut GpuImageCache,
         rect: RectF,
-        scale: f32,
+        output: ViewportOutput,
         scene: &Scene3d,
     ) -> Result<Option<ImageQuadPrimitive>, RenderError> {
         if scene.objects.is_empty()
@@ -291,6 +298,10 @@ impl Viewports {
         };
         let device = ctx.device();
         let limits = device.limits();
+        let scale = match output {
+            ViewportOutput::Composited { scale } => scale,
+            ViewportOutput::Direct => 1.,
+        };
         // Downsample huge, zoomed viewports without changing their projection.
         let scale =
             scale.min(limits.max_texture_dimension_2d.min(4096) as f32 / rect.w.max(rect.h));
@@ -298,10 +309,11 @@ impl Viewports {
             (rect.w * scale).round().max(1.) as u32,
             (rect.h * scale).round().max(1.) as u32,
             limits.max_texture_dimension_2d,
-            scene
-                .objects
-                .iter()
-                .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine()),
+            matches!(output, ViewportOutput::Composited { .. })
+                && scene
+                    .objects
+                    .iter()
+                    .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine()),
         );
         if scene.objects.len() as u64 > limits.max_buffer_size / INSTANCE_BYTES {
             return Err(RenderError::GeometryTooLarge);
