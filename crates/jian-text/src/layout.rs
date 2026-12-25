@@ -13,7 +13,10 @@ use parley::{
     LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty, WhiteSpaceCollapse,
 };
 
-use crate::font_stack::{concrete_family_candidates, parse_font_family_stack, FontFamilyItem};
+use crate::emoji::emoji_ranges;
+use crate::font_stack::{
+    concrete_family_candidates, parse_font_family_stack, system_fallback_families, FontFamilyItem,
+};
 use crate::font_system::{FontFaceRef, FontSystem};
 
 /// Horizontal text alignment within the layout width.
@@ -223,9 +226,9 @@ impl TextShaper {
         ));
         builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
         builder.push_default(StyleProperty::FontSize(default_size));
-        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
-            Cow::Borrowed(default_fallback_family()),
-        )));
+        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(
+            with_system_fallback(default_fallback_family().to_owned()),
+        ))));
 
         if spec.line_height.is_finite() && spec.line_height > 0.0 {
             builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
@@ -234,6 +237,14 @@ impl TextShaper {
         } else {
             builder.push_default(StyleProperty::LineHeight(LineHeight::NORMAL));
         }
+
+        // The system fallback fonts include plain versions of many emoji, which
+        // would win over the color emoji font.
+        let emoji = if system_fallback_families().is_empty() {
+            Vec::new()
+        } else {
+            emoji_ranges(&full_text)
+        };
 
         for ((run, range), family_source) in spec.runs.iter().zip(ranges).zip(family_stacks.iter())
         {
@@ -259,9 +270,23 @@ impl TextShaper {
 
             if let Some(stack) = family_source.as_deref() {
                 builder.push(
-                    StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(stack))),
+                    StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(
+                        with_system_fallback(stack.to_owned()),
+                    ))),
                     range.clone(),
                 );
+            }
+            let stack = family_source
+                .as_deref()
+                .unwrap_or(default_fallback_family());
+            for emoji in &emoji {
+                let part = emoji.start.max(range.start)..emoji.end.min(range.end);
+                if !part.is_empty() {
+                    builder.push(
+                        StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(stack))),
+                        part,
+                    );
+                }
             }
 
             if run.letter_spacing.is_finite() && run.letter_spacing != 0.0 {
@@ -444,6 +469,15 @@ pub(crate) fn build_parley_family_source(stack: Option<&str>) -> Option<String> 
         parts.push("sans-serif".to_string());
     }
     Some(parts.join(", "))
+}
+
+fn with_system_fallback(mut stack: String) -> String {
+    for family in system_fallback_families() {
+        stack.push_str(", \"");
+        stack.push_str(family);
+        stack.push('"');
+    }
+    stack
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
