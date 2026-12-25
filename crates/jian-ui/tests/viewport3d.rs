@@ -355,3 +355,79 @@ fn vertex_colors_tint_the_object_and_strands_keep_the_light_of_their_root() {
     let strand = center(Color::WHITE, [255; 4], away);
     assert!(strand[0] > sheet[0] + 40, "{sheet:?} {strand:?}");
 }
+
+#[test]
+fn glossy_strands_keep_their_color_at_normal_incidence() {
+    struct Swatch;
+    impl Render for Swatch {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mesh = Mesh3d::new(
+                vec![[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]],
+                vec![0, 1, 2, 0, 2, 3],
+            )
+            .unwrap()
+            .with_normals(vec![[0., 0., 1.]; 4])
+            .unwrap()
+            .with_colors(vec![[200, 124, 100, 255]; 4])
+            .unwrap()
+            .with_finish(Finish3d {
+                opacity: 1.,
+                metallic: 0.,
+                roughness: 0.23,
+                emission: 0.,
+                normal_scale: 0.,
+                normal_map: None,
+            })
+            .unwrap();
+            viewport_3d(Scene3d {
+                camera: Camera3d {
+                    fov_y: 8.3_f32.to_radians(),
+                    ..Default::default()
+                },
+                objects: vec![Object3d::new(1, mesh, Mat4::IDENTITY, Color::WHITE)],
+                softbox: true,
+                ambient: 0.52,
+                light_direction: Vec3::new(-0.4, 0.5, 1.),
+                ..Default::default()
+            })
+            .size(128.)
+        }
+    }
+    // The strand normal follows the view across this entire swatch.
+    // Check the whole interior since round-off varies from pixel to pixel.
+    let mut host = WgpuWindowHost::new_offscreen(128, 128, 1.).unwrap();
+    let root = host.new_entity(|_| Swatch);
+    host.mount_root_view(&root);
+    let (_, pixels) = host.render_offscreen_rgba8().unwrap();
+    let (pixels, trailing) = pixels.as_chunks::<4>();
+    assert!(trailing.is_empty());
+    assert_eq!(pixels.len(), 128 * 128);
+    let dark = pixels
+        .iter()
+        .enumerate()
+        .filter(|(i, rgba)| {
+            (8..120).contains(&(i % 128)) && (8..120).contains(&(i / 128)) && rgba[0] < 90
+        })
+        .count();
+    assert_eq!(dark, 0, "unexpected dark pixels on the lit swatch");
+}
+
+#[test]
+fn direct_capture_keeps_the_requested_extent_with_strand_weights() {
+    let (w, h) = (129, 97);
+    let mut host = WgpuWindowHost::new_offscreen(w, h, 1.).unwrap();
+    let mut view = scene(Color::RED);
+    let base = view.objects[0].mesh.clone();
+    let mut tint = vec![[255, 255, 255, 0]; base.positions().len()];
+    tint[0][3] = 1;
+    let coated = base.clone().with_colors(tint).unwrap();
+    // Switch sampling conditions on the same readback target, including
+    // the row-padding path. Even one weighted vertex opts into strands.
+    for mesh in [base.clone(), coated, base] {
+        view.objects[0].mesh = mesh;
+        let pixels = host.render_viewport_rgba8(&view).unwrap();
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        let center = (((h / 2) * w + w / 2) * 4) as usize;
+        assert!(pixels[center] > pixels[center + 2]);
+    }
+}
