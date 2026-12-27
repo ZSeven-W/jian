@@ -59,7 +59,14 @@ fn segments_have_independent_hit_targets_and_keyboard_selection() {
     assert!(cx.click(last.origin.x + 2., last.origin.y + 2.));
     assert_eq!(cx.read_entity(&view, |s| s.selected), [0, 2]);
     let snap = cx.render_frame().unwrap();
-    assert_eq!(snap.a11y_tree.nodes.iter().filter(|(_,node)|node.role()==Role::RadioButton && node.value()==Some("selected")).count(),2);
+    assert_eq!(snap.bounds("output:3D").unwrap(), last);
+    let selected = snap
+        .a11y_tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::RadioButton && node.value() == Some("selected"))
+        .count();
+    assert_eq!(selected, 2);
     assert!(cx.key_down("arrowright", Modifiers::empty()));
     assert_eq!(cx.read_entity(&view, |s| s.selected), [0, 0]);
     cx.render_frame().unwrap();

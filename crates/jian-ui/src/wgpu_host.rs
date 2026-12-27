@@ -107,10 +107,17 @@ impl WgpuWindowHost {
         let size = PhysicalSize::new(physical_width.max(1), physical_height.max(1));
         let logical_w = size.width as f32 / clamped_scale;
         let logical_h = size.height as f32 / clamped_scale;
+        let window = Window::new(logical_w, logical_h, clamped_scale);
+        let painter = PainterSceneAdapter::with_shared_text_engine(
+            size.width,
+            size.height,
+            clamped_scale,
+            Arc::clone(window.text_engine()),
+        );
         Self {
             app: App::new(),
-            window: Window::new(logical_w, logical_h, clamped_scale),
-            painter: PainterSceneAdapter::new(size.width, size.height, clamped_scale),
+            window,
+            painter,
             physical_size: size,
             scale_factor: clamped_scale,
             clear_color: Color::rgb_u8(15, 20, 30),
@@ -401,8 +408,12 @@ impl WgpuWindowHost {
             .resize(size.width as f32 / scale, size.height as f32 / scale, scale);
         if (self.painter.dpi_scale() - scale).abs() > f32::EPSILON {
             let text_engine = Arc::clone(self.painter.text_engine());
-            self.painter = PainterSceneAdapter::new(size.width, size.height, scale)
-                .with_text_engine(text_engine);
+            self.painter = PainterSceneAdapter::with_shared_text_engine(
+                size.width,
+                size.height,
+                scale,
+                text_engine,
+            );
         } else {
             self.painter.resize(size.width, size.height);
         }

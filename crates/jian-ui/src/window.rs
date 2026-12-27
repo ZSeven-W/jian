@@ -1,9 +1,12 @@
 //! `Window`, `Hitbox`, `defer_draw` Portal stack, input/action dispatch, and
 //! `jian-a11y` (`accesskit::TreeUpdate`) emission.
 
+use jian_render::JianTextEngine;
 use std::any::TypeId;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use jian_a11y::accesskit::{Role, TreeUpdate};
 use jian_a11y::{A11yPreferences, LiveAnnounceQueue};
@@ -172,6 +175,7 @@ pub struct Window {
     pub(crate) viewport_height: f32,
     scale_factor: f32,
     root_view: Option<AnyView>,
+    text_engine: OnceCell<Arc<JianTextEngine>>,
     layout_tree: TaffyLayoutTree,
     element_bounds: HashMap<ElementId, Rect>,
 
@@ -230,6 +234,7 @@ impl Window {
             viewport_height: height.max(1.0),
             scale_factor: scale_factor.max(0.25),
             root_view: None,
+            text_engine: OnceCell::new(),
             layout_tree: TaffyLayoutTree::new(),
             element_bounds: HashMap::new(),
             next_hitbox_id: 1,
@@ -301,6 +306,14 @@ impl Window {
 
     pub fn root_view(&self) -> Option<&AnyView> {
         self.root_view.as_ref()
+    }
+
+    /// The per-window font and measurement cache. Plain windows that never
+    /// request text metrics do not initialize fonts. The default renderer
+    /// reuses this engine, including across display scale changes.
+    pub fn text_engine(&self) -> &Arc<JianTextEngine> {
+        self.text_engine
+            .get_or_init(|| Arc::new(JianTextEngine::new()))
     }
 
     pub fn new_focus_handle(&self) -> FocusHandle {

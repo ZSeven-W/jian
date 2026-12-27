@@ -28,6 +28,7 @@ pub struct TextElement {
     italic: bool,
     line_height_multiplier: f32,
     truncate_overflow: bool,
+    measured_width: bool,
     id: Option<ElementId>,
 }
 
@@ -42,6 +43,7 @@ impl TextElement {
             italic: false,
             line_height_multiplier: 1.35,
             truncate_overflow: true,
+            measured_width: false,
             id: None,
         }
     }
@@ -86,7 +88,31 @@ impl TextElement {
         self
     }
 
-    fn estimate_size(&self) -> (f32, f32) {
+    /// Size a single-line label using the window's cached, shaped text width.
+    /// Useful for centered icons and translated labels with combining marks.
+    /// The default remains the inexpensive estimate for general text.
+    pub fn measured(mut self) -> Self {
+        self.measured_width = true;
+        self
+    }
+
+    /// Width in logical pixels at the configured family, weight and size.
+    pub fn natural_width(&self, window: &Window) -> f32 {
+        let width = window.text_engine().measure_text_family_styled(
+            &self.content,
+            self.font_size,
+            &self.font_family,
+            self.font_weight,
+            self.italic,
+        );
+        if width.is_finite() && width > 0. {
+            width.ceil()
+        } else {
+            self.estimate_width()
+        }
+    }
+
+    fn estimate_width(&self) -> f32 {
         let mut w = 0.0f32;
         for ch in self.content.chars() {
             w += if ch.is_ascii() {
@@ -102,8 +128,7 @@ impl TextElement {
         if self.font_weight >= 600 {
             w *= 1.04;
         }
-        let h = (self.font_size * self.line_height_multiplier).ceil();
-        (w.ceil().max(1.0), h.max(1.0))
+        w.ceil().max(1.0)
     }
 }
 
@@ -174,7 +199,14 @@ impl Element for TextElement {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, f32) {
-        let (w, h) = self.estimate_size();
+        let w = if self.measured_width {
+            self.natural_width(window)
+        } else {
+            self.estimate_width()
+        };
+        let h = (self.font_size * self.line_height_multiplier)
+            .ceil()
+            .max(1.0);
         let style = taffy::Style {
             size: taffy::Size {
                 width: taffy::Dimension::Length(w),

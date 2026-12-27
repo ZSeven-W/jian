@@ -189,6 +189,7 @@ impl RenderOnce for SegmentedControl {
                 })
                 .child(
                     text(item.label)
+                        .measured()
                         .size(density.font_size())
                         .weight(550)
                         .color(ink),

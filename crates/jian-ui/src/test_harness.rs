@@ -80,10 +80,11 @@ impl TestAppContext {
     /// a deterministic [`FrameSnapshot`].
     pub fn render_frame(&mut self) -> UiResult<FrameSnapshot> {
         let (w, h) = self.window.viewport_size();
-        let mut adapter = PainterSceneAdapter::new(
+        let mut adapter = PainterSceneAdapter::with_shared_text_engine(
             w.round().max(1.0) as u32,
             h.round().max(1.0) as u32,
             self.window.scale_factor(),
+            self.window.text_engine().clone(),
         );
         let deferred_portal_count = self.window.render_root_view(&mut self.app, &mut adapter)?;
         Ok(FrameSnapshot {
@@ -177,7 +178,12 @@ impl TestAppContext {
         let (w, h) = self.window.viewport_size();
         let width = w.round().max(1.0) as u32;
         let height = h.round().max(1.0) as u32;
-        let mut adapter = PainterSceneAdapter::new(width, height, self.window.scale_factor());
+        let mut adapter = PainterSceneAdapter::with_shared_text_engine(
+            width,
+            height,
+            self.window.scale_factor(),
+            self.window.text_engine().clone(),
+        );
         adapter.set_clear_color(clear_color);
 
         let deferred_portal_count = self.window.render_root_view(&mut self.app, &mut adapter)?;
