@@ -248,6 +248,14 @@ impl WgpuWindowHost {
             .map(|ctx| ctx.adapter().get_info().backend)
     }
 
+    /// Actual multisampling of the offscreen color target, after device negotiation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn offscreen_sample_count(&self) -> Option<u32> {
+        self.offscreen_target
+            .as_ref()
+            .map(OffscreenTarget::sample_count)
+    }
+
     pub fn is_gpu_ready(&self) -> bool {
         self.gpu.is_some() && self.renderer.is_some()
     }
