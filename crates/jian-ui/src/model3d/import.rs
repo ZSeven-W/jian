@@ -198,6 +198,14 @@ impl Model3d {
                         Semantic::Positions | Semantic::Normals => {
                             dim == Dim::Vec3 && kind == Ty::F32
                         }
+                        Semantic::Colors(_) => {
+                            matches!(dim, Dim::Vec3 | Dim::Vec4)
+                                && match kind {
+                                    Ty::F32 => !accessor.normalized(),
+                                    Ty::U8 | Ty::U16 => accessor.normalized(),
+                                    _ => false,
+                                }
+                        }
                         Semantic::Joints(_) => dim == Dim::Vec4 && matches!(kind, Ty::U8 | Ty::U16),
                         Semantic::Weights(_) => {
                             dim == Dim::Vec4 && matches!(kind, Ty::U8 | Ty::U16 | Ty::F32)
@@ -219,6 +227,11 @@ impl Model3d {
                     return Err("expected XYZ float positions".into());
                 }
                 let count = pos.count();
+                if p.get(&Semantic::Colors(0))
+                    .is_some_and(|a| a.count() != count)
+                {
+                    return Err("vertex color count mismatch".into());
+                }
                 let index_count = p.indices().map_or(count, |a| a.count());
                 remaining = remaining
                     .checked_sub(count * 64 + index_count * 4)
@@ -244,6 +257,18 @@ impl Model3d {
                         1.055 * x.powf(1. / 2.4) - 0.055
                     }
                 };
+                if let Some(colors) = reader.read_colors(0) {
+                    // glTF vertex RGB is linear, while the vertex-tint stream
+                    // stores display RGB. Its fourth byte controls strands, not
+                    // glTF alpha. Never pass opaque alpha through as fur.
+                    let channel = |v: f32| (255.0 * encode(v.clamp(0.0, 1.0))).round() as u8;
+                    mesh = mesh.with_colors(
+                        colors
+                            .into_rgb_f32()
+                            .map(|[r, g, b]| [channel(r), channel(g), channel(b), 0])
+                            .collect(),
+                    )?;
+                }
                 let color = Color {
                     r: encode(r),
                     g: encode(g),

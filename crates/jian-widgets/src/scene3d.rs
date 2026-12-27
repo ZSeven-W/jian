@@ -6,6 +6,7 @@ pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
 mod bounds;
 mod dual;
 mod fibers;
+mod loft;
 mod radiance;
 pub use radiance::RadianceViews;
 mod shadow;
