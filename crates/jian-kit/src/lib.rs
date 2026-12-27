@@ -32,6 +32,7 @@ pub mod navigation;
 pub mod overlays;
 pub mod paint_bridge;
 pub mod pickers;
+mod segmented_control;
 pub mod stepper;
 pub mod text_inputs;
 pub mod theme;
