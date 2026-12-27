@@ -100,3 +100,26 @@ fn bundled_only_keeps_its_frozen_fallback_behaviour() {
             .all(|id| *id == 0)
     );
 }
+
+#[test]
+fn font_snapshot_preserves_fallback_but_isolates_local_registration() {
+    let mut original = FontSystem::bundled_with_registered_fallback();
+    assert!(!original.covers_text("abc"));
+    let mut rendering = original.clone();
+    rendering
+        .register_font_bytes_with_family(ROBOTO.to_vec(), Some("JianSnapshotFace"))
+        .expect("register local face");
+    assert!(rendering.has_family("JianSnapshotFace"));
+    assert!(rendering.covers_text("abc"));
+    assert!(!original.has_family("JianSnapshotFace"));
+    assert!(!original.covers_text("abc"));
+    let mut measuring = rendering.clone();
+    assert!(measuring.has_family("JianSnapshotFace"));
+    let rendered = shaped_glyph_ids(&mut rendering, "abc", "Unknown family");
+    assert!(rendered.iter().all(|id| *id != 0));
+    assert_eq!(rendered.len(), 3);
+    assert_eq!(
+        shaped_glyph_ids(&mut measuring, "abc", "Unknown family"),
+        rendered
+    );
+}

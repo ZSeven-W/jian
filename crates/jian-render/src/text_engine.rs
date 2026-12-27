@@ -57,25 +57,25 @@ pub struct JianTextEngine {
 impl JianTextEngine {
     /// Create a `JianTextEngine` backed by host system fonts + registered bundled fonts.
     pub fn new() -> Self {
-        Self::from_font_systems(FontSystem::new(), FontSystem::new())
+        Self::from_font_system(FontSystem::new())
     }
 
     /// Create a deterministic `JianTextEngine` using only registered bundled/imported fonts.
     pub fn bundled_only() -> Self {
-        Self::from_font_systems(FontSystem::bundled_only(), FontSystem::bundled_only())
+        Self::from_font_system(FontSystem::bundled_only())
     }
 
     /// Bundled/imported fonts only, with every registered family backing the
     /// generic fallbacks (see [`FontSystem::bundled_with_registered_fallback`]),
     /// for hosts without platform font fallback such as the web build.
     pub fn bundled_with_registered_fallback() -> Self {
-        Self::from_font_systems(
-            FontSystem::bundled_with_registered_fallback(),
-            FontSystem::bundled_with_registered_fallback(),
-        )
+        Self::from_font_system(FontSystem::bundled_with_registered_fallback())
     }
 
-    fn from_font_systems(render_fs: FontSystem, measure_fs: FontSystem) -> Self {
+    fn from_font_system(render_fs: FontSystem) -> Self {
+        // Shaping and measurement each need mutable state, but a second
+        // platform font scan during window startup is unnecessary.
+        let measure_fs = render_fs.clone();
         let font_gen = jian_text::font_generation();
         Self {
             inner: Mutex::new(TextEngineInner {
