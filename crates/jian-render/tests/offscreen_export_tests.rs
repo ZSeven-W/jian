@@ -610,3 +610,35 @@ fn solid_runs_preserve_order_clips_and_readback() {
         assert!(frame[..] == expected[..], "a live capture was overwritten");
     }
 }
+
+#[test]
+fn initial_solid_fill_respects_clipping_transparency_and_draw_order() {
+    let _guard = lock_gpu();
+    let mut renderer = OffscreenRenderer::new_headless().expect("gpu");
+    let cfg = OffscreenConfig::new(64, 64);
+    let full = WRect::xywh(0., 0., 64., 64.);
+    let red = WColor::rgb_u8(255, 0, 0);
+    let green = WColor::rgb_u8(0, 255, 0);
+    let frame = renderer
+        .render_painter(&cfg, |p| {
+            p.save();
+            p.clip_rect(full);
+            p.fill_rect(full, red);
+            p.restore();
+            p.save();
+            p.clip_rect(WRect::xywh(32., 0., 32., 64.));
+            p.fill_rect(full, green);
+            p.restore();
+        })
+        .unwrap();
+    assert_eq!(frame.pixel(0, 0), [255, 0, 0, 255]);
+    assert_eq!(frame.pixel(63, 63), [0, 255, 0, 255]);
+    let frame = renderer
+        .render_painter(&cfg, |p| {
+            p.fill_rect(full, WColor::rgba_u8(255, 0, 0, 0.5));
+            p.fill_round_rect(full, 15., green);
+        })
+        .unwrap();
+    assert!(frame.pixel(0, 0)[3].abs_diff(128) <= 1);
+    assert_eq!(frame.pixel(25, 25), [0, 255, 0, 255]);
+}

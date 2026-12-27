@@ -621,3 +621,32 @@ pub(crate) fn push_solid_rects(
     }
     pending.push(PendingDraw::SdfQuads(instances.collect()));
 }
+
+/// An initial opaque, square-cornered fill that covers the attachment can be
+/// folded into its load operation. Never fold a partial or transformed clip.
+pub(crate) fn initial_fill(
+    quad: &SdfQuadPrimitive,
+    size: (u32, u32),
+    transform: Affine2D,
+    clip: Option<(Affine2D, RectF, CornerRadii)>,
+) -> Option<Color4> {
+    let QuadFill::Solid(color) = quad.fill else {
+        return None;
+    };
+    let full = RectF::new(0., 0., size.0 as f32, size.1 as f32);
+    if transform != Affine2D::IDENTITY
+        || quad.rect != full
+        || !quad.radii.is_zero()
+        || quad.stroke_width != 0.
+        || quad.opacity != 1.
+        || color.a != 1.
+    {
+        return None;
+    }
+    if let Some((xf, rect, radii)) = clip {
+        if xf != Affine2D::IDENTITY || rect != full || !radii.is_zero() {
+            return None;
+        }
+    }
+    Some(color)
+}

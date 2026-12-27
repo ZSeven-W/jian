@@ -339,6 +339,22 @@ impl GpuRenderer {
                     }
                 }
                 SceneOp::SdfQuad(quad) => {
+                    if self.pending_root_clear.is_some()
+                        && layer_stack.is_empty()
+                        && pending.is_empty()
+                        && stencil_stack.is_empty()
+                    {
+                        if let Some(color) = crate::renderer_prep::initial_fill(
+                            quad,
+                            (vw, vh),
+                            cur_transform,
+                            analytic_clip,
+                        ) {
+                            self.pending_root_clear = Some(color);
+                            root_is_opaque = true;
+                            continue;
+                        }
+                    }
                     let inst = self.prepare_sdf_quad(
                         ctx,
                         &mut encoder,
