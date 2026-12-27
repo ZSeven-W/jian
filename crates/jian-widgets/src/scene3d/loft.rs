@@ -74,7 +74,7 @@ mod tests {
         assert_eq!(m.indices().len(), 3 * 16 * 6);
         let normals = m.normals().unwrap();
         let at = |i: u32| Vec3::from(m.positions()[i as usize]);
-        for f in m.indices().chunks_exact(3) {
+        for f in m.indices().as_chunks::<3>().0 {
             let n = (at(f[1]) - at(f[0])).cross(at(f[2]) - at(f[0]));
             let facing = f
                 .iter()
