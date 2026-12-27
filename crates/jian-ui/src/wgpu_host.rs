@@ -728,13 +728,7 @@ impl WgpuWindowHost {
             .as_ref()
             .ok_or(WgpuHostError::OffscreenNotInitialized)?;
 
-        renderer.render_to_offscreen(ctx, target, &scene)?;
-        let encoder =
-            ctx.device()
-                .create_command_encoder(&jian_gpu::wgpu::CommandEncoderDescriptor {
-                    label: Some("jian-capture"),
-                });
-        let rgba8 = target.submit_and_readback(ctx, encoder)?;
+        let rgba8 = renderer.capture_offscreen(ctx, target, &scene)?;
         Ok((report, rgba8))
     }
 }

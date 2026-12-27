@@ -561,3 +561,52 @@ fn painter_adapter_with_shared_text_engine_reuses_exact_arc() {
     let adapter = PainterSceneAdapter::with_shared_text_engine(128, 64, 2.0, Arc::clone(&shared));
     assert!(Arc::ptr_eq(&shared, adapter.text_engine()));
 }
+
+#[test]
+fn solid_runs_preserve_order_clips_and_readback() {
+    let _guard = lock_gpu();
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).expect("gpu");
+    let mut renderer = GpuRenderer::new(&ctx);
+    let mut scene = jian_render::PainterSceneAdapter::new(128, 96, 1.);
+    let items = [
+        (WRect::xywh(2., 3., 49., 27.), 4.),
+        (WRect::xywh(14., 8., 52., 57.), 10.),
+        (WRect::xywh(6., 5., 25., 40.), 0.),
+    ];
+    let paint = |p: &mut jian_render::PainterSceneAdapter, batch: bool| {
+        let ink = WColor::rgba_u8(250, 50, 20, 0.55);
+        p.set_clear_color(WColor::BLACK);
+        p.begin_frame();
+        p.fill_rect(WRect::xywh(2., 3., 45., 40.), WColor::WHITE);
+        p.save();
+        p.translate(jian_widgets::Point2D::new(14., 10.));
+        p.clip_round_rect(WRect::xywh(8., 7., 52., 48.), 6.);
+        if batch {
+            p.fill_round_rects(&[], ink);
+            p.fill_round_rects(&items, ink);
+        } else {
+            for (rect, radius) in items {
+                p.fill_round_rect(rect, radius, ink);
+            }
+        }
+        p.restore();
+        p.fill_round_rects(&[(WRect::xywh(20., 20., 6., 6.), 1.)], WColor::BLACK);
+        p.end_frame();
+        p.take_scene()
+    };
+    let plain = paint(&mut scene, false);
+    let grouped = paint(&mut scene, true);
+    assert!(grouped.ops().len() < plain.ops().len());
+    for width in [128, 129] {
+        let target = OffscreenTarget::new(&ctx, width, 96).unwrap();
+        renderer.render_to_offscreen(&ctx, &target, &plain).unwrap();
+        let expected = target.readback_rgba8(&ctx).unwrap();
+        let frame = renderer.capture_offscreen(&ctx, &target, &grouped).unwrap();
+        assert!(frame[..] == expected[..]);
+        let next = renderer
+            .capture_offscreen(&ctx, &target, &RenderScene::new(Color4::WHITE))
+            .unwrap();
+        assert!(next[..] != frame[..]);
+        assert!(frame[..] == expected[..], "a live capture was overwritten");
+    }
+}

@@ -243,9 +243,9 @@ impl GpuRenderer {
         )
     }
 
-    /// Render `scene` onto an arbitrary swapchain or offscreen target.
+    // Keep the normal frame and readback paths on a single encoding path.
     #[allow(clippy::too_many_arguments)]
-    pub fn render_to_views(
+    fn render_with_submit<T>(
         &mut self,
         ctx: &GpuContext,
         root_color_texture: &wgpu::Texture,
@@ -257,7 +257,8 @@ impl GpuRenderer {
         format: wgpu::TextureFormat,
         sample_count: u32,
         scene: &RenderScene,
-    ) -> Result<(), RenderError> {
+        submit: impl FnOnce(wgpu::CommandEncoder) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
         assert_non_srgb_format(format)?;
         self.sync_epoch(ctx);
         self.render_pending_layers(ctx, scene)?;
@@ -356,6 +357,16 @@ impl GpuRenderer {
                         stencil_stack.len() as u32,
                     )?;
                     push_sdf_quad_cmd(&mut pending, inst);
+                    dirty.mark_full();
+                }
+                SceneOp::SolidRects { items, color } => {
+                    let ids = [
+                        self.transform_table.push(cur_transform),
+                        self.push_analytic_clip(analytic_clip),
+                        u32::from(!stencil_stack.is_empty()),
+                        stencil_stack.len() as u32,
+                    ];
+                    crate::renderer_prep::push_solid_rects(&mut pending, items, *color, ids);
                     dirty.mark_full();
                 }
                 SceneOp::AnalyticShadow(shadow) => {
@@ -769,9 +780,9 @@ impl GpuRenderer {
             self.transient_pool.release(layer.texture);
         }
 
-        queue.submit(Some(encoder.finish()));
+        let submitted = submit(encoder);
         self.viewports.end_frame(&mut self.image_cache);
         self.transient_pool.end_frame();
-        Ok(())
+        submitted
     }
 }

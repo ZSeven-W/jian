@@ -247,6 +247,17 @@ impl Painter for PainterSceneAdapter {
         self.fill_round_rect_per_corner(rect, [radius; 4], color);
     }
 
+    fn fill_round_rects(&mut self, items: &[(Rect, f32)], color: Color) {
+        match items {
+            [] => {}
+            &[(rect, radius)] => self.fill_round_rect(rect, radius, color),
+            _ => self.scene.push(SceneOp::SolidRects {
+                items: Arc::from(items),
+                color: Color4::from_widget_color(color),
+            }),
+        }
+    }
+
     fn stroke_round_rect(&mut self, rect: Rect, radius: f32, color: Color, width: f32) {
         self.stroke_round_rect_per_corner(rect, [radius; 4], color, width);
     }
