@@ -22,7 +22,7 @@ impl Dual {
         Some(Self { real, dual })
     }
 
-    fn blend(w: &VertexWeights, joints: &[Self]) -> Result<Self, &'static str> {
+    fn blend(w: &VertexWeights, joints: &[Option<Self>]) -> Result<Option<Self>, &'static str> {
         let mut real = Quat::IDENTITY * 0.;
         let mut dual = real;
         let mut reference: Option<Quat> = None;
@@ -34,7 +34,11 @@ impl Dual {
             if weight == 0. {
                 continue;
             }
-            let q = joints.get(idx as usize).ok_or("unknown joint")?;
+            let Some(q) = joints.get(idx as usize).ok_or("unknown joint")? else {
+                // Only a nonzero influence requires the affine path. The
+                // fallback validates the complete binding before applying it.
+                return Ok(None);
+            };
             let axis = reference.get_or_insert(q.real);
             // Antipodal quaternions describe the same orientation. Flip both
             // halves together so a twist through 180 degrees stays continuous.
@@ -56,10 +60,10 @@ impl Dual {
         }
         // The component parallel to real only changes the discarded scalar
         // of dual * conjugate(real), so it need not be projected out.
-        Ok(Self {
+        Ok(Some(Self {
             real: real / len,
             dual: dual / len,
-        })
+        }))
     }
 
     fn point(self, p: Vec3) -> Vec3 {
@@ -71,7 +75,8 @@ impl Dual {
 impl Mesh3d {
     /// Blend rigid joint transformations using dual quaternions. The matrix
     /// maps mesh-local vertices into the space of the supplied joint palette.
-    /// For scale, reflection or shear use the ordinary affine skinning path.
+    /// A vertex influenced by scale, reflection or shear uses the ordinary
+    /// affine path. Other vertices retain their rigid blend, even on a mixed rig.
     pub fn skinned_preserving_volume(
         &self,
         bindings: &[VertexWeights],
@@ -90,17 +95,40 @@ impl Mesh3d {
         if !inv.is_finite() {
             return Err("invalid inverse bind frame");
         }
-        let joints: Option<Vec<_>> = palette.iter().copied().map(Dual::rigid).collect();
-        let Some(joints) = joints else {
-            let local: Vec<_> = palette.iter().map(|m| inv * *m * mesh_to_bind).collect();
-            return self.skinned(bindings, &local);
-        };
+        let joints: Vec<_> = palette.iter().copied().map(Dual::rigid).collect();
+        let mut local = None;
         let to_bind = Mat3::from_mat4(inv).transpose();
         let to_mesh = Mat3::from_mat4(mesh_to_bind).transpose();
         let mut out = Vec::with_capacity(bindings.len());
         let mut turned = self.normals().map(|_| Vec::with_capacity(bindings.len()));
         for (i, (&p, w)) in self.positions().iter().zip(bindings).enumerate() {
-            let pose = Dual::blend(w, &joints)?;
+            let Some(pose) = Dual::blend(w, &joints)? else {
+                // Do not switch the entire character to linear blending just
+                // because an unrelated eyelid or finger has a scale track.
+                let affine = local.get_or_insert_with(|| {
+                    palette
+                        .iter()
+                        .map(|m| inv * *m * mesh_to_bind)
+                        .collect::<Vec<_>>()
+                });
+                let m = w.weighted(affine)?;
+                let v = m.transform_point3(p.into());
+                if !v.is_finite() {
+                    return Err("invalid deformed positions");
+                }
+                out.push(v.to_array());
+                if let (Some(ns), Some(n)) = (self.normals(), &mut turned) {
+                    let m = Mat3::from_mat4(m);
+                    let co = Mat3::from_cols(
+                        m.y_axis.cross(m.z_axis),
+                        m.z_axis.cross(m.x_axis),
+                        m.x_axis.cross(m.y_axis),
+                    );
+                    let src = Vec3::from(ns[i]);
+                    n.push((co * src).try_normalize().unwrap_or(src).to_array());
+                }
+                continue;
+            };
             let v = inv.transform_point3(pose.point(mesh_to_bind.transform_point3(p.into())));
             if !v.is_finite() {
                 return Err("invalid deformed positions");
@@ -169,6 +197,35 @@ mod tests {
             .unwrap();
         assert!(Vec3::from(x.positions()[0]).distance(Vec3::new(-1., 4., 0.)) < 1e-5);
     }
+    #[test]
+    fn scale_on_another_joint_does_not_collapse_a_twist() {
+        let m = triangle();
+        let frame = Mat4::from_scale(Vec3::new(1.3, 0.53, 2.16));
+        let mut q = [
+            Mat4::from_rotation_z(-1.32),
+            Mat4::from_rotation_z(1.32),
+            Mat4::IDENTITY,
+        ];
+        let mut bindings = split();
+        bindings[1] = VertexWeights::single(2);
+        bindings[2].ids[3] = 2; // an unused slot must not affect the blend
+        let neutral = m.skinned_preserving_volume(&bindings, &q, frame).unwrap();
+        q[2] = Mat4::from_rotation_z(0.12) * Mat4::from_scale(Vec3::new(1.1, 0.12, 1.));
+        let posed = m.skinned_preserving_volume(&bindings, &q, frame).unwrap();
+        for i in [0, 2] {
+            assert_eq!(posed.positions()[i], neutral.positions()[i]);
+            assert_eq!(posed.normals().unwrap()[i], neutral.normals().unwrap()[i]);
+        }
+        let local = q.map(|x| frame.inverse() * x * frame);
+        let affine = m.skinned(&bindings, &local).unwrap();
+        assert!(Vec3::from(posed.positions()[1]).abs_diff_eq(affine.positions()[1].into(), 1e-6));
+        assert!(Vec3::from(posed.normals().unwrap()[1])
+            .abs_diff_eq(affine.normals().unwrap()[1].into(), 1e-6));
+        assert!((posed.positions()[0][0] - affine.positions()[0][0]).abs() > 0.4);
+        bindings[1].weights[0] = 0.2;
+        assert!(m.skinned_preserving_volume(&bindings, &q, frame).is_err());
+    }
+
     #[test]
     fn affine_fallback_and_bad_input() {
         let m = triangle();

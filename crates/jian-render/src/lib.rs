@@ -98,9 +98,36 @@ mod shader_invariant_tests {
     use super::validate_and_audit_wgsl;
 
     #[test]
+    fn clay_and_material_stages_share_the_vertex_contract() {
+        let material = include_str!("shaders/viewport3d.wgsl");
+        let clay = include_str!("shaders/clay3d.wgsl");
+        let optics = include_str!("shaders/optics3d.wgsl");
+        for key in ["struct Fragment {", "struct Camera {"] {
+            let contract =
+                |shader: &'static str| shader.split_once(key).unwrap().1.split_once('}').unwrap().0;
+            assert_eq!(contract(material), contract(clay));
+            assert_eq!(contract(material), contract(optics));
+        }
+    }
+
+    #[test]
+    fn rectangular_detail_maps_measure_screen_derivatives_in_texels() {
+        for shader in [
+            include_str!("shaders/viewport3d.wgsl"),
+            include_str!("shaders/optics3d.wgsl"),
+        ] {
+            let compact: String = shader.split_whitespace().collect();
+            assert!(compact.contains("letextent=vec2<f32>(textureDimensions(detail_map));"));
+            assert!(compact.contains("letfootprint=max(length(tx*extent),length(ty*extent));"));
+        }
+    }
+
+    #[test]
     fn all_bundled_wgsl_shaders_are_valid_and_contain_zero_compute_shaders() {
         let shaders = [
+            ("clay3d.wgsl", include_str!("shaders/clay3d.wgsl")),
             ("viewport3d.wgsl", include_str!("shaders/viewport3d.wgsl")),
+            ("optics3d.wgsl", include_str!("shaders/optics3d.wgsl")),
             ("sdf_quad.wgsl", include_str!("shaders/sdf_quad.wgsl")),
             (
                 "analytic_shadow.wgsl",

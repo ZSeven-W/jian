@@ -1,5 +1,6 @@
 //! Per-geometry skin attributes and per-draw joint uniforms. Poses may differ
 //! between two instances of the same mesh and between viewports in one submit.
+use super::pipeline::FragmentMode;
 use super::{color_layout, create_pipeline, Target};
 use jian_gpu::{
     wgpu::{self, util::DeviceExt},
@@ -28,17 +29,29 @@ pub(super) fn attributes(device: &wgpu::Device, weights: &[VertexWeights]) -> wg
 }
 
 pub(super) struct Pipelines {
+    pub(super) layout: wgpu::PipelineLayout,
     pub(super) solid: wgpu::RenderPipeline,
     pub(super) blend: wgpu::RenderPipeline,
     pub(super) shadow: wgpu::RenderPipeline,
 }
 impl Pipelines {
-    pub(super) fn new(device: &wgpu::Device, samples: u32) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        samples: u32,
+        clay: bool,
+        depth: &mut Option<wgpu::RenderPipeline>,
+    ) -> Self {
         let layout = color_layout(device, true);
+        let mode = FragmentMode::for_scene(clay);
         Self {
-            solid: create_pipeline(device, samples, Some(&layout), false, false, true),
-            blend: create_pipeline(device, samples, Some(&layout), true, false, true),
-            shadow: create_pipeline(device, 1, None, false, false, true),
+            solid: create_pipeline(device, samples, Some(&layout), false, false, true, mode),
+            blend: create_pipeline(device, samples, Some(&layout), true, false, true, mode),
+            shadow: depth
+                .get_or_insert_with(|| {
+                    create_pipeline(device, 1, None, false, false, true, FragmentMode::Color)
+                })
+                .clone(),
+            layout,
         }
     }
 }

@@ -14,10 +14,15 @@ use crate::{
     GpuImageCache, RenderError,
 };
 
+mod inspection;
 mod pipeline;
 mod skin;
 mod strand_sampling;
-use pipeline::{color_layout, create_pipeline};
+use pipeline::{color_layout, create_pipeline, FragmentMode};
+
+mod layers;
+#[cfg(test)]
+use layers::blend_depth;
 
 #[derive(Copy, Clone)]
 struct Batch {
@@ -26,6 +31,7 @@ struct Batch {
     offset: u64,
     count: u32,
     blend: bool,
+    optical: bool,
     model: Mat4,
     pose: Option<usize>,
     views: [u64; 2],
@@ -35,15 +41,14 @@ const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Position, UV, normal, visibility, then packed tint. Capture views are bound separately.
 const VERTEX_BYTES: u64 = 40;
-const INSTANCE_BYTES: u64 = 30 * 4;
+const INSTANCE_FLOATS: usize = 31;
+const INSTANCE_BYTES: u64 = (INSTANCE_FLOATS * 4) as u64;
 
 #[derive(Default)]
 pub(crate) struct Viewports {
-    opaque_pipe: Option<wgpu::RenderPipeline>,
-    pipeline: Option<wgpu::RenderPipeline>,
-    rig: Option<skin::Pipelines>,
+    colors: [pipeline::SurfacePipelines; 2],
     layout: Option<wgpu::PipelineLayout>,
-    blend_pipeline: Option<wgpu::RenderPipeline>,
+    rig_depth: Option<wgpu::RenderPipeline>,
     depth_pipeline: Option<wgpu::RenderPipeline>,
     targets: Vec<Target>,
     meshes: HashMap<GeometryKey, Geometry>,
@@ -308,43 +313,53 @@ impl Viewports {
         let layout = self
             .layout
             .get_or_insert_with(|| color_layout(device, false));
-        let opaque = scene
-            .objects
-            .iter()
-            .all(|obj| obj.mesh.texture().is_none_or(|tex| tex.cutoff == 0.));
+        let opaque =
+            inspection::fast_opaque(&scene.objects, scene.camera.orthographic_height.is_some());
+        let colors = &mut self.colors[usize::from(scene.clay)];
+        let surface = |blend, solid| {
+            create_pipeline(
+                device,
+                samples,
+                Some(layout),
+                blend,
+                solid,
+                false,
+                FragmentMode::for_scene(scene.clay),
+            )
+        };
         let pipeline: &wgpu::RenderPipeline = if opaque {
-            &mut self.opaque_pipe
+            &mut colors.opaque_pipe
         } else {
-            &mut self.pipeline
+            &mut colors.pipeline
         }
-        .get_or_insert_with(|| {
-            create_pipeline(device, samples, Some(layout), false, opaque, false)
-        });
-        let mut visible: Vec<_> = scene
-            .objects
-            .iter()
-            .filter(|o| o.is_affine() && o.mesh.opacity() > 0.)
-            .collect();
+        .get_or_insert_with(|| surface(false, opaque));
         let forward = (scene.camera.target - scene.camera.eye).normalize_or_zero();
-        let transparent = visible.iter().any(|o| o.mesh.opacity() < 1.);
-        if transparent {
-            self.blend_pipeline.get_or_insert_with(|| {
-                create_pipeline(device, samples, Some(layout), true, false, false)
+        // Keep the source objects separate for picking and scene edits.
+        // Only the small, homogeneous inspection pass uses a shared draw.
+        let joined_surface = inspection::surface(&scene.objects);
+        let objects = joined_surface
+            .as_ref()
+            .map_or(&scene.objects[..], std::slice::from_ref);
+        // Calculate sort depths once per transparent instance. Two subjects may
+        // share the same rest mesh but have independent joint palettes.
+        let mut visible = layers::visible_objects(objects, forward);
+        if visible.iter().any(|(_, depth)| depth.is_some()) {
+            colors
+                .blend_pipeline
+                .get_or_insert_with(|| surface(true, false));
+            // Stable ties preserve material order within a layer.
+            visible.sort_by(|(_, a), (_, b)| match (a, b) {
+                (Some(x), Some(y)) => y.total_cmp(x),
+                _ => a.is_some().cmp(&b.is_some()),
             });
-            // Opaque surfaces first, then blended objects sorted back to front.
-            visible.sort_by(
-                |a, b| match (a.mesh.opacity() < 1., b.mesh.opacity() < 1.) {
-                    (true, true) => forward
-                        .dot(b.transform.w_axis.truncate())
-                        .total_cmp(&forward.dot(a.transform.w_axis.truncate())),
-                    (a, b) => a.cmp(&b),
-                },
-            );
         }
         let mut instances = Vec::with_capacity(scene.objects.len());
         let mut batches: Vec<Batch> = Vec::new();
         let mut poses = Vec::new();
-        for object in visible {
+        for (object, opacity) in layers::draw_order(&visible) {
+            if instances.len() as u64 >= limits.max_buffer_size / INSTANCE_BYTES {
+                return Err(RenderError::GeometryTooLarge);
+            }
             let mesh = &object.mesh;
             let pose = mesh.joints().map(|(_, palette)| {
                 let index = poses.len();
@@ -434,12 +449,16 @@ impl Viewports {
                 }
             });
             geo.used = true;
-            let blend = mesh.opacity() < 1.;
+            let blend = opacity < 1.;
+            let optical =
+                !scene.clay && mesh.optics() != jian_widgets::scene3d::SurfaceOptics::Standard;
             if let Some(last) = batches.last_mut().filter(|last| {
                 last.id == id
                     && last.views == views
                     && last.material == mat
                     && last.blend == blend
+                    && last.optical == optical
+                    && last.pose.is_none()
                     && pose.is_none()
             }) {
                 last.count += 1;
@@ -450,6 +469,7 @@ impl Viewports {
                     offset: instances.len() as u64 * INSTANCE_BYTES,
                     count: 1,
                     blend,
+                    optical,
                     views,
                     model: object.transform,
                     pose,
@@ -467,11 +487,18 @@ impl Viewports {
                     v.blend()
                 });
             let c = object.color;
+            // Negative wrap values select a multiplicative radiance ring.
+            // Keep the instance stride and all vertex locations unchanged.
+            let wrap = if mesh.radiance_gain() {
+                -1. - mesh.diffusion()
+            } else {
+                mesh.diffusion()
+            };
             let fields = [
                 x,
                 y,
                 z,
-                [fraction, weight, mesh.opacity(), 0.],
+                [fraction, weight, opacity, wrap],
                 [
                     c.r,
                     c.g,
@@ -488,7 +515,7 @@ impl Viewports {
                     ]
                 }),
             ];
-            let mut row = [0.0_f32; 30];
+            let mut row = [0.0_f32; INSTANCE_FLOATS];
             row[..24].copy_from_slice(fields.as_flattened());
             let r = mesh.reflectance();
             row[24..].copy_from_slice(&[
@@ -498,6 +525,7 @@ impl Viewports {
                 r.sheen,
                 r.sheen_roughness,
                 r.anisotropy,
+                mesh.optics() as u8 as f32,
             ]);
             instances.push(row);
         }
@@ -524,9 +552,9 @@ impl Viewports {
             )
         });
         let depth = sun.map(|_| {
-            &*self
-                .depth_pipeline
-                .get_or_insert_with(|| create_pipeline(device, 1, None, false, false, false))
+            &*self.depth_pipeline.get_or_insert_with(|| {
+                create_pipeline(device, 1, None, false, false, false, FragmentMode::Color)
+            })
         });
         let mut allocate = || Target::new(ctx, pipeline, cache, slot, size, instances.len(), depth);
         if slot == self.targets.len() {
@@ -538,13 +566,16 @@ impl Viewports {
         }
         let target = &mut self.targets[slot];
         if !poses.is_empty() {
-            let rig = self
-                .rig
-                .get_or_insert_with(|| skin::Pipelines::new(device, samples));
+            let rig = colors.rig.get_or_insert_with(|| {
+                skin::Pipelines::new(device, samples, scene.clay, &mut self.rig_depth)
+            });
             target.update_poses(ctx, rig, &poses);
         } else {
             target.poses.clear();
         }
+        colors
+            .optical
+            .prepare(device, samples, layout, colors.rig.as_ref(), &batches);
         let bytes = bytemuck::cast_slice(&instances);
         if target.instances.size() < bytes.len() as u64 {
             target.instances = instance_buffer(device, instances.len());
@@ -629,7 +660,7 @@ impl Viewports {
                     continue;
                 }
                 if let Some(i) = pose {
-                    let rig = self.rig.as_ref().expect("active rig");
+                    let rig = colors.rig.as_ref().expect("active rig");
                     if !bound_pose {
                         pass.set_pipeline(&rig.shadow);
                     }
@@ -680,6 +711,7 @@ impl Viewports {
             offset,
             count,
             blend,
+            optical,
             model,
             pose,
             views,
@@ -689,16 +721,18 @@ impl Viewports {
             if count == 1 && g.bounds.is_some_and(|b| !b.intersects(vp * model)) {
                 continue;
             }
-            if bound != Some((blend, pose.is_some())) {
-                let active = if pose.is_some() {
-                    let rig = self.rig.as_ref().expect("active rig");
+            if bound != Some((blend, pose.is_some(), optical)) {
+                let active = if optical {
+                    colors.optical.get(pose.is_some(), blend)
+                } else if pose.is_some() {
+                    let rig = colors.rig.as_ref().expect("active rig");
                     if blend {
                         &rig.blend
                     } else {
                         &rig.solid
                     }
                 } else if blend {
-                    self.blend_pipeline.as_ref().expect("blend prepared")
+                    colors.blend_pipeline.as_ref().expect("blend prepared")
                 } else {
                     pipeline
                 };
@@ -706,7 +740,7 @@ impl Viewports {
                 if pose.is_none() {
                     pass.set_bind_group(0, &target.bind_group, &[]);
                 }
-                bound = Some((blend, pose.is_some()));
+                bound = Some((blend, pose.is_some(), optical));
             }
             if let Some(i) = pose {
                 pass.set_bind_group(0, &target.poses[i].color, &[]);
@@ -737,3 +771,6 @@ impl Viewports {
         }))
     }
 }
+
+#[cfg(test)]
+mod blend_tests;

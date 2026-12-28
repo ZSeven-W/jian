@@ -5,6 +5,8 @@ use crate::{Color, Point2D, Rect};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
 mod bounds;
 mod dual;
+mod optics;
+pub use optics::SurfaceOptics;
 mod fibers;
 mod loft;
 mod radiance;
@@ -151,9 +153,13 @@ pub struct Mesh3d {
     texture: Option<Texture3d>,
     finish: Option<Finish3d>,
     reflectance: Reflectance3d,
+    diffusion: f32,
+    optics: SurfaceOptics,
+    radiance_gain: bool,
     occlusion: Option<Arc<[f32]>>,
     colors: Option<Arc<[[u8; 4]]>>,
     has_strands: bool,
+    alpha_core: bool,
     radiance: Option<Arc<[[u8; 4]]>>,
     views: Option<RadianceViews>,
 }
@@ -181,12 +187,41 @@ impl Mesh3d {
             texture: None,
             finish: None,
             reflectance: Reflectance3d::default(),
+            diffusion: 0.,
+            optics: SurfaceOptics::default(),
+            radiance_gain: false,
             occlusion: None,
             colors: None,
             has_strands: false,
+            alpha_core: false,
             radiance: None,
             views: None,
         })
+    }
+
+    /// Blend a broad, softly scattering dielectric response into studio
+    /// lighting. Zero keeps the original opaque material response.
+    pub fn with_diffusion(mut self, value: f32) -> Result<Self, &'static str> {
+        if !(0.0..=1.).contains(&value) {
+            return Err("diffusion must lie in 0..1");
+        }
+        self.diffusion = value;
+        Ok(self)
+    }
+
+    pub fn diffusion(&self) -> f32 {
+        self.diffusion
+    }
+
+    /// Interpret the optional radiance ring as relative display-space
+    /// gain (128 is unity). The underlying material remains fully lit.
+    pub fn with_radiance_gain(mut self, enabled: bool) -> Self {
+        self.radiance_gain = enabled;
+        self
+    }
+
+    pub fn radiance_gain(&self) -> bool {
+        self.radiance_gain
     }
 
     pub fn reflectance(&self) -> Reflectance3d {
@@ -426,6 +461,9 @@ impl Mesh3d {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Object3d {
     pub id: u64,
+    /// Transparent fragments of the same layer share a sort depth.
+    /// Draw order within the group follows scene order. Opaque meshes ignore it.
+    pub blend_group: Option<u64>,
     pub mesh: Mesh3d,
     pub transform: Mat4,
     /// RGB albedo. Alpha is ignored. Hide objects by removing them from the scene.
@@ -436,6 +474,7 @@ impl Object3d {
     pub fn new(id: u64, mesh: Mesh3d, transform: Mat4, color: Color) -> Self {
         Self {
             id,
+            blend_group: None,
             mesh,
             transform,
             color,
@@ -476,6 +515,9 @@ pub struct Scene3d {
     pub ambient: f32,
     /// Use a broad key and two soft edge lights on PBR surfaces.
     pub softbox: bool,
+    /// Preview geometry with neutral diffuse lighting, independent of the paint.
+    /// Mesh opacity, cut-out coverage, skinning and ambient occlusion remain active.
+    pub clay: bool,
     /// Optional fixed directional-light shadow volume (world center, half width).
     /// Opaque meshes cast shadows. Cutout meshes receive them but do not cast.
     pub shadow: Option<(Vec3, f32)>,
@@ -491,6 +533,7 @@ impl Default for Scene3d {
             light_direction: Vec3::new(-0.45, 1., 0.6),
             ambient: 0.52,
             softbox: false,
+            clay: false,
             shadow: None,
             fog: None,
             objects: Vec::new(),
@@ -592,6 +635,18 @@ impl Scene3d {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_diffusion_is_bounded_and_uses_shared_geometry() {
+        let base = Mesh3d::cube();
+        assert_eq!(base.diffusion(), 0.);
+        let soft = base.clone().with_diffusion(0.93).unwrap();
+        assert_eq!(soft.diffusion(), 0.93);
+        assert_eq!(soft.positions().as_ptr(), base.positions().as_ptr());
+        for x in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            assert!(base.clone().with_diffusion(x).is_err());
+        }
+    }
 
     #[test]
     fn strand_flag_tracks_replacement_and_radiance() {
