@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jian UI Headless Tests"
+  short_description: "Run native Jian UI scenarios and diagnose failures"
+  default_prompt: "Use $jian-ui-test to write and run a headless regression test for this Jian UI interaction."

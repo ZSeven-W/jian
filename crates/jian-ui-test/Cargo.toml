@@ -1,0 +1,18 @@
+[package]
+name = "jian-ui-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Headless scenario tests for native Jian UI views"
+
+[dependencies]
+jian-ui = { path = "../jian-ui" }
+serde.workspace = true
+serde_json.workspace = true
+accesskit = { version = "0.24", features = ["serde"] }
+
+[dev-dependencies]
+jian-gallery = { path = "../jian-gallery", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
