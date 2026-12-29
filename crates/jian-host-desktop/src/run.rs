@@ -10,6 +10,7 @@
 
 use crate::pointer::PointerTranslator;
 use crate::scene::collect_draws_with_state;
+use crate::wake::WakeCoalescer;
 use crate::wgpu_presenter::WgpuDesktopPresenter;
 use crate::DesktopHost;
 use jian_core::geometry::{point, rect};
@@ -19,8 +20,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
+
+pub(crate) enum DesktopUserEvent {
+    Wake,
+}
 
 /// Dev-mode poll interval (~5 Hz) when hot-reload, MCP, ASP, or deep-links are active.
 const RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -81,21 +86,44 @@ pub(crate) fn fullscreen_for_config(on: bool) -> Option<winit::window::Fullscree
     }
 }
 
+/// Initial control flow before the first frame: block in `Wait` when no
+/// polling source exists, otherwise wake on the reload poll interval.
+pub(crate) fn initial_control_flow(needs_polling: bool) -> ControlFlow {
+    if needs_polling {
+        ControlFlow::WaitUntil(Instant::now() + RELOAD_POLL_INTERVAL)
+    } else {
+        ControlFlow::Wait
+    }
+}
+
+/// Choose the next wake-up: block indefinitely in `Wait` when idle, or
+/// `WaitUntil` the earliest known polling/wake deadline.
+pub(crate) fn next_control_flow(poll: Option<Instant>, wake: Option<Instant>) -> ControlFlow {
+    poll.into_iter()
+        .chain(wake)
+        .min()
+        .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+}
+
 impl DesktopHost {
     /// Open a window and run the event loop until the user closes it.
     pub fn run(self) -> Result<(), winit::error::EventLoopError> {
-        let event_loop = EventLoop::new()?;
+        let event_loop: EventLoop<DesktopUserEvent> = EventLoop::with_user_event().build()?;
+        let proxy: EventLoopProxy<DesktopUserEvent> = event_loop.create_proxy();
+        let wake = WakeCoalescer::new(move || {
+            let _ = proxy.send_event(DesktopUserEvent::Wake);
+        });
         let needs_polling = self.reload_rx.is_some()
             || self.has_mcp_drain()
             || self.has_asp_drain()
             || self.pending_deeplinks.is_some();
-        let initial_flow = if needs_polling {
-            ControlFlow::WaitUntil(Instant::now() + RELOAD_POLL_INTERVAL)
-        } else {
-            ControlFlow::Wait
-        };
-        event_loop.set_control_flow(initial_flow);
-        let mut app = RunApp::new(self);
+        event_loop.set_control_flow(initial_control_flow(needs_polling));
+        let mut app = RunApp::new(self, Some(wake));
+        if let Some(wake) = app.wake.as_ref() {
+            app.host
+                .runtime
+                .set_wake_notifier(Some(wake.runtime_notifier()));
+        }
         event_loop.run_app(&mut app)
     }
 
@@ -130,10 +158,11 @@ pub(crate) struct RunApp {
     #[cfg(feature = "menus")]
     menu: Option<muda::Menu>,
     pending_visual_stage: bool,
+    pub(crate) wake: Option<WakeCoalescer>,
 }
 
 impl RunApp {
-    fn new(host: DesktopHost) -> Self {
+    fn new(host: DesktopHost, wake: Option<WakeCoalescer>) -> Self {
         let initial = host.config.initial_size;
         let pending_visual_stage = !host.startup_report.phases.is_empty();
         Self {
@@ -149,6 +178,7 @@ impl RunApp {
             #[cfg(feature = "menus")]
             menu: None,
             pending_visual_stage,
+            wake,
         }
     }
 
@@ -261,7 +291,19 @@ impl RunApp {
     }
 }
 
-impl ApplicationHandler for RunApp {
+impl ApplicationHandler<DesktopUserEvent> for RunApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: DesktopUserEvent) {
+        match event {
+            DesktopUserEvent::Wake => {
+                if let Some(wake) = self.wake.as_ref() {
+                    wake.take();
+                }
+                // Window may already be gone after a close; waking the loop
+                // is harmless and must never panic.
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -611,12 +653,7 @@ impl ApplicationHandler for RunApp {
                 .launch_epoch
                 .checked_add(Duration::from_millis(ms))
         });
-        event_loop.set_control_flow(
-            poll.into_iter()
-                .chain(wake)
-                .min()
-                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-        );
+        event_loop.set_control_flow(next_control_flow(poll, wake));
 
         if needs_redraw {
             if let Some(w) = self.window.as_ref() {

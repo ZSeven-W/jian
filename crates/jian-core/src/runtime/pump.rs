@@ -86,6 +86,13 @@ impl Runtime {
         self.capabilities = Rc::new(crate::capability::TrustedCapabilityGate::new(base, trust));
     }
 
+    /// Install a thread-safe callback fired when a background task wakes.
+    /// Hosts (for example the desktop event loop) use it to schedule a pump
+    /// without input; leaving it unset preserves core poll-on-demand behavior.
+    pub fn set_wake_notifier(&mut self, notifier: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        self.task_queue.set_wake_notifier(notifier);
+    }
+
     pub fn debug_action_task_count(&self) -> usize {
         self.task_queue.len()
     }

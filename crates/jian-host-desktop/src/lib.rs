@@ -32,6 +32,7 @@ pub mod startup;
 pub mod startup_visual;
 pub mod trust;
 pub mod updater;
+pub mod wake;
 pub mod wgpu_presenter;
 #[cfg(target_os = "windows")]
 pub mod win_deeplink;
