@@ -142,6 +142,9 @@ impl Island {
 
 impl Render for Island {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(time) = window.virtual_time_ms() {
+            self.set_time(time as f32 / 1000.);
+        }
         let (w, h) = window.viewport_size();
         let view = cx.entity();
         let turn = view.clone();

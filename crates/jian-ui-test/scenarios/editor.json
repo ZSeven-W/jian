@@ -1,0 +1,29 @@
+{
+  "steps": [
+    {"op":"click_role","role":"textInput","label":"Layer name"},
+    {"op":"key","key":"ctrl-a"},
+    {"op":"ime","preedit":"tu"},
+    {"op":"expect_preedit","text":"tu"},
+    {"op":"ime","commit":"图层 A"},
+    {"op":"expect_preedit","text":""},
+    {"op":"advance","ms":530},
+    {"op":"expect_caret","visible":false},
+    {"op":"click","id":"rename"},
+    {"op":"expect","role":"image","label":"Layer","value":"图层 A"},
+    {"op":"touch","id":"move"},
+    {"op":"expect","role":"status","label":"Tool","value":"move"},
+    {"op":"drag","id":"canvas","dx":42,"dy":12,"touch":true},
+    {"op":"expect","role":"status","label":"Position","value":"42,12"},
+    {"op":"scroll","id":"canvas","dy":10},
+    {"op":"expect","role":"status","label":"Zoom","value":"110%"},
+    {"op":"click","id":"delete"},
+    {"op":"expect","role":"dialog","label":"Delete layer?","visible":true},
+    {"op":"expect_blocked","id":"rename"},
+    {"op":"click","id":"confirm"},
+    {"op":"expect_absent","id":"shape"},
+    {"op":"click","id":"undo"},
+    {"op":"expect","role":"image","label":"Layer","value":"图层 A"},
+    {"op":"hover","id":"hint"},
+    {"op":"wait_for","role":"tooltip","label":"Drag with Move","timeout_ms":300}
+  ]
+}

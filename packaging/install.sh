@@ -117,6 +117,10 @@ main() {
 
     mkdir -p "$prefix/bin"
     install -m 0755 "$tmp/jian" "$prefix/bin/jian"
+    if [ -x "$tmp/jian-ui-test" ]; then
+        install -m 0755 "$tmp/jian-ui-test" "$prefix/bin/jian-ui-test"
+        "$prefix/bin/jian-ui-test" --version
+    fi
 
     printf 'jian install: installed %s/bin/jian\n' "$prefix"
     case ":$PATH:" in

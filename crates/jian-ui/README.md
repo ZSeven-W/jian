@@ -50,6 +50,10 @@ impl Render for CounterView {
 }
 ```
 
+## Headless interaction tests
+
+With a mounted view, `TestAppContext::click_on("inc")` locates the element on a fresh frame, checks its visible hitbox and returns a post-click snapshot. Use `click_by_role(Role::Button, "Save")` for a unique accessible name. Assert an observable state change after dispatch. The optional [scenario runner](../jian-ui-test/README.md) replays JSON against a mounted Rust view. Its Gallery example can inspect named controls and capture PNGs.
+
 ## Verification
 
 ```bash

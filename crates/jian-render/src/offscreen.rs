@@ -137,6 +137,12 @@ impl OffscreenRenderer {
         self
     }
 
+    /// Synchronize the adapter with this device before recording retained layers.
+    pub fn prepare_layers(&self, adapter: &mut PainterSceneAdapter) {
+        adapter.set_resident_cached_layers(self.renderer.cached_layer_keys());
+        adapter.set_max_cached_layer_edge_px(self.renderer.max_cached_layer_edge_px(&self.ctx));
+    }
+
     pub fn context(&self) -> &GpuContext {
         &self.ctx
     }

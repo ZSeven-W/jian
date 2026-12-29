@@ -12,7 +12,7 @@ DOM, without an Electron tax.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
-![Workspace](https://img.shields.io/badge/version-0.3.0-purple.svg)
+![Workspace](https://img.shields.io/badge/version-0.4.0-purple.svg)
 ![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-supported-success)
 ![MCP](https://img.shields.io/badge/MCP-rmcp%20stdio-9cf)
 ![Status](https://img.shields.io/badge/status-pre--release-yellow.svg)
@@ -60,9 +60,23 @@ DOM, without an Electron tax.
   Windows tests, wasm checks, the ASP feature matrix, WeChat WASM/E2E, and the
   startup-budget workflow.
 
-> **Verified scope:** this tree targets workspace `0.3.0`. The capability
+> **Verified scope:** this tree targets workspace `0.4.0`. The capability
 > matrix distinguishes default, optional, authorization-gated, unimplemented,
 > and untested features — see [docs/runtime-support.md](docs/runtime-support.md).
+
+## Headless UI testing and app starters
+
+The separate [jian-ui-test](crates/jian-ui-test/README.md) command drives native Rust views and local .op documents. Record assertions, inspect hit paths over stdio MCP, compare fixed-font screenshots and profile incremental layout.
+
+```sh
+cargo install --locked jian-ui-test
+jian-ui-test run @editor
+jian-ui-test run @embedded
+jian-ui-test market
+jian-ui-test new counter my-counter
+```
+
+The four platform archives include both CLIs, sample plans, an offline catalog and the [testing](.agents/skills/jian-ui-test/SKILL.md) and [app development](.agents/skills/jian-ui-app/SKILL.md) skills. Production builds of `jian` keep the debug protocol out of their dependency graph.
 
 ## 3D viewports in Rust
 
@@ -378,7 +392,7 @@ isolation, and the startup-budget regression workflow. Check
 
 ## 📌 Status and limitations
 
-Workspace version `0.3.0` is pre-release. The default desktop CLI supports
+Workspace version `0.4.0` is pre-release. The default desktop CLI supports
 `dev`/`player`, durable storage, HTTP/images, clipboard, open URL, and
 in-window feedback/confirm with the boundaries documented in
 [docs/runtime-support.md](docs/runtime-support.md). Headless builds, MCP, and

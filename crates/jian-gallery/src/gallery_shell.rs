@@ -14,8 +14,8 @@ use jian_ui::prelude::*;
 use jian_ui::UiResult;
 
 use crate::op_demo::{build_gallery_op_view, GALLERY_OP_DEMO_V1, GALLERY_OP_DEMO_V2};
-use crate::tab_controls::{render_controls_tab, ControlsTabState};
-use crate::tab_forms::{render_forms_tab, FormsTabState};
+use crate::tab_controls::{controls_layout, ControlsTabState};
+use crate::tab_forms::{forms_layout, FormsTabState};
 use crate::tab_glass::{render_glass_tab, GlassTabState};
 use crate::tab_overlays::{render_overlays_tab, OverlayActions, OverlaysTabState};
 use crate::tab_workspace::{render_workspace_tab, WorkspaceTabState};
@@ -84,6 +84,7 @@ pub const GALLERY_DENSITIES: [(Density, &str, &str); 3] = [
 /// components and a live embedded [`OpDslView`].
 pub struct Gallery2App {
     pub active_tab: GalleryTab,
+    pub body_scroll: f32,
     pub theme_mode: ThemeMode,
     pub density: Density,
     pub controls: ControlsTabState,
@@ -117,6 +118,7 @@ impl Gallery2App {
 
         Ok(Self {
             active_tab: GalleryTab::Controls,
+            body_scroll: 0.,
             theme_mode: ThemeMode::Dark,
             density,
             controls,
@@ -139,6 +141,7 @@ impl Gallery2App {
     pub fn set_tab(&mut self, tab: GalleryTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            self.body_scroll = 0.;
             cx.notify();
         }
     }
@@ -190,7 +193,15 @@ impl Gallery2App {
             .unwrap_or(0.0)
     }
 
-    fn render_header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn render_header(&self, width: f32, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let stacked = width < 760.;
+        let wrap_tabs = width < 960.;
+        let columns = if width < 600. { 2 } else { 3 };
+        let theme_columns = if width < 440. && theme.density == Density::Touch {
+            2
+        } else {
+            4
+        };
         let gap = theme.density.gap();
         let entity = cx.entity();
 
@@ -234,7 +245,8 @@ impl Gallery2App {
 
         let mut tab_bar = h_flex()
             .id("gallery-tab-bar")
-            .gap(gap)
+            .when(wrap_tabs, |bar| bar.w_full().grid_cols(columns))
+            .gap(if stacked { 6. } else { gap })
             .items_center()
             .a11y_role(Role::TabList)
             .a11y_label("Gallery 2.0 Showcase Tabs");
@@ -245,7 +257,11 @@ impl Gallery2App {
                 div()
                     .id(tab.id())
                     .h(theme.density.control_height())
-                    .px(theme.density.padding_x())
+                    .px(if stacked {
+                        4.
+                    } else {
+                        theme.density.padding_x()
+                    })
                     .rounded(theme.radius_md)
                     .items_center()
                     .justify_center()
@@ -267,7 +283,11 @@ impl Gallery2App {
                     })
                     .child(
                         text(tab.label())
-                            .size(theme.density.font_size())
+                            .size(if stacked {
+                                theme.density.font_size().min(14.)
+                            } else {
+                                theme.density.font_size()
+                            })
                             .weight(if active { 600 } else { 500 })
                             .color(if active {
                                 theme.accent_foreground
@@ -278,9 +298,22 @@ impl Gallery2App {
             );
         }
 
+        // Keep the controls reachable even when the two switchers can no
+        // longer share one row. The desktop layout retains its natural sizes.
+        let switches = if stacked {
+            v_flex()
+                .w_full()
+                .gap(6.)
+                .child(theme_row.w_full().grid_cols(theme_columns))
+                .child(density_row.w_full().grid_cols(3))
+        } else {
+            h_flex().gap(10.).child(theme_row).child(density_row)
+        };
+
         v_flex()
             .id("gallery-header")
             .w_full()
+            .flex_shrink_0()
             .p(12.0)
             .gap(gap)
             .bg(theme.surface)
@@ -292,13 +325,15 @@ impl Gallery2App {
                     .justify_between()
                     .items_center()
                     .gap(gap)
-                    .child(
-                        text("Jian Gallery 2.0 — 25 jian-kit Components + Live OpDslView")
-                            .size(15.0)
-                            .weight(700)
-                            .color(theme.text_primary),
-                    )
-                    .child(h_flex().gap(10.0).child(theme_row).child(density_row)),
+                    .when(!stacked, |row| {
+                        row.child(
+                            text("Jian Gallery 2.0 — 25 jian-kit Components + Live OpDslView")
+                                .size(15.0)
+                                .weight(700)
+                                .color(theme.text_primary),
+                        )
+                    })
+                    .child(switches),
             )
             .child(tab_bar)
     }
@@ -381,11 +416,14 @@ impl Render for Gallery2App {
         let theme = self.theme();
         let host = cx.entity();
 
+        let width = window.viewport_size().0;
+        let narrow = width < 760.;
         let body = match self.active_tab {
-            GalleryTab::Controls => render_controls_tab(
+            GalleryTab::Controls => controls_layout(
                 host,
                 &self.controls,
                 theme,
+                narrow,
                 |this: &mut Self, tcx| {
                     this.controls.primary_clicks += 1;
                     tcx.notify();
@@ -395,7 +433,7 @@ impl Render for Gallery2App {
                     tcx.notify();
                 },
             ),
-            GalleryTab::Forms => render_forms_tab(&self.forms, theme),
+            GalleryTab::Forms => forms_layout(&self.forms, theme, narrow.then_some(width)),
             GalleryTab::Overlays => render_overlays_tab(
                 &self.overlays,
                 OverlayActions {
@@ -442,6 +480,22 @@ impl Render for Gallery2App {
             GalleryTab::LiquidGlass => render_glass_tab(host, &self.glass, theme),
         };
 
+        let body = if narrow && matches!(self.active_tab, GalleryTab::Controls | GalleryTab::Forms)
+        {
+            let entity = cx.entity();
+            v_flex().w_full().min_h(0.).flex_1().child(
+                jian_kit::VScroll::new("gallery-scroll", self.body_scroll, body)
+                    .theme(theme)
+                    .on_scroll(move |dy, max, _, app| {
+                        entity.update(app, |s, cx| {
+                            s.body_scroll = (s.body_scroll - dy).clamp(0., max);
+                            cx.notify();
+                        })
+                    }),
+            )
+        } else {
+            body
+        };
         v_flex()
             .id("gallery2-root")
             .size_full()
@@ -449,7 +503,7 @@ impl Render for Gallery2App {
             .track_focus(&self.focus_handle)
             .a11y_role(Role::Region)
             .a11y_label("Jian Gallery 2.0")
-            .child(self.render_header(theme, cx))
+            .child(self.render_header(window.viewport_size().0, theme, cx))
             .child(body)
     }
 }

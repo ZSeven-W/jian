@@ -596,6 +596,14 @@ impl WgpuWindowHost {
     /// Run `jian-ui`'s 3-phase pipeline (`request_layout -> prepaint -> paint`)
     /// into a [`RenderScene`] and return the scene plus [`FrameReport`].
     pub fn render_scene(&mut self) -> WgpuHostResult<(RenderScene, FrameReport)> {
+        if let (Some(renderer), Some(gpu)) = (&self.renderer, &self.gpu) {
+            self.painter
+                .set_resident_cached_layers(renderer.cached_layer_keys());
+            self.painter
+                .set_max_cached_layer_edge_px(renderer.max_cached_layer_edge_px(gpu));
+        } else {
+            self.painter.set_resident_cached_layers([]);
+        }
         self.painter.set_clear_color(self.clear_color);
         let deferred_portal_count = self
             .window

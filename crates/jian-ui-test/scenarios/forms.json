@@ -1,0 +1,16 @@
+{
+  "steps": [
+    { "op": "click", "id": "density-touch" },
+    { "op": "expect_size", "id": "kit-btn-primary", "min_width": 44, "min_height": 44 },
+    { "op": "click_role", "role": "tab", "label": "Forms & Design" },
+    { "op": "expect_absent", "id": "kit-btn-primary" },
+    { "op": "click_role", "role": "textInput", "label": "Layer Name" },
+    { "op": "expect", "role": "textInput", "label": "Layer Name", "focused": true, "value": "Hero Artboard" },
+    { "op": "key", "key": "ctrl-a" },
+    { "op": "text", "text": "设计稿 A🚀" },
+    { "op": "expect", "role": "textInput", "label": "Layer Name", "value": "设计稿 A🚀" },
+    { "op": "key", "key": "backspace" },
+    { "op": "resize", "width": 1280, "height": 860 },
+    { "op": "expect", "role": "textInput", "label": "Layer Name", "focused": true, "value": "设计稿 A" }
+  ]
+}

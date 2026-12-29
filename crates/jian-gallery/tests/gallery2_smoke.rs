@@ -66,13 +66,14 @@ fn gallery2_renders_all_tabs_and_25_kit_components_via_wgpu() {
 
     // Cycle through every tab, asserting key components layout, emit AccessKit nodes,
     // and paint non-blank RGBA8 pixels through headless wgpu!
+    let mut renderer = jian_render::OffscreenRenderer::new_headless().unwrap();
     for tab in GalleryTab::ALL {
         let cur = cx.render_frame().expect("pre-tab frame");
         let (x, y) = center_of(cur.bounds(tab.id()).expect("tab button"));
         assert!(cx.click(x, y));
 
         let (tab_snap, frame) = cx
-            .render_wgpu_rgba8(Color::rgb_u8(0, 0, 0))
+            .render_wgpu_rgba8_with(&mut renderer, Color::rgb_u8(0, 0, 0))
             .expect("headless wgpu render");
         assert_eq!(frame.width, 1180);
         assert_eq!(frame.height, 820);

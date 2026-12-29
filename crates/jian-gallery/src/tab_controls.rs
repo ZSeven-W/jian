@@ -69,6 +69,17 @@ pub fn render_controls_tab<V: 'static>(
     on_primary_click: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
     on_icon_click: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
 ) -> Div {
+    controls_layout(host, state, theme, false, on_primary_click, on_icon_click)
+}
+
+pub(crate) fn controls_layout<V: 'static>(
+    host: Entity<V>,
+    state: &ControlsTabState,
+    theme: Theme,
+    narrow: bool,
+    on_primary_click: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
+    on_icon_click: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
+) -> Div {
     let gap = theme.density.gap();
 
     let h_primary = host.clone();
@@ -165,11 +176,13 @@ pub fn render_controls_tab<V: 'static>(
         );
 
     let nav_and_md = h_flex()
+        .when(narrow, |d| d.flex_col())
         .w_full()
         .gap(14.0)
         .child(
             v_flex()
-                .flex_1()
+                .when(!narrow, |d| d.flex_1())
+                .when(narrow, |d| d.w_full().min_w(0.).overflow_hidden())
                 .p(14.0)
                 .gap(12.0)
                 .rounded(theme.radius_lg)
@@ -191,7 +204,8 @@ pub fn render_controls_tab<V: 'static>(
         )
         .child(
             v_flex()
-                .flex_1()
+                .when(!narrow, |d| d.flex_1())
+                .when(narrow, |d| d.w_full().min_w(0.).overflow_hidden())
                 .p(14.0)
                 .gap(8.0)
                 .rounded(theme.radius_lg)
@@ -204,13 +218,14 @@ pub fn render_controls_tab<V: 'static>(
                         .weight(700)
                         .color(theme.text_primary),
                 )
+                .id("markdown-card")
                 .child(Markdown::new("kit-markdown", GALLERY_MARKDOWN).theme(theme)),
         );
 
     v_flex()
         .id("stage-controls")
         .w_full()
-        .flex_1()
+        .when(!narrow, |d| d.flex_1())
         .p(14.0)
         .gap(14.0)
         .child(buttons_card)

@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "op": "resize", "width": 390, "height": 844 },
+    { "op": "click", "id": "density-touch" },
+    { "op": "click", "id": "tab-liquid-glass" },
+    { "op": "expect_size", "id": "stage-liquid-glass", "min_width": 300, "min_height": 100 },
+    { "op": "click", "id": "tab-controls" },
+    { "op": "expect_size", "id": "kit-btn-primary", "min_width": 44, "min_height": 44 }
+  ]
+}

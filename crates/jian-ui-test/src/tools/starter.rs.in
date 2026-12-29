@@ -1,0 +1,47 @@
+use jian_ui::{accesskit::Role, prelude::*};
+use jian_kit::{Theme, tokens};
+
+struct Demo {
+    value: i32,
+    @STATE@
+    theme: Theme,
+}
+
+impl Demo {
+    fn new(_cx: &mut Context<Self>) -> Self {
+        let file = serde_json::from_str(include_str!("../tokens.json")).unwrap();
+        Self { value: 0, @INIT@ theme: tokens::apply(&file).unwrap() }
+    }
+}
+
+impl Render for Demo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let _handle = cx.entity();
+        let component = @WIDGET@;
+        v_flex().size_full().items_center().justify_center().bg(t.background)
+            .child(v_flex().w(296.).p(20.).gap(t.density.gap()).rounded(t.radius_lg).bg(t.surface)
+                .child(text(@LABEL@).size(t.density.font_size()).color(t.text_secondary))
+                .child(component)
+                .child(div().a11y_role(Role::Status).a11y_label("Value")
+                    .a11y_value(self.value.to_string())
+                    .child(text(format!("Value  {}", self.value)).color(t.text_primary))))
+    }
+}
+
+fn main() {
+    jian_gallery::desktop::run_view(@LABEL@, |host| {
+        let view = host.new_entity(Demo::new);
+        host.mount_root_view(&view);
+    }).expect("native application");
+}
+
+#[test]
+fn interaction() {
+    let mut cx = jian_ui::TestAppContext::new(640., 480.);
+    let view = cx.new_entity(Demo::new);
+    cx.mount_root_view(&view);
+    let plan = jian_ui_test::Scenario::parse(include_str!("../interaction.json")).unwrap();
+    let result = plan.run(&mut cx);
+    assert!(result.ok, "{result:?}");
+}

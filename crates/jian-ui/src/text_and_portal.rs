@@ -199,11 +199,16 @@ impl Element for TextElement {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, f32) {
+        let timer = window.timer();
         let w = if self.measured_width {
             self.natural_width(window)
         } else {
             self.estimate_width()
         };
+        if let Some(stats) = window.profile.as_mut() {
+            stats.measured_labels += 1;
+            stats.measure_ns += timer.elapsed_ns();
+        }
         let h = (self.font_size * self.line_height_multiplier)
             .ceil()
             .max(1.0);

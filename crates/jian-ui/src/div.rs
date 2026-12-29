@@ -48,6 +48,7 @@ pub struct Div {
     focus_style: Option<StyleRefinement>,
     hitbox_behavior: HitboxBehavior,
     children: Vec<AnyElement>,
+    paint_cache: Option<(u64, u64)>,
 
     // Focus & key-context
     focus_handle: Option<FocusHandle>,
@@ -87,6 +88,7 @@ impl Div {
             focus_style: None,
             hitbox_behavior: HitboxBehavior::Normal,
             children: Vec::new(),
+            paint_cache: None,
             focus_handle: None,
             tab_index: 0,
             key_context: None,
@@ -103,6 +105,15 @@ impl Div {
             a11y_value: None,
             a11y_disabled: false,
         }
+    }
+
+    /// Cache a self-contained, clipped subtree. Give each layer a unique key
+    /// within the renderer and change its revision on *every* visual change
+    /// (including hover, theme and child content). Do not cache backdrops,
+    /// shadows extending outside the bounds, or animated content.
+    pub fn cache_paint(mut self, key: u64, revision: u64) -> Self {
+        self.paint_cache = Some((key, revision));
+        self
     }
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
@@ -422,7 +433,7 @@ impl Element for Div {
                 .map(ElementId::stable_key)
                 .or_else(|| self.a11y_label.clone())
                 .unwrap_or_else(|| format!("div:{:.0}x{:.0}", bounds.origin.x, bounds.origin.y));
-            window.register_a11y_node(A11yNodeSpec {
+            let spec = A11yNodeSpec {
                 stable_key,
                 role,
                 label: self.a11y_label.clone(),
@@ -431,7 +442,12 @@ impl Element for Div {
                 focusable: focus_id.is_some(),
                 disabled: self.a11y_disabled,
                 focus_id,
-            });
+            };
+            if let Some(hb) = &hitbox {
+                window.register_a11y_hitbox(spec, hb);
+            } else {
+                window.register_a11y_node(spec);
+            }
         }
 
         let clips_children = matches!(self.style.overflow_x, Overflow::Hidden | Overflow::Scroll)
@@ -484,6 +500,32 @@ impl Element for Div {
             return;
         }
 
+        let mut recording = None;
+        if let Some(token) = self
+            .paint_cache
+            .filter(|_| painter.supports_cached_layers())
+        {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::hash::DefaultHasher::new();
+            (
+                "jian-ui-layer",
+                token,
+                bounds.size.x.to_bits(),
+                bounds.size.y.to_bits(),
+                window.scale_factor().to_bits(),
+            )
+                .hash(&mut hash);
+            let key = hash.finish();
+            if painter.draw_cached_layer(key, bounds) {
+                if let Some(stats) = window.profile.as_mut() {
+                    stats.cached_paints += 1;
+                }
+                return;
+            }
+            if painter.begin_cached_layer(key, bounds) {
+                recording = Some(key);
+            }
+        }
         let radii = clamp_radii(style.corner_radii.as_array(), bounds);
         let max_radius = radii.into_iter().fold(0.0f32, f32::max);
 
@@ -548,6 +590,13 @@ impl Element for Div {
                 } else {
                     painter.stroke_rect(bounds, color, style.border_width);
                 }
+            }
+        }
+        if let Some(key) = recording {
+            painter.end_cached_layer();
+            painter.draw_cached_layer(key, bounds);
+            if let Some(stats) = window.profile.as_mut() {
+                stats.painted_layers += 1;
             }
         }
     }

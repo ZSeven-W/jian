@@ -1,0 +1,7 @@
+{"steps":[
+  {"op":"click","id":"tab-op-dsl"},
+  {"op":"click_role","role":"button","label":"Increment Live .op Counter"},
+  {"op":"expect_state","key":"taps","value":1},
+  {"op":"click","id":"op-demo-tap-btn"},
+  {"op":"expect_state","key":"taps","value":2}
+]}
