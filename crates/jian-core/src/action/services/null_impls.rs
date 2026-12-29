@@ -19,6 +19,10 @@ impl NetworkClient for NullNetworkClient {
     async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, String> {
         Err("NullNetworkClient: network not available".into())
     }
+
+    fn is_placeholder(&self) -> bool {
+        true
+    }
 }
 
 pub struct NullStorageBackend;

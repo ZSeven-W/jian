@@ -202,18 +202,33 @@ pub fn make_fetch_body(reg: &ActionRegistry, body: &Value) -> Result<BoxedAction
     } else {
         None
     };
-    let into = obj
-        .get("into")
-        .and_then(|v| v.as_str())
-        .map(StatePath::parse)
-        .transpose()
-        .map_err(|e| ActionError::Custom(format!("fetch.into: {}", e)))?;
-    let loading = obj
-        .get("loading")
-        .and_then(|v| v.as_str())
-        .map(StatePath::parse)
-        .transpose()
-        .map_err(|e| ActionError::Custom(format!("fetch.loading: {}", e)))?;
+    let into = match obj.get("into") {
+        None => None,
+        Some(Value::String(src)) => Some(
+            StatePath::parse(src).map_err(|e| ActionError::Custom(format!("fetch.into: {}", e)))?,
+        ),
+        Some(_) => {
+            return Err(ActionError::FieldType {
+                name: "fetch",
+                field: "into",
+                message: "must be string (state path)".into(),
+            })
+        }
+    };
+    let loading = match obj.get("loading") {
+        None => None,
+        Some(Value::String(src)) => Some(
+            StatePath::parse(src)
+                .map_err(|e| ActionError::Custom(format!("fetch.loading: {}", e)))?,
+        ),
+        Some(_) => {
+            return Err(ActionError::FieldType {
+                name: "fetch",
+                field: "loading",
+                message: "must be string (state path)".into(),
+            })
+        }
+    };
     let on_error = obj.get("on_error").map(|v| reg.parse_list(v)).transpose()?;
     let timeout_ms = obj.get("timeout_ms").and_then(|v| v.as_u64());
 
@@ -300,5 +315,33 @@ mod tests {
                 serde_json::json!(true)
             );
         });
+    }
+
+    #[test]
+    fn fetch_factory_distinguishes_missing_and_non_string_path_fields() {
+        let registry = default_registry();
+        for (field, value) in [
+            ("into", serde_json::json!(42)),
+            ("loading", serde_json::json!(1)),
+        ] {
+            let mut body = serde_json::Map::new();
+            body.insert("url".into(), serde_json::json!("'https://example.invalid'"));
+            body.insert(field.into(), value);
+            let action = serde_json::json!({"fetch": Value::Object(body)});
+            match registry.borrow().parse_single(&action) {
+                Err(ActionError::FieldType {
+                    name,
+                    field: error_field,
+                    ..
+                }) => {
+                    assert_eq!(name, "fetch");
+                    assert_eq!(error_field, field);
+                }
+                Err(other) => panic!("unexpected error: {other:?}"),
+                Ok(_) => panic!("expected FieldType error"),
+            }
+        }
+        let missing = serde_json::json!({"fetch": {"url": "'https://example.invalid'"}});
+        assert!(registry.borrow().parse_single(&missing).is_ok());
     }
 }

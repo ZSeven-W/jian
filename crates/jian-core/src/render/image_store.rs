@@ -119,6 +119,10 @@ pub fn read_confined_local(path: &Path, asset_root: &Path) -> Result<Vec<u8>, St
 
 #[async_trait::async_trait(?Send)]
 pub trait ImageResolver {
+    fn is_placeholder(&self) -> bool {
+        false
+    }
+
     /// Give a host first refusal over non-inline image sources.
     ///
     /// The returned key is the opaque identity used by [`ImageStore`] and
