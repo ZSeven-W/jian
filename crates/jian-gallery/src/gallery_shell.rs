@@ -190,7 +190,15 @@ impl Gallery2App {
             .unwrap_or(0.0)
     }
 
-    fn render_header(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    fn render_header(&self, width: f32, theme: Theme, cx: &mut Context<Self>) -> Div {
+        let stacked = width < 760.;
+        let wrap_tabs = width < 960.;
+        let columns = if width < 600. { 2 } else { 3 };
+        let theme_columns = if width < 440. && theme.density == Density::Touch {
+            2
+        } else {
+            4
+        };
         let gap = theme.density.gap();
         let entity = cx.entity();
 
@@ -234,7 +242,8 @@ impl Gallery2App {
 
         let mut tab_bar = h_flex()
             .id("gallery-tab-bar")
-            .gap(gap)
+            .when(wrap_tabs, |bar| bar.w_full().grid_cols(columns))
+            .gap(if stacked { 6. } else { gap })
             .items_center()
             .a11y_role(Role::TabList)
             .a11y_label("Gallery 2.0 Showcase Tabs");
@@ -245,7 +254,11 @@ impl Gallery2App {
                 div()
                     .id(tab.id())
                     .h(theme.density.control_height())
-                    .px(theme.density.padding_x())
+                    .px(if stacked {
+                        4.
+                    } else {
+                        theme.density.padding_x()
+                    })
                     .rounded(theme.radius_md)
                     .items_center()
                     .justify_center()
@@ -267,7 +280,11 @@ impl Gallery2App {
                     })
                     .child(
                         text(tab.label())
-                            .size(theme.density.font_size())
+                            .size(if stacked {
+                                theme.density.font_size().min(14.)
+                            } else {
+                                theme.density.font_size()
+                            })
                             .weight(if active { 600 } else { 500 })
                             .color(if active {
                                 theme.accent_foreground
@@ -278,9 +295,22 @@ impl Gallery2App {
             );
         }
 
+        // Keep the controls reachable even when the two switchers can no
+        // longer share one row. The desktop layout retains its natural sizes.
+        let switches = if stacked {
+            v_flex()
+                .w_full()
+                .gap(6.)
+                .child(theme_row.w_full().grid_cols(theme_columns))
+                .child(density_row.w_full().grid_cols(3))
+        } else {
+            h_flex().gap(10.).child(theme_row).child(density_row)
+        };
+
         v_flex()
             .id("gallery-header")
             .w_full()
+            .flex_shrink_0()
             .p(12.0)
             .gap(gap)
             .bg(theme.surface)
@@ -292,13 +322,15 @@ impl Gallery2App {
                     .justify_between()
                     .items_center()
                     .gap(gap)
-                    .child(
-                        text("Jian Gallery 2.0 — 25 jian-kit Components + Live OpDslView")
-                            .size(15.0)
-                            .weight(700)
-                            .color(theme.text_primary),
-                    )
-                    .child(h_flex().gap(10.0).child(theme_row).child(density_row)),
+                    .when(!stacked, |row| {
+                        row.child(
+                            text("Jian Gallery 2.0 — 25 jian-kit Components + Live OpDslView")
+                                .size(15.0)
+                                .weight(700)
+                                .color(theme.text_primary),
+                        )
+                    })
+                    .child(switches),
             )
             .child(tab_bar)
     }
@@ -449,7 +481,7 @@ impl Render for Gallery2App {
             .track_focus(&self.focus_handle)
             .a11y_role(Role::Region)
             .a11y_label("Jian Gallery 2.0")
-            .child(self.render_header(theme, cx))
+            .child(self.render_header(window.viewport_size().0, theme, cx))
             .child(body)
     }
 }
