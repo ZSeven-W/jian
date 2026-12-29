@@ -49,6 +49,7 @@ thiserror       = { workspace = true }
 jian-action-surface = { path = "../jian-action-surface", version = "0.2.1", optional = true, features = ["mcp"] }
 jian-asp        = { path = "../jian-asp", version = "0.2.1", optional = true, default-features = false }
 winit           = "0.30"
+blake3          = "1.5"
 async-trait     = "0.1"
 serde           = { workspace = true }
 serde_json      = { workspace = true }
