@@ -12,6 +12,7 @@ pub mod cancel;
 pub mod capability;
 pub mod catalog;
 pub mod context;
+pub mod diagnostics;
 pub mod error;
 pub mod executor;
 pub mod policy;
@@ -28,6 +29,7 @@ pub use animation_registry::{
 pub use capability::{Capability, CapabilityGate, DeclaredCapabilityGate, DummyCapabilityGate};
 pub use catalog::{preview_action_descriptors, ActionDescriptor};
 pub use context::ActionContext;
+pub use diagnostics::{ActionDiagnostic, DiagnosticSeverity};
 pub use executor::{execute_list_async, ExecOutcome};
 pub use policy::{ActionPolicy, AllowListPolicy, PreviewActionPolicy};
 pub use registry::ActionRegistry;

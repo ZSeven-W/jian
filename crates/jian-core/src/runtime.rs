@@ -70,6 +70,8 @@ mod text_input;
 mod variant_swap;
 mod websocket_runtime;
 
+pub use diagnostics::MAX_PENDING_ACTION_OUTCOMES;
+
 pub use ime_handshake::{ImeConfirmOutcome, ImeControlOp, ImeHost, ImeSnapshot};
 pub use lifecycle_dispatch::LifecycleScope;
 pub use pump::FrameDirective;
@@ -116,7 +118,9 @@ pub struct Runtime {
     dirty: bool,
     task_queue: TaskQueue,
     action_outcomes: Vec<ReportedActionOutcome>,
+    action_diagnostics: Rc<RefCell<Vec<crate::action::ActionDiagnostic>>>,
     action_reporting_enabled: bool,
+    action_outcome_subscription_enabled: bool,
     task_clock: Arc<TaskClock>,
     document_generation: u64,
 
@@ -154,6 +158,7 @@ pub struct Runtime {
     pub clipboard: Rc<dyn ClipboardService>,
     pub platform: Rc<dyn PlatformService>,
     pub capabilities: Rc<dyn CapabilityGate>,
+    capability_trust: Option<Rc<dyn crate::capability::CapabilityTrust>>,
     /// R3 effect sink — every effect-producing action hands its request
     /// here. `NullEffectSink` for non-Preview runtimes; hosts override
     /// via `set_effect_sink`.

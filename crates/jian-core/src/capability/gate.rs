@@ -98,6 +98,30 @@ pub trait CapabilityGate {
     fn check(&self, needed: Capability, action: &'static str, now_ms: u64) -> bool;
 }
 
+/// Host trust decision composed with the document's declared capabilities.
+/// The declaration remains necessary but not sufficient: external hosts can
+/// deny sensitive capabilities until explicitly authorized.
+pub trait CapabilityTrust {
+    fn is_capability_authorized(&self, capability: Capability) -> bool;
+}
+
+pub struct TrustedCapabilityGate {
+    declared: Rc<dyn CapabilityGate>,
+    trust: Rc<dyn CapabilityTrust>,
+}
+
+impl TrustedCapabilityGate {
+    pub fn new(declared: Rc<dyn CapabilityGate>, trust: Rc<dyn CapabilityTrust>) -> Self {
+        Self { declared, trust }
+    }
+}
+
+impl CapabilityGate for TrustedCapabilityGate {
+    fn check(&self, needed: Capability, action: &'static str, now_ms: u64) -> bool {
+        self.trust.is_capability_authorized(needed) && self.declared.check(needed, action, now_ms)
+    }
+}
+
 /// Permissive gate — every check returns true. Used in `Runtime::new()`
 /// for tests that don't want to declare capabilities.
 pub struct DummyCapabilityGate;
@@ -168,6 +192,25 @@ impl CapabilityGate for DeclaredCapabilityGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TrustSet(HashSet<Capability>);
+    impl CapabilityTrust for TrustSet {
+        fn is_capability_authorized(&self, capability: Capability) -> bool {
+            self.0.contains(&capability)
+        }
+    }
+
+    #[test]
+    fn trusted_gate_requires_both_declared_and_host_authorization() {
+        let declared: Rc<dyn CapabilityGate> =
+            Rc::new(DeclaredCapabilityGate::from_iter([Capability::Network]));
+        let gate = TrustedCapabilityGate::new(
+            declared,
+            Rc::new(TrustSet(HashSet::from([Capability::Storage]))),
+        );
+        assert!(!gate.check(Capability::Network, "fetch", 1));
+        assert!(!gate.check(Capability::Storage, "storage_set", 1));
+    }
 
     #[test]
     fn dummy_allows_all() {

@@ -483,6 +483,7 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
         }));
     }
     let host = install_updater_from_doc(host);
+    let host = crate::desktop_services::attach_desktop_services(host);
 
     // Plan 18 ASP prod mode / C4: if `--asp <arg>` was passed, bind
     // the listener + spawn the accept thread BEFORE entering the

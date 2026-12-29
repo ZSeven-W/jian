@@ -149,6 +149,8 @@ impl Runtime {
         context.node_id = source_node_id;
         context.handler = Some(event.handler_key().to_owned());
         if let Some(list) = handler_list {
+            let context_node_id = context.node_id.clone();
+            let context_handler = context.handler.clone();
             match self.task_queue.spawn(
                 &self.actions,
                 &list,
@@ -159,14 +161,28 @@ impl Runtime {
                 Ok(_) => {
                     self.collect_task_outcomes();
                 }
-                Err(error) if self.action_reporting_enabled => {
-                    self.action_outcomes.push(ReportedActionOutcome {
-                        outcome: ExecOutcome {
-                            result: Err(error),
-                            warnings: Vec::new(),
-                        },
-                        source: Some(event.handler_key().to_owned()),
-                    });
+                Err(error)
+                    if self.action_reporting_enabled
+                        || self.action_outcome_subscription_enabled =>
+                {
+                    if self.action_reporting_enabled {
+                        self.push_action_diagnostic(
+                            crate::action::diagnostics::error_diagnostic_from_context(
+                                &error,
+                                context_node_id,
+                                context_handler,
+                            ),
+                        );
+                    }
+                    if self.action_outcome_subscription_enabled {
+                        self.push_action_outcome(ReportedActionOutcome {
+                            outcome: ExecOutcome {
+                                result: Err(error),
+                                warnings: Vec::new(),
+                            },
+                            source: Some(event.handler_key().to_owned()),
+                        });
+                    }
                 }
                 Err(_) => {}
             }
@@ -198,6 +214,15 @@ impl Runtime {
 
     /// Build an ActionContext tied to this runtime's services.
     pub fn make_action_ctx(&self) -> ActionContext {
+        let observer: Rc<dyn crate::action::services::ActionObserver> =
+            if self.action_reporting_enabled {
+                Rc::new(crate::action::diagnostics::ReportingObserver::new(
+                    self.observer.clone(),
+                    self.action_diagnostics.clone(),
+                ))
+            } else {
+                self.observer.clone()
+            };
         ActionContext {
             state: self.state.clone(),
             scheduler: self.scheduler.clone(),
@@ -221,7 +246,7 @@ impl Runtime {
             effect_sink: self.effect_sink.clone(),
             ui_mutation_sink: self.ui_mutation_sink.clone(),
             animation_sink: self.animation_sink.clone(),
-            observer: self.observer.clone(),
+            observer,
             // Never taken here: `make_action_ctx` also builds contexts
             // for due timers, websocket pumps and lifecycle hooks, and a
             // take at this altitude let the FIRST of those burn the id

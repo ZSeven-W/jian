@@ -406,7 +406,14 @@ impl Runtime {
             crate::action_surface::derive_actions(&doc.schema, &crate::action_surface::BUILD_SALT);
         let focus_chain = collect_focus_chain(&doc);
         self.audit = Some(audit);
-        self.capabilities = capabilities;
+        self.capabilities = if let Some(trust) = self.capability_trust.clone() {
+            let declared: Rc<dyn crate::capability::CapabilityGate> = capabilities;
+            Rc::new(crate::capability::TrustedCapabilityGate::new(
+                declared, trust,
+            ))
+        } else {
+            capabilities
+        };
         if let Some(route_snapshot) = route_snapshot {
             self.nav.restore(route_snapshot, &valid_paths);
         }

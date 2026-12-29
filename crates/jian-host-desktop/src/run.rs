@@ -595,6 +595,12 @@ impl ApplicationHandler for RunApp {
             needs_redraw = true;
         }
 
+        let now = self.host.launch_epoch.elapsed().as_millis() as u64;
+        if self.host.desktop_diagnostics_enabled() {
+            for line in self.host.drain_desktop_diagnostics(now) {
+                eprintln!("{line}");
+            }
+        }
         let needs_polling = self.host.reload_rx.is_some()
             || self.has_mcp_drain()
             || self.has_asp_drain()
@@ -624,6 +630,12 @@ impl ApplicationHandler for RunApp {
             presenter.detach();
         }
         self.wgpu = None;
+        if self.host.desktop_diagnostics_enabled() {
+            let now = self.host.launch_epoch.elapsed().as_millis() as u64;
+            for line in self.host.drain_desktop_diagnostics(now) {
+                eprintln!("{line}");
+            }
+        }
         if let Some(hook) = self.host.shutdown_hook.take() {
             hook(&mut self.host.runtime);
         }

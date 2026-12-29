@@ -74,7 +74,14 @@ impl Runtime {
                     Some(format!("websocket:{id}")),
                 ) {
                     if self.action_reporting_enabled {
-                        self.action_outcomes.push(ReportedActionOutcome {
+                        self.push_action_diagnostic(
+                            crate::action::diagnostics::error_diagnostic_from_context(
+                                &error, None, None,
+                            ),
+                        );
+                    }
+                    if self.action_outcome_subscription_enabled {
+                        self.push_action_outcome(ReportedActionOutcome {
                             outcome: ExecOutcome {
                                 result: Err(error),
                                 warnings: Vec::new(),
