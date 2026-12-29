@@ -10,6 +10,9 @@ use std::rc::Rc;
 /// Maximum number of undrained structured action diagnostics retained.
 pub const MAX_PENDING_ACTION_DIAGNOSTICS: usize = 256;
 
+/// Maximum UTF-8 bytes retained per document-controlled context field.
+pub const MAX_DIAGNOSTIC_CONTEXT_BYTES: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
     Error,
@@ -214,8 +217,21 @@ pub fn error_diagnostic_from_context(
 
 pub(crate) fn push_bounded(
     entries: &Rc<RefCell<Vec<ActionDiagnostic>>>,
-    diagnostic: ActionDiagnostic,
+    mut diagnostic: ActionDiagnostic,
 ) {
+    for value in [&mut diagnostic.node_id, &mut diagnostic.handler]
+        .into_iter()
+        .flatten()
+    {
+        if value.len() > MAX_DIAGNOSTIC_CONTEXT_BYTES {
+            let mut end = MAX_DIAGNOSTIC_CONTEXT_BYTES - 3;
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            // Replace the allocation so the queue cannot retain the full input.
+            *value = format!("{}...", &value[..end]);
+        }
+    }
     let mut entries = entries.borrow_mut();
     if entries.len() >= MAX_PENDING_ACTION_DIAGNOSTICS {
         entries.remove(0);

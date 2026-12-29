@@ -33,6 +33,10 @@ impl StorageBackend for FailingStorage {
 }
 
 fn runtime() -> Runtime {
+    runtime_with_id("save")
+}
+
+fn runtime_with_id(node_id: &str) -> Runtime {
     let src = r#"{
       "version":"1.2","formatVersion":"1.2","id":"desktop.diag",
       "app":{"id":"desktop.diag","name":"Diag","version":"1.0","capabilities":["storage"]},
@@ -41,7 +45,8 @@ fn runtime() -> Runtime {
          "events":{"onTap":[{"storage_set":{"answer":"42"}}]}}
       ]
     }"#;
-    let schema: jian_ops_schema::document::PenDocument = serde_json::from_str(src).unwrap();
+    let src = src.replace(r#""save""#, &serde_json::to_string(node_id).unwrap());
+    let schema: jian_ops_schema::document::PenDocument = serde_json::from_str(&src).unwrap();
     let mut rt = Runtime::new_from_document(schema).unwrap();
     rt.enable_action_reporting();
     rt.storage = Rc::new(FailingStorage);
@@ -82,6 +87,27 @@ fn drains_action_failures_without_leaking_payload_or_consuming_outcomes() {
         state.drain(&mut rt, 1010).is_empty(),
         "drained exactly once"
     );
+}
+
+#[test]
+fn authored_node_context_is_bounded_and_cannot_forge_a_log_line() {
+    let id = format!("save\r\n\x1b[31m{}END", "界".repeat(4096));
+    let mut rt = runtime_with_id(&id);
+    tap(&mut rt);
+    let lines = DesktopDiagnostics::new().drain(&mut rt, 1000);
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    assert!(!line.chars().any(char::is_control));
+    let (_, context) = line.split_once(" node=").unwrap();
+    let (node, _) = context.split_once(" handler=onTap").unwrap();
+    assert!(node.starts_with(r"save\r\n\u{1b}[31m"));
+    assert!(node.ends_with("..."));
+    assert!(node.len() <= 128);
+    assert!(!line.contains(SENSITIVE));
+
+    tap(&mut rt);
+    let entries = rt.take_action_diagnostics();
+    assert!(entries[0].node_id.as_ref().unwrap().len() <= 128);
 }
 
 #[test]

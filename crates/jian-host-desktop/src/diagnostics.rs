@@ -1,6 +1,8 @@
 //! Rate-limited, payload-safe desktop diagnostic consumption.
 
-use jian_core::action::diagnostics::{classify_load_warning, ActionDiagnostic, DiagnosticSeverity};
+use jian_core::action::diagnostics::{
+    classify_load_warning, ActionDiagnostic, DiagnosticSeverity, MAX_DIAGNOSTIC_CONTEXT_BYTES,
+};
 use jian_core::Runtime;
 use std::collections::HashMap;
 
@@ -91,6 +93,24 @@ impl DesktopDiagnostics {
     }
 }
 
+fn append_context(line: &mut String, value: &str) {
+    let start = line.len();
+    let mut cutoff = start;
+    for ch in value.chars() {
+        line.extend(ch.escape_debug());
+        let bytes = line.len() - start;
+        if bytes > MAX_DIAGNOSTIC_CONTEXT_BYTES {
+            // Leave space for the marker without splitting UTF-8 or an escape.
+            line.truncate(cutoff);
+            line.push_str("...");
+            break;
+        }
+        if bytes <= MAX_DIAGNOSTIC_CONTEXT_BYTES - 3 {
+            cutoff = line.len();
+        }
+    }
+}
+
 fn format_action_diagnostic(diagnostic: &ActionDiagnostic) -> String {
     let severity = match diagnostic.severity {
         DiagnosticSeverity::Error => "error",
@@ -101,11 +121,29 @@ fn format_action_diagnostic(diagnostic: &ActionDiagnostic) -> String {
         line.push_str(&format!(" action={action}"));
     }
     if let Some(node_id) = diagnostic.node_id.as_deref() {
-        line.push_str(&format!(" node={node_id}"));
+        line.push_str(" node=");
+        append_context(&mut line, node_id);
     }
     if let Some(handler) = diagnostic.handler.as_deref() {
-        line.push_str(&format!(" handler={handler}"));
+        line.push_str(" handler=");
+        append_context(&mut line, handler);
     }
     line.push_str(&format!(": {}", diagnostic.reason));
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handler_is_bounded_after_escaping_without_partial_sequences() {
+        let diagnostic =
+            ActionDiagnostic::warning("test", None, None, Some("\x1b".repeat(128)), "reason");
+        let line = format_action_diagnostic(&diagnostic);
+        let (_, handler) = line.split_once(" handler=").unwrap();
+        let handler = handler.strip_suffix(": reason").unwrap();
+        assert_eq!(handler, format!("{}...", r"\u{1b}".repeat(20)));
+        assert!(handler.len() <= MAX_DIAGNOSTIC_CONTEXT_BYTES);
+    }
 }
