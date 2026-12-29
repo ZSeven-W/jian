@@ -4,8 +4,8 @@
 
 use jian_core::Runtime;
 use jian_host_desktop::services::{
-    default_storage_root, DesktopImageResolver, DesktopNetworkClient, DesktopOpenUrl, StorageError,
-    StorageMode, StorageSnapshot, UnavailableStorage,
+    default_storage_root, DesktopClipboard, DesktopImageResolver, DesktopNetworkClient,
+    DesktopOpenUrl, StorageError, StorageMode, StorageSnapshot, UnavailableStorage,
 };
 use jian_host_desktop::trust::{declared_capabilities, HostTrustPolicy};
 use jian_host_desktop::DesktopHost;
@@ -41,6 +41,12 @@ pub fn attach_desktop_services(host: DesktopHost) -> DesktopHost {
             Some(policy) => DesktopImageResolver::with_trust_policy(policy.as_ref()),
             None => DesktopImageResolver::new(),
         });
+    }
+    if host.runtime.clipboard.is_placeholder() {
+        match DesktopClipboard::new_with_trusted_input(host.trusted_input()) {
+            Ok(clipboard) => host.runtime.clipboard = Rc::new(clipboard),
+            Err(error) => eprintln!("jian: clipboard initialization failed: {error}"),
+        }
     }
     if host.runtime.platform.is_placeholder() {
         host.runtime.platform = Rc::new(DesktopOpenUrl::system_with_trusted_input(
@@ -78,6 +84,23 @@ mod tests {
     use super::*;
     use jian_core::geometry::point;
     use jian_core::gesture::{PointerEvent, PointerPhase};
+    use jian_host_desktop::services::clipboard::ClipboardBackend;
+    use jian_host_desktop::trusted_input::TrustedInputKind;
+    use std::cell::RefCell;
+
+    struct RecordingClipboard {
+        writes: Rc<RefCell<usize>>,
+    }
+
+    impl ClipboardBackend for RecordingClipboard {
+        fn read_text(&mut self) -> Result<String, String> {
+            Ok("clip".into())
+        }
+        fn write_text(&mut self, _text: &str) -> Result<(), String> {
+            *self.writes.borrow_mut() += 1;
+            Ok(())
+        }
+    }
 
     fn host_with_failing_action() -> DesktopHost {
         let src = r#"{
@@ -111,6 +134,187 @@ mod tests {
             );
         }
         assert!(emitted > 0, "structured diagnostics remain visible");
+    }
+
+    #[test]
+    fn sensitive_services_require_fresh_input_and_delayed_grant_expires() {
+        let schema: jian_ops_schema::document::PenDocument =
+            serde_json::from_str(
+                r#"{
+                  "version":"1.2","formatVersion":"1.2","id":"intent.demo",
+                  "app":{"id":"intent.demo","name":"Intent","version":"1","capabilities":["clipboard","network"]},
+                  "state":{
+                    "copied":{"type":"bool","default":false},
+                    "opened":{"type":"bool","default":false},
+                    "delay_opened":{"type":"bool","default":false},
+                    "short_delay_opened":{"type":"bool","default":false}
+                  },
+                  "children":[
+                    {"type":"rectangle","id":"copy","x":0,"y":0,"width":100,"height":40,
+                     "events":{"onTap":[
+                       {"copy":{"text":"'hello'"}},
+                       {"set":{"$app.copied":"true"}}
+                     ]}},
+                    {"type":"rectangle","id":"open","x":100,"y":0,"width":100,"height":40,
+                     "events":{"onTap":[
+                       {"open_url":{"url":"'https://example.test/'"}},
+                       {"set":{"$app.opened":"true"}}
+                     ]}},
+                    {"type":"rectangle","id":"delay","x":200,"y":0,"width":100,"height":40,
+                     "events":{"onTap":[
+                       {"delay":{"ms":60000}},
+                       {"open_url":{"url":"'https://example.test/'"}},
+                       {"set":{"$app.delay_opened":"true"}}
+                     ]}},
+                    {"type":"rectangle","id":"short_delay","x":300,"y":0,"width":100,"height":40,
+                     "events":{"onTap":[
+                       {"delay":{"ms":1000}},
+                       {"open_url":{"url":"'https://example.test/'"}},
+                       {"set":{"$app.short_delay_opened":"true"}}
+                     ]}}
+                  ]
+                }"#,
+            )
+            .unwrap();
+        let mut rt = jian_core::Runtime::new_from_document(schema).unwrap();
+        rt.build_layout((400.0, 100.0)).unwrap();
+        rt.rebuild_spatial();
+        let mut host = DesktopHost::new(rt, "intent");
+        let writes = Rc::new(RefCell::new(0usize));
+        let write_log = writes.clone();
+        let trusted = host.trusted_input();
+        let clipboard = DesktopClipboard::with_trusted_input(
+            move || {
+                Ok(Box::new(RecordingClipboard {
+                    writes: write_log.clone(),
+                }) as Box<dyn ClipboardBackend>)
+            },
+            trusted.clone(),
+        );
+        let opener_calls = Rc::new(RefCell::new(0usize));
+        let opener_log = opener_calls.clone();
+        let platform = DesktopOpenUrl::with_trusted_input(
+            move |_| {
+                *opener_log.borrow_mut() += 1;
+                Ok(())
+            },
+            trusted,
+        );
+        host.runtime.clipboard = Rc::new(clipboard);
+        host.runtime.platform = Rc::new(platform);
+        let mut host = attach_desktop_services(host);
+
+        let tap_at = |host: &mut DesktopHost, x: f32, now: u64| {
+            host.certify_user_input(TrustedInputKind::MousePress, now);
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                host.runtime.dispatch_pointer(PointerEvent::simple_at(
+                    1,
+                    phase,
+                    point(x, 20.0),
+                    now,
+                ));
+            }
+            host.runtime.pump(now);
+        };
+
+        // No activation: neither sensitive service may run or fall back.
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            host.runtime
+                .dispatch_pointer(PointerEvent::simple_at(1, phase, point(50.0, 20.0), 10));
+        }
+        host.runtime.pump(10);
+        assert_eq!(*writes.borrow(), 0);
+        assert_eq!(
+            host.runtime
+                .state
+                .app_get("copied")
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+
+        // Normal click grants one copy; replay cannot run a second action.
+        tap_at(&mut host, 50.0, 100);
+        assert_eq!(*writes.borrow(), 1);
+        assert_eq!(
+            host.runtime
+                .state
+                .app_get("copied")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            host.runtime.dispatch_pointer(PointerEvent::simple_at(
+                1,
+                phase,
+                point(50.0, 20.0),
+                120,
+            ));
+        }
+        host.runtime.pump(120);
+        assert_eq!(
+            *writes.borrow(),
+            1,
+            "replayed grant must not touch clipboard"
+        );
+
+        // Normal click opens URL once; a later click without fresh grant is rejected
+        // and must not set the success marker.
+        tap_at(&mut host, 150.0, 200);
+        assert_eq!(*opener_calls.borrow(), 1);
+        assert_eq!(
+            host.runtime
+                .state
+                .app_get("opened")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        host.runtime
+            .state
+            .app_set("opened", serde_json::json!(false));
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            host.runtime.dispatch_pointer(PointerEvent::simple_at(
+                1,
+                phase,
+                point(150.0, 20.0),
+                220,
+            ));
+        }
+        host.runtime.pump(220);
+        assert_eq!(*opener_calls.borrow(), 1);
+        assert_eq!(
+            host.runtime
+                .state
+                .app_get("opened")
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "rejected open_url must not execute the success marker"
+        );
+
+        // A delayed chain using a 60s-old grant is rejected after expiry.
+        tap_at(&mut host, 250.0, 1_000);
+        host.runtime.pump(61_001);
+        assert_eq!(*opener_calls.borrow(), 1);
+        assert_eq!(
+            host.runtime
+                .state
+                .app_get("delay_opened")
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+
+        // A 1s async delay is still below the 5s host TTL but must not carry
+        // the interaction grant into the delayed chain.
+        tap_at(&mut host, 350.0, 62_000);
+        host.runtime.pump(63_000);
+        assert_eq!(*opener_calls.borrow(), 1);
+        assert_eq!(
+            host.runtime
+                .state
+                .app_get("short_delay_opened")
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "short async delay must not authorize open_url"
+        );
     }
 }
 

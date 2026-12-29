@@ -58,7 +58,7 @@ impl ActionImpl for CopyText {
             EffectOutcome::Unsupported => {}
         }
         ctx.clipboard
-            .write_text(text)
+            .write_text_with_context(&ectx, text)
             .await
             .map_err(|error| ActionError::Custom(format!("copy: {error}")))
     }
@@ -76,9 +76,20 @@ impl ActionImpl for PasteText {
 
     async fn execute(&self, ctx: &ActionContext) -> ActionResult {
         require_clipboard(ctx, "paste")?;
+        // Validate the write target before touching the system clipboard.
+        ctx.state
+            .validate_write_path(&self.into, ctx.page_id.as_deref(), ctx.node_id.as_deref())
+            .map_err(|error| ActionError::Custom(format!("paste: {error}")))?;
+        let ectx = EffectRequestContext {
+            handler: ctx.handler.clone(),
+            node_id: ctx.node_id.clone(),
+            activation: ctx.activation,
+            document_generation: ctx.document_generation,
+            at_ms: ctx.now_ms(),
+        };
         let text = ctx
             .clipboard
-            .read_text()
+            .read_text_with_context(&ectx)
             .await
             .map_err(|error| ActionError::Custom(format!("paste: {error}")))?;
         super::state::write_path(ctx, &self.into, Value::String(text))

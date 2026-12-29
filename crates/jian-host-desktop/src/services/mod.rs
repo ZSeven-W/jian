@@ -14,6 +14,9 @@ pub mod storage_persistent;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 
+#[cfg(feature = "clipboard")]
+pub use clipboard::DesktopClipboard;
+
 #[cfg(feature = "network")]
 pub mod image_resolver;
 #[cfg(feature = "network")]
