@@ -13,7 +13,7 @@ description  = "Command-line toolchain for the Jian runtime (.op files)"
 # `jian-text` (zero Skia, zero softbuffer). Disable for a headless-only build
 # (`cargo build --no-default-features`).
 default = ["player"]
-player  = ["dep:jian-host-desktop", "jian-host-desktop/wgpu-backend", "jian-host-desktop/run", "jian-host-desktop/network", "dep:jian-ui", "dep:notify"]
+player  = ["dep:jian-host-desktop", "jian-host-desktop/wgpu-backend", "jian-host-desktop/run", "jian-host-desktop/network", "jian-host-desktop/clipboard", "dep:jian-ui", "dep:notify"]
 wgpu-backend = ["player"]
 # `jian dev --mcp` flag. Pulls the MCP server from
 # `jian-action-surface` + the host's mcp drain integration. Off by

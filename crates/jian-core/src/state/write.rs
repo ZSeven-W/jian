@@ -48,6 +48,39 @@ impl StateGraph {
         self.set_scope_root(path.scope, root_key, root_value, context_page, context_node)
     }
 
+    /// Validate that `path` is writable in the current context without
+    /// mutating state. Used by paste before reading the system clipboard.
+    pub fn validate_write_path(
+        &self,
+        path: &StatePath,
+        context_page: Option<&str>,
+        context_node: Option<&str>,
+    ) -> Result<(), WriteError> {
+        path.check_writable()?;
+        let Segment::Key(root_key) = &path.segments[0] else {
+            return Err(WriteError::Path(PathError::IndexedWriteRoot));
+        };
+        if path.segments.len() == 1 {
+            return match path.scope {
+                Scope::Page if context_page.is_none() => Err(WriteError::MissingContext("$page")),
+                Scope::SelfNode if context_node.is_none() => {
+                    Err(WriteError::MissingContext("$self"))
+                }
+                Scope::Route | Scope::Storage | Scope::Viewport => {
+                    Err(WriteError::Path(PathError::ReadOnlyScope(path.scope)))
+                }
+                _ => {
+                    let _ = root_key;
+                    Ok(())
+                }
+            };
+        }
+        let root_value = self
+            .scope_root_value(path.scope, root_key, context_page, context_node)?
+            .ok_or(WriteError::MissingRoot)?;
+        validate_nested(&root_value, &path.segments[1..])
+    }
+
     fn scope_root_value(
         &self,
         scope: Scope,
@@ -142,6 +175,39 @@ fn write_nested(current: &mut Value, segments: &[Segment], value: Value) -> Resu
                 return Ok(());
             }
             write_nested(next, rest, value)
+        }
+    }
+}
+
+fn validate_nested(current: &Value, segments: &[Segment]) -> Result<(), WriteError> {
+    let Some((first, rest)) = segments.split_first() else {
+        return Ok(());
+    };
+    match first {
+        Segment::Key(key) => {
+            let Value::Object(map) = current else {
+                return Err(WriteError::TypeMismatch);
+            };
+            if rest.is_empty() {
+                return Ok(());
+            }
+            let next = map.get(key).ok_or(WriteError::MissingIntermediate)?;
+            validate_nested(next, rest)
+        }
+        Segment::Index(index) => {
+            let Value::Array(items) = current else {
+                return Err(WriteError::TypeMismatch);
+            };
+            let Some(next) = items.get(*index) else {
+                return Err(WriteError::OutOfBounds {
+                    index: *index,
+                    len: items.len(),
+                });
+            };
+            if rest.is_empty() {
+                return Ok(());
+            }
+            validate_nested(next, rest)
         }
     }
 }

@@ -91,6 +91,9 @@ impl ClipboardService for NullClipboard {
     async fn write_text(&self, _: &str) -> Result<(), ServiceError> {
         Err(ServiceError("clipboard unavailable".into()))
     }
+    fn is_placeholder(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
