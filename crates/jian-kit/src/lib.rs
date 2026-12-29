@@ -36,6 +36,8 @@ mod segmented_control;
 pub mod stepper;
 pub mod text_inputs;
 pub mod theme;
+#[cfg(feature = "design-tokens")]
+pub mod tokens;
 pub mod virtualized;
 
 pub use canvas_and_timeline::{

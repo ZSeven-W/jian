@@ -80,10 +80,15 @@ impl FormsTabState {
 
 /// Render Tab 2 (`Forms`): `Input`, `TextArea`, `ScrubInput`, `ColorPicker`, `Select`, `Combobox`.
 pub fn render_forms_tab(state: &FormsTabState, theme: Theme) -> Div {
+    forms_layout(state, theme, None)
+}
+
+pub(crate) fn forms_layout(state: &FormsTabState, theme: Theme, narrow: Option<f32>) -> Div {
     let gap = theme.density.gap();
 
     let left_col = v_flex()
-        .flex_1()
+        .when(narrow.is_none(), |d| d.flex_1())
+        .when(narrow.is_some(), |d| d.w_full().min_w(0.))
         .p(14.0)
         .gap(12.0)
         .rounded(theme.radius_lg)
@@ -121,7 +126,8 @@ pub fn render_forms_tab(state: &FormsTabState, theme: Theme) -> Div {
         );
 
     let right_col = v_flex()
-        .flex_1()
+        .when(narrow.is_none(), |d| d.flex_1())
+        .when(narrow.is_some(), |d| d.w_full().min_w(0.))
         .p(14.0)
         .gap(12.0)
         .rounded(theme.radius_lg)
@@ -141,21 +147,33 @@ pub fn render_forms_tab(state: &FormsTabState, theme: Theme) -> Div {
                 .child(
                     Select::new("kit-select-blend", state.select.clone())
                         .placeholder("Blend mode")
-                        .menu_bounds(Rect::xywh(580.0, 390.0, 220.0, 148.0))
+                        .menu_bounds(Rect::xywh(
+                            if narrow.is_some() { 16. } else { 580. },
+                            390.0,
+                            220.0,
+                            148.0,
+                        ))
                         .theme(theme),
                 )
                 .child(
                     Combobox::new("kit-combobox-font", state.combobox.clone())
                         .placeholder("Search font...")
-                        .menu_bounds(Rect::xywh(820.0, 390.0, 240.0, 168.0))
+                        .menu_bounds(Rect::xywh(
+                            narrow.map_or(820., |w| (w - 256.).max(0.)),
+                            390.0,
+                            240.0,
+                            168.0,
+                        ))
                         .theme(theme),
                 ),
         );
 
     h_flex()
         .id("stage-forms")
+        .when(narrow.is_some(), |d| d.flex_col())
         .w_full()
-        .flex_1()
+        .when(narrow.is_none(), |d| d.flex_1())
+        .when(narrow.is_some(), |d| d.w_full().min_w(0.))
         .p(14.0)
         .gap(14.0)
         .child(left_col)

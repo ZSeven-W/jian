@@ -1,7 +1,9 @@
 //! Headless framework test harness (`TestAppContext`) for deterministic layout
 //! snapshots, input/focus/action testing, a11y inspection, and headless `wgpu` readback.
 
+mod inspect;
 mod targets;
+pub use inspect::{Control, Inspection};
 
 pub use targets::TargetError;
 pub(crate) use targets::TargetIndex;
@@ -82,12 +84,13 @@ impl TestAppContext {
     /// Render the currently mounted root view into a [`PainterSceneAdapter`] and return
     /// a deterministic [`FrameSnapshot`].
     pub fn render_frame(&mut self) -> UiResult<FrameSnapshot> {
-        Ok(self.record_frame(None)?.0)
+        Ok(self.record_frame(None, None)?.0)
     }
 
     fn record_frame(
         &mut self,
         clear: Option<Color>,
+        renderer: Option<&jian_render::OffscreenRenderer>,
     ) -> UiResult<(FrameSnapshot, PainterSceneAdapter)> {
         let (w, h) = self.window.viewport_size();
         let mut adapter = PainterSceneAdapter::with_shared_text_engine(
@@ -96,6 +99,9 @@ impl TestAppContext {
             self.window.scale_factor(),
             self.window.text_engine().clone(),
         );
+        if let Some(renderer) = renderer {
+            renderer.prepare_layers(&mut adapter);
+        }
         if let Some(color) = clear {
             adapter.set_clear_color(color);
         }
@@ -198,7 +204,8 @@ impl TestAppContext {
         if self.window.root_view().is_none() {
             return Err(crate::UiError::NoRootView);
         }
-        let mut renderer = jian_render::OffscreenRenderer::new_headless()?;
+        let mut renderer = jian_render::OffscreenRenderer::new_headless()?
+            .with_text_engine(self.window.text_engine().clone());
         self.render_wgpu_rgba8_with(&mut renderer, clear_color)
     }
 
@@ -216,8 +223,12 @@ impl TestAppContext {
             jian_render::OffscreenConfig::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32);
         config.dpr = self.window.scale_factor();
         config.clear_color = jian_render::Color4::from_widget_color(clear_color);
-        let (snapshot, adapter) = self.record_frame(Some(clear_color))?;
+        let (snapshot, adapter) = self.record_frame(Some(clear_color), Some(renderer))?;
+        let timer = self.window.timer();
         let frame = renderer.render_scene(&config, adapter.scene())?;
+        if let Some(stats) = self.window.profile.as_mut() {
+            stats.gpu_submit_readback_us = timer.elapsed();
+        }
         Ok((snapshot, frame))
     }
 }

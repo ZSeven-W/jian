@@ -169,7 +169,7 @@ let _b = BindingEffect::new(
 
 ## Status
 
-Workspace version `0.3.0`. Rendering is pure Rust (`wgpu` + `jian-text`); the
+Workspace version `0.4.0`. Rendering is pure Rust (`wgpu` + `jian-text`); the
 core is host-agnostic and ships offline validation, nested state writes,
 persistent-storage contracts, sanitized action diagnostics, and startup/AOT
 support. See [runtime support and compatibility](../../docs/runtime-support.md)

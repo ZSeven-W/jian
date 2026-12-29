@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jian UI · Component market</title>
+<style>
+:root{color-scheme:dark;--surface:#1b2330;--rule:#303d51;--ink:#edf4ff;--muted:#acbcd0;--accent:#82e6c5}
+body{margin:0 auto;padding:5vw;max-width:1120px;background:#101622;color:var(--ink);font:16px/1.55 system-ui}b{color:var(--accent);letter-spacing:.12em}h1{font-size:clamp(32px,6vw,70px);line-height:1.1;margin:.4em 0;letter-spacing:-.04em}p,small{color:var(--muted)}
+input,button,article{border:1px solid var(--rule);border-radius:12px;color:inherit;background:var(--surface);padding:14px;font:inherit}input{width:100%;box-sizing:border-box;margin:20px 0}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}article{padding:22px;display:flex;flex-direction:column;gap:12px}h2{margin:0;font-size:22px}code{font-size:13px;color:var(--accent);overflow-wrap:anywhere}button{background:#2a384d;cursor:pointer;margin-top:auto}button:hover{border-color:var(--accent)}
+</style>
+<b>简　/　JIAN UI</b><h1>Component market</h1><p>Choose a native Rust starter. Each includes design tokens and a headless interaction test. Run the install command in a terminal, then enter the new directory and run <code>cargo test</code> or <code>cargo run</code>.</p>
+<input aria-label="Search components" type="search" placeholder="Search components and categories">
+<main></main>
+<script>
+const items=__CATALOG__, main=document.querySelector("main"),search=document.querySelector("input");
+function draw(){
+ main.replaceChildren();
+ for(const x of items.filter(c=>Object.values(c).join(' ').toLowerCase().includes(search.value.toLowerCase()))){
+  const card=document.createElement("article");
+  const add=(tag,text)=>{const el=document.createElement(tag);el.textContent=text;card.append(el);return el};
+  add("small",x.category+" · "+x.kind+" · v"+x.version);add("h2",x.label);
+  const command="jian-ui-test new "+x.id+" my-"+x.id;
+  add("code",command);
+  const btn=add("button","Copy command");
+  btn.onclick=async()=>{try{await navigator.clipboard.writeText(command);btn.textContent="Copied"}catch{btn.textContent="Select the command above"}};
+  main.append(card)
+ }
+ if(!main.children.length)main.textContent="No components match this search."
+}
+search.oninput=draw;draw();
+</script></html>

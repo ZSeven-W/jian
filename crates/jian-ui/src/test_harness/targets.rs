@@ -53,7 +53,9 @@ impl FrameSnapshot {
 }
 
 impl TestAppContext {
-    fn indexed_frame(&mut self) -> Result<(FrameSnapshot, Box<TargetIndex>), TargetError> {
+    pub(super) fn indexed_frame(
+        &mut self,
+    ) -> Result<(FrameSnapshot, Box<TargetIndex>), TargetError> {
         self.window.test_targets = Some(Box::default());
         let frame = self.render_frame();
         let index = self.window.test_targets.take().unwrap_or_default();
@@ -86,7 +88,18 @@ impl TestAppContext {
             return Err(TargetError::Ambiguous(target));
         }
         if !frame.element_bounds.contains_key(&id) {
-            return Err(TargetError::Missing(target));
+            let tree = self.inspect_frame(frame, &index);
+            let mut found = tree
+                .controls
+                .iter()
+                .filter(|c| c.embedded && c.id == id.stable_key());
+            let c = found
+                .next()
+                .ok_or_else(|| TargetError::Missing(target.clone()))?;
+            if found.next().is_some() {
+                return Err(TargetError::Ambiguous(target));
+            }
+            return self.activate_control(c);
         }
         let mut hits = self
             .window
@@ -111,25 +124,48 @@ impl TestAppContext {
 
     /// Click a unique native control by exact role and accessible label.
     /// A custom element can associate its node via [`crate::Window::register_a11y_hitbox`].
-    /// Embedded DSL nodes are inspectable but do not have native per-node hitboxes.
+    /// Embedded controls dispatch through their owning OpDslView.
     pub fn click_by_role(&mut self, role: Role, label: &str) -> Result<FrameSnapshot, TargetError> {
-        let (frame, index) = self.indexed_frame()?;
-        let (_, node) = frame.by_role(role, label)?;
-        let target = format!("{role:?} {label:?}");
-        if node.is_disabled() {
-            return Err(TargetError::Disabled(target));
-        }
-        let hit = index.nodes.iter().find_map(|&(i, h)| {
-            let spec = &self.window.a11y_nodes[i];
-            (spec.role == role && spec.label.as_deref() == Some(label)).then_some(h)
-        });
-        self.click_checked(
-            hit.ok_or_else(|| TargetError::NotClickable(target.clone()))?,
-            target,
-        )
+        self.click_by_role_in(role, label, None)
     }
 
-    fn click_checked(
+    pub fn touch_on(&mut self, id: impl Into<ElementId>) -> Result<(), TargetError> {
+        let id = id.into();
+        let p = self.pointer_target(id.clone())?;
+        let tree = self.inspect()?;
+        let control = tree
+            .controls
+            .iter()
+            .find(|c| !c.embedded && c.id == id.stable_key());
+        if let Some(c) = control {
+            if c.disabled {
+                return Err(TargetError::Disabled(id.to_string()));
+            }
+            if let Some(blocker) = &c.blocker {
+                return Err(TargetError::Blocked {
+                    target: id.to_string(),
+                    blocker: blocker.clone(),
+                });
+            }
+        }
+        let hits = self.window.hit_test(p);
+        let winner = self
+            .window
+            .click_listener_at(&hits.iter().map(|h| h.id).collect());
+        if !winner.is_some_and(|l| {
+            hits.iter()
+                .any(|h| h.id == l.hitbox_id && h.element_id.as_ref() == Some(&id))
+        }) {
+            return Err(TargetError::NotClickable(id.to_string()));
+        }
+        self.window
+            .dispatch_touch(crate::TouchPhase::Began, p, &mut self.app);
+        self.window
+            .dispatch_touch(crate::TouchPhase::Ended, p, &mut self.app);
+        Ok(())
+    }
+
+    pub(super) fn click_checked(
         &mut self,
         id: HitboxId,
         target: String,

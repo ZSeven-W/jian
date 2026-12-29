@@ -85,6 +85,22 @@ jobs:
       - name: cargo build --release
         run: cargo build --release --locked -p jian --target ${{ matrix.target }}
 
+      # Separate invocations keep dev-asp features out of the production CLI.
+      - name: Build and exercise the standalone UI test tool
+        if: hashFiles('crates/jian-ui-test/Cargo.toml') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p jian-ui-test --target ${{ matrix.target }}
+          bin="target/${{ matrix.target }}/release/jian-ui-test"
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$bin.exe"; fi
+          "$bin" --version
+          "$bin" run @editor
+          "$bin" run @forms
+          "$bin" run @narrow
+          "$bin" run @embedded
+          "$bin" market --html target/components.html --export target/catalog.json
+
       - name: resolve version
         id: ver
         shell: bash
@@ -110,6 +126,12 @@ jobs:
           mkdir -p "$out/staged"
           cp "target/${{ matrix.target }}/release/jian" "$out/staged/"
           cp LICENSE README.md "$out/staged/"
+          if [ -f crates/jian-ui-test/Cargo.toml ]; then
+            cp "target/${{ matrix.target }}/release/jian-ui-test" "$out/staged/"
+            cp target/components.html target/catalog.json "$out/staged/"
+            cp crates/jian-ui-test/README.md "$out/staged/JIAN-UI-TEST.md"
+            cp -R .agents/skills crates/jian-ui-test/scenarios "$out/staged/"
+          fi
           tar -C "$out/staged" -czf "$out/$name.tar.gz" .
           echo "ARTIFACT=$out/$name.tar.gz" >> "$GITHUB_ENV"
           echo "ARTIFACT_NAME=$name.tar.gz" >> "$GITHUB_ENV"
@@ -127,6 +149,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$out/staged" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/jian.exe" "$out/staged/"
           Copy-Item "LICENSE","README.md" "$out/staged/"
+          if (Test-Path crates/jian-ui-test/Cargo.toml) {
+            Copy-Item "target/${{ matrix.target }}/release/jian-ui-test.exe" "$out/staged/"
+            Copy-Item "target/components.html","target/catalog.json" "$out/staged/"
+            Copy-Item "crates/jian-ui-test/README.md" "$out/staged/JIAN-UI-TEST.md"
+            Copy-Item -Recurse ".agents/skills","crates/jian-ui-test/scenarios" "$out/staged/"
+          }
           Compress-Archive -Path "$out/staged/*" -DestinationPath "$out/$name.zip"
           "ARTIFACT=$out/$name.zip" | Out-File -Append -FilePath $env:GITHUB_ENV
           "ARTIFACT_NAME=$name.zip" | Out-File -Append -FilePath $env:GITHUB_ENV

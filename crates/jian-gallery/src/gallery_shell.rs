@@ -14,8 +14,8 @@ use jian_ui::prelude::*;
 use jian_ui::UiResult;
 
 use crate::op_demo::{build_gallery_op_view, GALLERY_OP_DEMO_V1, GALLERY_OP_DEMO_V2};
-use crate::tab_controls::{render_controls_tab, ControlsTabState};
-use crate::tab_forms::{render_forms_tab, FormsTabState};
+use crate::tab_controls::{controls_layout, ControlsTabState};
+use crate::tab_forms::{forms_layout, FormsTabState};
 use crate::tab_glass::{render_glass_tab, GlassTabState};
 use crate::tab_overlays::{render_overlays_tab, OverlayActions, OverlaysTabState};
 use crate::tab_workspace::{render_workspace_tab, WorkspaceTabState};
@@ -84,6 +84,7 @@ pub const GALLERY_DENSITIES: [(Density, &str, &str); 3] = [
 /// components and a live embedded [`OpDslView`].
 pub struct Gallery2App {
     pub active_tab: GalleryTab,
+    pub body_scroll: f32,
     pub theme_mode: ThemeMode,
     pub density: Density,
     pub controls: ControlsTabState,
@@ -117,6 +118,7 @@ impl Gallery2App {
 
         Ok(Self {
             active_tab: GalleryTab::Controls,
+            body_scroll: 0.,
             theme_mode: ThemeMode::Dark,
             density,
             controls,
@@ -139,6 +141,7 @@ impl Gallery2App {
     pub fn set_tab(&mut self, tab: GalleryTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            self.body_scroll = 0.;
             cx.notify();
         }
     }
@@ -413,11 +416,14 @@ impl Render for Gallery2App {
         let theme = self.theme();
         let host = cx.entity();
 
+        let width = window.viewport_size().0;
+        let narrow = width < 760.;
         let body = match self.active_tab {
-            GalleryTab::Controls => render_controls_tab(
+            GalleryTab::Controls => controls_layout(
                 host,
                 &self.controls,
                 theme,
+                narrow,
                 |this: &mut Self, tcx| {
                     this.controls.primary_clicks += 1;
                     tcx.notify();
@@ -427,7 +433,7 @@ impl Render for Gallery2App {
                     tcx.notify();
                 },
             ),
-            GalleryTab::Forms => render_forms_tab(&self.forms, theme),
+            GalleryTab::Forms => forms_layout(&self.forms, theme, narrow.then_some(width)),
             GalleryTab::Overlays => render_overlays_tab(
                 &self.overlays,
                 OverlayActions {
@@ -474,6 +480,22 @@ impl Render for Gallery2App {
             GalleryTab::LiquidGlass => render_glass_tab(host, &self.glass, theme),
         };
 
+        let body = if narrow && matches!(self.active_tab, GalleryTab::Controls | GalleryTab::Forms)
+        {
+            let entity = cx.entity();
+            v_flex().w_full().min_h(0.).flex_1().child(
+                jian_kit::VScroll::new("gallery-scroll", self.body_scroll, body)
+                    .theme(theme)
+                    .on_scroll(move |dy, max, _, app| {
+                        entity.update(app, |s, cx| {
+                            s.body_scroll = (s.body_scroll - dy).clamp(0., max);
+                            cx.notify();
+                        })
+                    }),
+            )
+        } else {
+            body
+        };
         v_flex()
             .id("gallery2-root")
             .size_full()

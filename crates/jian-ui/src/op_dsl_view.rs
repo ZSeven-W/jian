@@ -74,6 +74,13 @@ impl OpDslView {
         self
     }
 
+    pub fn host_id(&self) -> String {
+        self.element_id
+            .as_ref()
+            .map(ElementId::stable_key)
+            .unwrap_or_default()
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
     }
@@ -306,7 +313,11 @@ impl Element for OpDslElement {
 
         // Sync `.op` layout & project `.op` semantics into `jian-a11y` `TreeUpdate`.
         let a11y_prefs = *window.a11y_preferences();
-        let projected = self.entity.update(cx, |view, _| {
+        let now = window.virtual_time_ms();
+        let mut projected = self.entity.update(cx, |view, vcx| {
+            if let Some(now) = now {
+                view.pump(now, vcx);
+            }
             view.ensure_layout_for_bounds(bounds.size.x, bounds.size.y);
             project_runtime_tree_with_context(
                 &view.runtime,
@@ -315,13 +326,21 @@ impl Element for OpDslElement {
                 None,
             )
         });
-        window.register_embedded_a11y_subtree(EmbeddedA11ySubtree {
-            origin: bounds.origin,
-            update: projected.update,
-        });
-
         // Register pointer/wheel/key forwarding into `OpDslView` (bridging dirty -> `cx.notify()`).
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal, None, id.cloned());
+        for (key, node) in &mut projected.update.nodes {
+            if let Some(schema_id) = projected.id_map.get(key) {
+                node.set_author_id(schema_id.clone());
+            }
+        }
+        window.register_embedded_host(
+            EmbeddedA11ySubtree {
+                origin: bounds.origin,
+                update: projected.update,
+            },
+            Some(hitbox.id),
+        );
+        window.op_hosts.push((hitbox.id, self.entity.clone()));
         let origin = bounds.origin;
 
         let weak_down = self.weak.clone();
@@ -336,7 +355,9 @@ impl Element for OpDslElement {
                 let local = Point2D::new(ev.position.x - origin.x, ev.position.y - origin.y);
                 let mods = ev.modifiers.to_core_modifiers();
                 let _ = weak_down.update(app, |view, vcx| {
-                    let next_t = view.clock_ms.saturating_add(16);
+                    let next_t = win
+                        .virtual_time_ms()
+                        .unwrap_or_else(|| view.clock_ms.saturating_add(16));
                     let pid = view.pointer_seq;
                     let pe = PointerEvent {
                         id: PointerId(pid),
@@ -358,14 +379,16 @@ impl Element for OpDslElement {
         let weak_up = self.weak.clone();
         window.on_hitbox_mouse_up(
             &hitbox,
-            Rc::new(move |ev, _win, app| {
+            Rc::new(move |ev, win, app| {
                 if ev.button != MouseButton::Left {
                     return false;
                 }
                 let local = Point2D::new(ev.position.x - origin.x, ev.position.y - origin.y);
                 let mods = ev.modifiers.to_core_modifiers();
                 let _ = weak_up.update(app, |view, vcx| {
-                    let next_t = view.clock_ms.saturating_add(16);
+                    let next_t = win
+                        .virtual_time_ms()
+                        .unwrap_or_else(|| view.clock_ms.saturating_add(16));
                     let pid = view.pointer_seq;
                     view.pointer_seq = view.pointer_seq.wrapping_add(1).max(1);
                     let pe = PointerEvent {
@@ -388,11 +411,13 @@ impl Element for OpDslElement {
         let weak_wheel = self.weak.clone();
         window.on_hitbox_scroll(
             &hitbox,
-            Rc::new(move |ev, _win, app| {
+            Rc::new(move |ev, win, app| {
                 let local = Point2D::new(ev.position.x - origin.x, ev.position.y - origin.y);
                 let mods = ev.modifiers.to_core_modifiers();
                 let _ = weak_wheel.update(app, |view, vcx| {
-                    let next_t = view.clock_ms.saturating_add(16);
+                    let next_t = win
+                        .virtual_time_ms()
+                        .unwrap_or_else(|| view.clock_ms.saturating_add(16));
                     let we = WheelEvent {
                         position: jian_core::geometry::point(local.x, local.y),
                         delta: jian_core::geometry::point(ev.delta_x, ev.delta_y),

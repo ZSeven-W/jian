@@ -76,7 +76,7 @@ impl Window {
 
     /// Dispatch a pointer button down event in Portal-priority reverse paint order.
     pub fn dispatch_mouse_down(&mut self, event: MouseDownEvent, cx: &mut App) -> bool {
-        crate::caret::reset_caret_blink();
+        self.reset_window_caret();
         self.mouse_position = event.position;
         self.refresh_hovered_elements();
         let hits = self.hit_test(event.position);
@@ -290,7 +290,7 @@ impl Window {
     ///    dispatch the matched [`Action`].
     /// 3. Handle built-in `Tab` / `Shift-Tab` focus traversal if still unconsumed.
     pub fn dispatch_key_down(&mut self, event: KeyDownEvent, cx: &mut App) -> bool {
-        crate::caret::reset_caret_blink();
+        self.reset_window_caret();
         let focus_path = self.focus_tracker.focused_path();
         let mut candidates: Vec<(usize, u64, KeyDownListener)> = Vec::new();
         for l in &self.key_down_listeners {
@@ -412,9 +412,16 @@ impl Window {
         let mut root_children: Vec<NodeId> = Vec::new();
         let mut focus_node_id = ROOT_NODE_ID;
 
+        let mut occurrences = std::collections::HashMap::<String, usize>::new();
         for (idx, spec) in self.a11y_nodes.iter().enumerate() {
-            let id = stable_node_id(&format!("jian-ui:{}:{idx}", spec.stable_key));
+            // Insertions elsewhere in a list must not renumber a focused control.
+            let path = &self.semantic_paths[idx];
+            let key = format!("jian-ui:{path:?}:{:?}", spec.stable_key);
+            let ordinal = occurrences.entry(key.clone()).or_default();
+            let id = stable_node_id(&format!("{key}:{ordinal}"));
+            *ordinal += 1;
             let mut node = Node::new(spec.role);
+            node.set_author_id(spec.stable_key.clone());
             if let Some(label) = &spec.label {
                 node.set_label(label.clone());
             }
@@ -440,11 +447,14 @@ impl Window {
             nodes.push((id, node));
         }
 
-        for subtree in &self.embedded_a11y_subtrees {
+        for (i, subtree) in self.embedded_a11y_subtrees.iter().enumerate() {
+            let prefix = format!("jian-op:{:?}", self.embedded_hosts[i].0);
+            let ordinal = occurrences.entry(prefix.clone()).or_default();
+            let remap = |id: NodeId| stable_node_id(&format!("{prefix}:{ordinal}:{}", id.0));
             let mut root_child_ids = Vec::new();
             for (nid, mut node) in subtree.update.nodes.clone() {
                 if nid == ROOT_NODE_ID {
-                    root_child_ids.extend(node.children().iter().copied());
+                    root_child_ids.extend(node.children().iter().copied().map(remap));
                     continue;
                 }
                 if let Some(b) = node.bounds() {
@@ -457,12 +467,20 @@ impl Window {
                         y1: b.y1 + dy,
                     });
                 }
-                nodes.push((nid, node));
+                node.set_children(
+                    node.children()
+                        .iter()
+                        .copied()
+                        .map(remap)
+                        .collect::<Vec<_>>(),
+                );
+                nodes.push((remap(nid), node));
             }
             root_children.extend(root_child_ids);
             if focus_node_id == ROOT_NODE_ID && subtree.update.focus != ROOT_NODE_ID {
-                focus_node_id = subtree.update.focus;
+                focus_node_id = remap(subtree.update.focus);
             }
+            *ordinal += 1;
         }
 
         let mut root = Node::new(Role::Window);

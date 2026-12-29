@@ -184,7 +184,7 @@ impl Element for InputTextElement {
             }
 
             window.set_ime_cursor_rect(Rect::xywh(pre_x, caret_top, pre_w.max(caret_w), caret_h));
-            if jian_ui::caret_blink_visible() {
+            if window.caret_visible() {
                 let max_x = bounds.origin.x + (bounds.size.x - caret_w).max(0.0);
                 let caret_x = (pre_x + pre_w).clamp(bounds.origin.x, max_x);
                 painter.fill_round_rect(
@@ -262,7 +262,7 @@ impl Element for InputTextElement {
             let caret_x = (bounds.origin.x + prefix_w).clamp(bounds.origin.x, max_x);
             let caret_rect = Rect::xywh(caret_x, caret_top, caret_w, caret_h);
             window.set_ime_cursor_rect(caret_rect);
-            if jian_ui::caret_blink_visible() {
+            if window.caret_visible() {
                 painter.fill_round_rect(caret_rect, caret_w * 0.45, self.caret_color);
             }
         }

@@ -1,0 +1,10 @@
+[
+  {"id":"action","kind":"button","label":"Create layer","category":"Actions","version":"1.0.0"},
+  {"id":"icon","kind":"icon","label":"Add item","category":"Actions","version":"1.0.0"},
+  {"id":"counter","kind":"stepper","label":"Quantity","category":"Numbers","version":"1.0.0"},
+  {"id":"toggle","kind":"switch","label":"Live preview","category":"Selection","version":"1.0.0"},
+  {"id":"consent","kind":"checkbox","label":"Show guides","category":"Selection","version":"1.0.0"},
+  {"id":"view-mode","kind":"segments","label":"View mode","category":"Navigation","version":"1.0.0"},
+  {"id":"name","kind":"input","label":"Layer name","category":"Text","version":"1.0.0"},
+  {"id":"notes","kind":"textarea","label":"Design notes","category":"Text","version":"1.0.0"}
+]

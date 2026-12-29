@@ -24,8 +24,9 @@ Per-platform package templates for the `jian` CLI. Templates carry leading
 - `aarch64-apple-darwin`
 - `x86_64-pc-windows-msvc`
 
-Each archive has a flat root containing `jian` (or `jian.exe`) plus
-`LICENSE` and `README.md`, matching the assumptions in `install.sh` and the
+Each archive contains `jian` and the standalone `jian-ui-test` at the root
+(with `.exe` on Windows), `LICENSE`, `README.md`, the testing guide, scenarios,
+component catalog and skills, matching the assumptions in `install.sh` and the
 Homebrew template. The workflow uploads assets to a draft GitHub Release.
 
 **Not wired in this repository:** a release script that downloads the archives,

@@ -21,6 +21,9 @@ use crate::style::CursorStyle;
 use crate::test_harness::TargetIndex;
 
 mod frame;
+mod metrics;
+mod timeline;
+pub use metrics::FrameMetrics;
 
 /// Unique per-frame hitbox identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,6 +176,12 @@ pub struct EmbeddedA11ySubtree {
 
 /// Per-window layout, hit-test, Portal overlay, focus, input, and accessibility coordinator.
 pub struct Window {
+    timeline: timeline::Timeline,
+    pub(crate) profile: Option<FrameMetrics>,
+    pub(crate) element_path: Vec<ElementId>,
+    pub(crate) semantic_paths: Vec<Vec<ElementId>>,
+    pub(crate) embedded_hosts: Vec<(Vec<ElementId>, Option<HitboxId>)>,
+    pub(crate) op_hosts: Vec<(HitboxId, crate::Entity<crate::OpDslView>)>,
     pub(crate) viewport_width: f32,
     pub(crate) viewport_height: f32,
     scale_factor: f32,
@@ -241,6 +250,12 @@ impl Window {
             text_engine: OnceCell::new(),
             layout_tree: TaffyLayoutTree::new(),
             element_bounds: HashMap::new(),
+            timeline: Default::default(),
+            profile: None,
+            element_path: Vec::new(),
+            semantic_paths: Vec::new(),
+            embedded_hosts: Vec::new(),
+            op_hosts: Vec::new(),
             test_targets: None,
             next_hitbox_id: 1,
             next_paint_order: 1,
@@ -330,7 +345,7 @@ impl Window {
             self.ime_preedit = None;
         }
         self.focus_tracker.focus(handle.id());
-        crate::caret::reset_caret_blink();
+        self.reset_window_caret();
     }
 
     pub fn blur(&mut self) {
@@ -377,7 +392,7 @@ impl Window {
     /// Update active inline IME preedit / marked composition text (`None` or empty clears).
     pub fn set_ime_preedit(&mut self, text: Option<String>) {
         self.ime_preedit = text.filter(|s| !s.is_empty());
-        crate::caret::reset_caret_blink();
+        self.reset_window_caret();
     }
 
     /// Returns the active inline IME preedit / marked composition string, if any.
@@ -712,6 +727,7 @@ impl Window {
     }
 
     pub fn register_a11y_node(&mut self, spec: A11yNodeSpec) {
+        self.semantic_paths.push(self.element_path.clone());
         self.a11y_nodes.push(spec);
     }
 
@@ -724,7 +740,22 @@ impl Window {
         self.register_a11y_node(spec);
     }
 
+    /// Document views mounted during the most recent frame.
+    pub fn op_views(&self) -> impl Iterator<Item = &crate::Entity<crate::OpDslView>> {
+        self.op_hosts.iter().map(|(_, e)| e)
+    }
+
     pub fn register_embedded_a11y_subtree(&mut self, subtree: EmbeddedA11ySubtree) {
+        self.register_embedded_host(subtree, None);
+    }
+
+    pub(crate) fn register_embedded_host(
+        &mut self,
+        subtree: EmbeddedA11ySubtree,
+        hitbox: Option<HitboxId>,
+    ) {
+        self.embedded_hosts
+            .push((self.element_path.clone(), hitbox));
         self.embedded_a11y_subtrees.push(subtree);
     }
 }

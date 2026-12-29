@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jian UI App Builder"
+  short_description: "Build and test native Rust apps with Jian UI"
+  default_prompt: "Use $jian-ui-app to build a native Jian UI app with a working interaction test and design tokens."

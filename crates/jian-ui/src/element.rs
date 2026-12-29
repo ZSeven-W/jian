@@ -76,6 +76,11 @@ pub struct LayoutId(pub(crate) NodeId);
 /// Per-frame `taffy 0.5` layout tree owned by [`Window`].
 pub struct TaffyLayoutTree {
     tree: taffy::TaffyTree<()>,
+    slots: Vec<(NodeId, Vec<NodeId>)>,
+    incremental: bool,
+    rebuild: bool,
+    cursor: usize,
+    reused: usize,
 }
 
 impl Default for TaffyLayoutTree {
@@ -88,15 +93,59 @@ impl TaffyLayoutTree {
     pub fn new() -> Self {
         Self {
             tree: taffy::TaffyTree::new(),
+            slots: Vec::new(),
+            incremental: false,
+            rebuild: false,
+            cursor: 0,
+            reused: 0,
         }
     }
 
     pub fn clear(&mut self) {
         self.tree.clear();
+        self.slots.clear();
+        self.cursor = 0;
+        self.reused = 0;
+        self.rebuild = false;
+    }
+
+    pub(crate) fn set_incremental(&mut self, enabled: bool) {
+        if self.incremental != enabled {
+            self.clear();
+            self.incremental = enabled;
+        }
+    }
+
+    pub(crate) fn begin_frame(&mut self) {
+        if !self.incremental || self.rebuild || self.cursor != self.slots.len() {
+            self.clear();
+        }
+        self.cursor = 0;
+        self.reused = 0;
+    }
+
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self.cursor, self.reused)
     }
 
     pub fn request_layout(&mut self, style: taffy::Style, children: &[LayoutId]) -> LayoutId {
         let child_ids: Vec<NodeId> = children.iter().map(|c| c.0).collect();
+        let slot = self.cursor;
+        self.cursor += 1;
+        // Layout requests are post-order. A changed edge retires the suffix.
+        // Keep the prefix alive for this frame and compact on the next one.
+        if let Some((id, previous)) = self.slots.get(slot) {
+            if *previous == child_ids {
+                if self.tree.style(*id).is_ok_and(|s| s == &style) {
+                    self.reused += 1;
+                } else {
+                    self.tree.set_style(*id, style).expect("live Taffy slot");
+                }
+                return LayoutId(*id);
+            }
+            self.slots.truncate(slot);
+            self.rebuild = true;
+        }
         let node = if child_ids.is_empty() {
             self.tree
                 .new_leaf(style)
@@ -106,10 +155,19 @@ impl TaffyLayoutTree {
                 .new_with_children(style, &child_ids)
                 .expect("taffy new_with_children allocation failed")
         };
+        if self.incremental {
+            self.slots.push((node, child_ids));
+        }
         LayoutId(node)
     }
 
     pub fn compute_layout(&mut self, root: LayoutId, width: f32, height: f32) -> UiResult<()> {
+        if self.incremental && self.tree.parent(root.0).is_some() {
+            self.tree
+                .mark_dirty(root.0)
+                .map_err(|e| UiError::Layout(format!("{e:?}")))?;
+            self.rebuild = true;
+        }
         self.tree
             .compute_layout(
                 root.0,
@@ -224,6 +282,7 @@ impl<E: Element> ElementObject for DrawableElement<E> {
     fn prepaint(&mut self, bounds: Rect, window: &mut Window, cx: &mut App) {
         if let Some(id) = &self.id {
             window.record_element_bounds(id.clone(), bounds);
+            window.element_path.push(id.clone());
         }
         let req = self
             .request_layout_state
@@ -232,6 +291,9 @@ impl<E: Element> ElementObject for DrawableElement<E> {
         let prepaint = self
             .element
             .prepaint(self.id.as_ref(), bounds, req, window, cx);
+        if self.id.is_some() {
+            window.element_path.pop();
+        }
         self.prepaint_state = Some(prepaint);
     }
 

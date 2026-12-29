@@ -6,7 +6,14 @@ impl Window {
     // --- 3-phase frame driver ---
 
     fn reset_frame_state(&mut self) {
-        self.layout_tree.clear();
+        self.layout_tree.begin_frame();
+        self.element_path.clear();
+        self.semantic_paths.clear();
+        self.embedded_hosts.clear();
+        self.op_hosts.clear();
+        if let Some(stats) = self.profile.as_mut() {
+            *stats = Default::default();
+        }
         self.element_bounds.clear();
         self.next_hitbox_id = 1;
         self.next_paint_order = 1;
@@ -68,6 +75,7 @@ impl Window {
         self.reset_frame_state();
 
         // Phase 1: Layout request + Taffy solve
+        let timer = self.timer();
         let root_layout_id = root.request_layout(self, cx);
         self.layout_tree.compute_layout(
             root_layout_id,
@@ -76,6 +84,10 @@ impl Window {
         )?;
         let root_bounds = self.layout_tree.layout_bounds(root_layout_id, origin);
 
+        if let Some(stats) = self.profile.as_mut() {
+            stats.layout_us = timer.elapsed();
+        }
+        let timer = self.timer();
         // Phase 2: Prepaint base tree
         self.current_layer_priority = 0;
         root.prepaint(root_bounds, self, cx);
@@ -121,6 +133,11 @@ impl Window {
         // Refresh hover states after hitboxes are finalized.
         self.refresh_hovered_elements();
 
+        if let Some(stats) = self.profile.as_mut() {
+            stats.prepaint_us = timer.elapsed();
+            (stats.layout_nodes, stats.reused_nodes) = self.layout_tree.counts();
+        }
+        let timer = self.timer();
         // Phase 3: Paint base tree, then Portal elements & deferred draws by ascending priority.
         root.paint(root_bounds, self, cx, painter);
 
@@ -152,6 +169,9 @@ impl Window {
             }
         }
 
+        if let Some(stats) = self.profile.as_mut() {
+            stats.paint_us = timer.elapsed();
+        }
         cx.flush_effects();
         Ok(portal_count)
     }
