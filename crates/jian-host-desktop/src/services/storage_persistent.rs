@@ -393,13 +393,21 @@ impl Worker {
         Ok(())
     }
 
-    fn handle(&mut self, request: Request) {
+    fn handle(&mut self, request: Request, in_flight: &AtomicBool) {
+        // Sending the reply can wake a caller that immediately closes and
+        // reopens the partition. Publish idle first so close() joins the
+        // worker and releases the lock once the I/O has finished.
+        fn finish<T>(in_flight: &AtomicBool, reply: oneshot::Sender<T>, result: T) {
+            in_flight.store(false, Ordering::SeqCst);
+            let _ = reply.send(result);
+        }
+
         match request {
             Request::Get { key, reply } => {
                 let result = self
                     .check_key(&key)
                     .map(|()| self.entries.get(&key).cloned());
-                let _ = reply.send(result);
+                finish(in_flight, reply, result);
             }
             Request::Set { key, value, reply } => {
                 let result = if let Err(error) = self.check_key(&key) {
@@ -409,7 +417,7 @@ impl Worker {
                     candidate.insert(key, value);
                     self.commit(candidate)
                 };
-                let _ = reply.send(result);
+                finish(in_flight, reply, result);
             }
             Request::Delete { key, reply } => {
                 let result = if let Err(error) = self.check_key(&key) {
@@ -421,7 +429,7 @@ impl Worker {
                     candidate.remove(&key);
                     self.commit(candidate)
                 };
-                let _ = reply.send(result);
+                finish(in_flight, reply, result);
             }
             Request::Clear { reply } => {
                 let result = if self.entries.is_empty() {
@@ -429,16 +437,17 @@ impl Worker {
                 } else {
                     self.commit(BTreeMap::new())
                 };
-                let _ = reply.send(result);
+                finish(in_flight, reply, result);
             }
             Request::Keys { reply } => {
-                let _ = reply.send(Ok(self.entries.keys().cloned().collect()));
+                finish(in_flight, reply, Ok(self.entries.keys().cloned().collect()));
             }
             Request::Snapshot { reply } => {
-                let _ = reply.send(Ok(StorageSnapshot {
+                let snapshot = StorageSnapshot {
                     entries: self.entries.clone(),
                     read_at: SystemTime::now(),
-                }));
+                };
+                finish(in_flight, reply, Ok(snapshot));
             }
         }
     }
@@ -458,10 +467,11 @@ impl Worker {
             if let Some(pause) = self.hooks.before_start.take() {
                 pause();
             }
-            if !closed.load(Ordering::SeqCst) && !request.is_canceled() {
-                self.handle(request);
+            if closed.load(Ordering::SeqCst) || request.is_canceled() {
+                in_flight.store(false, Ordering::SeqCst);
+                continue;
             }
-            in_flight.store(false, Ordering::SeqCst);
+            self.handle(request, &in_flight);
         }
     }
 }
@@ -602,7 +612,10 @@ impl PersistentStorage {
         }
         let handle = self.join.lock().ok().and_then(|mut guard| guard.take());
         if let Some(handle) = handle {
-            if self.in_flight.load(Ordering::SeqCst) {
+            // A custom waker can drop the last handle inline during send.
+            if self.in_flight.load(Ordering::SeqCst)
+                || handle.thread().id() == std::thread::current().id()
+            {
                 drop(handle);
             } else {
                 let _ = handle.join();

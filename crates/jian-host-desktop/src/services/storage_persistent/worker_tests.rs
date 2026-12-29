@@ -203,6 +203,54 @@ fn drop_of_last_handle_does_not_block_while_worker_io_is_in_flight() {
 }
 
 #[test]
+fn completed_write_is_idle_when_the_caller_is_woken() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::mpsc;
+    use std::task::{Context, Wake, Waker};
+
+    // Inspect the flag synchronously in the wake call. Checking it after
+    // block_on returns would race with the worker's next instruction.
+    struct ObserveReply {
+        in_flight: Arc<AtomicBool>,
+        observed: mpsc::Sender<bool>,
+    }
+    impl Wake for ObserveReply {
+        fn wake(self: Arc<Self>) {
+            let _ = self.observed.send(self.in_flight.load(Ordering::SeqCst));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.op");
+    fs::write(&source, "{}").unwrap();
+    let open = || PersistentStorage::open_in(dir.path(), StorageMode::Dev, &source, "app.wake");
+    let (storage, _) = open().unwrap();
+    let (observed, rx) = mpsc::channel();
+    let waker = Waker::from(Arc::new(ObserveReply {
+        in_flight: storage.in_flight.clone(),
+        observed,
+    }));
+    let (reply, mut result) = oneshot::channel();
+    assert!(Pin::new(&mut result)
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    storage
+        .submit(Request::Set {
+            key: "answer".into(),
+            value: json!(42),
+            reply,
+        })
+        .unwrap();
+    let busy_at_reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    block_on(result).unwrap().unwrap();
+    assert!(!busy_at_reply, "write was still marked in flight at reply");
+    drop(storage);
+    let (_reopened, snapshot) = open().unwrap();
+    assert_eq!(snapshot.entries.get("answer"), Some(&json!(42)));
+}
+
+#[test]
 fn explicit_close_releases_lock_even_when_other_handles_exist() {
     let root = unique_dir("explicit-close");
     let source = root.join("app.op");
