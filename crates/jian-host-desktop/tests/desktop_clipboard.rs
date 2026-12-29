@@ -3,8 +3,12 @@
 
 use jian_core::action::context::EffectRequestContext;
 use jian_core::action::services::ClipboardService;
+use jian_core::geometry::point;
+use jian_core::gesture::{PointerEvent, PointerPhase};
+use jian_core::Runtime;
 use jian_host_desktop::services::clipboard::{ClipboardBackend, DesktopClipboard};
 use jian_host_desktop::trusted_input::{TrustedInputKind, TrustedInputManager};
+use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -74,6 +78,53 @@ fn fake_clipboard(fail_read: bool, fail_write: bool) -> FakeClipboardParts {
         trusted.clone(),
     );
     (clipboard, trusted, value, reads, writes)
+}
+
+#[test]
+fn paste_reads_only_during_the_certified_tap() {
+    for delayed in [false, true] {
+        let mut actions = Vec::new();
+        if delayed {
+            actions.push(json!({"delay":{"ms":250}}));
+        }
+        actions.push(json!({"paste":{"into":"$app.text"}}));
+        let doc = json!({
+            "version":"1.2","formatVersion":"1.2","id":"paste",
+            "app":{"id":"paste","name":"Paste","version":"1","capabilities":["clipboard"]},
+            "state":{"text":{"type":"string","default":"original"}},
+            "children":[{"type":"rectangle","id":"button","x":0,"y":0,"width":100,"height":40,
+                         "events":{"onTap":actions}}]
+        });
+        let (clipboard, trusted, value, reads, _) = fake_clipboard(false, false);
+        *value.borrow_mut() = "pasted".into();
+        let mut rt = Runtime::new();
+        rt.load_str(&doc.to_string()).unwrap();
+        rt.build_layout((200.0, 100.0)).unwrap();
+        rt.rebuild_spatial();
+        rt.enable_action_reporting();
+        rt.clipboard = Rc::new(clipboard);
+        let grant =
+            trusted.issue_for_input(TrustedInputKind::MousePress, rt.document_generation(), 10);
+        rt.set_activation(Some(grant));
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            rt.dispatch_pointer(PointerEvent::simple_at(1, phase, point(10.0, 10.0), 10));
+        }
+        rt.pump(10);
+        assert_eq!(*reads.borrow(), usize::from(!delayed));
+        // Resume after the delay but well within the five-second grant lifetime.
+        rt.pump(300);
+        let text = rt.state.app_get("text").unwrap();
+        if delayed {
+            assert_eq!(*reads.borrow(), 0);
+            assert_eq!(text.as_str(), Some("original"));
+            let outcomes = rt.take_action_outcomes();
+            assert_eq!(outcomes.len(), 1);
+            assert!(outcomes[0].outcome.result.is_err());
+        } else {
+            assert_eq!(*reads.borrow(), 1);
+            assert_eq!(text.as_str(), Some("pasted"));
+        }
+    }
 }
 
 #[test]
