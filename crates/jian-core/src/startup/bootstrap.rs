@@ -187,7 +187,10 @@ struct BootstrapShared {
     /// sources missing from the snapshot fall through to JIT
     /// compile, exactly as without `--aot`.
     aot_expressions: Option<ExpressionsSnapshot>,
+    runtime_init: RefCell<Option<RuntimeInitHook>>,
 }
+
+type RuntimeInitHook = Box<dyn FnOnce(&mut Runtime)>;
 
 /// Host-agnostic DataPath bootstrap. Stateless type — every method
 /// is associated; instances exist only to scope the public surface.
@@ -245,6 +248,29 @@ impl HostAgnosticBootstrap {
         aot_initial_layout: Option<InitialLayoutSnapshot>,
         aot_expressions: Option<ExpressionsSnapshot>,
     ) -> BootstrapHandles {
+        Self::install_data_path_with_aot_full_and_init(
+            driver,
+            source,
+            viewport,
+            aot_initial_layout,
+            aot_expressions,
+            None,
+        )
+    }
+
+    /// Variant with an optional runtime initializer executed inside
+    /// `SeedStateGraph` immediately after construction and before any layout
+    /// or first-frame binding evaluation. Hosts use this to install durable
+    /// storage and seed saved values without doing desktop I/O in the default
+    /// constructors.
+    pub fn install_data_path_with_aot_full_and_init(
+        driver: &mut StartupDriver,
+        source: BootstrapSource,
+        viewport: (f32, f32),
+        aot_initial_layout: Option<InitialLayoutSnapshot>,
+        aot_expressions: Option<ExpressionsSnapshot>,
+        runtime_init: Option<RuntimeInitHook>,
+    ) -> BootstrapHandles {
         let shared = Rc::new(BootstrapShared {
             source_text: RefCell::new(None),
             schema: RefCell::new(None),
@@ -255,6 +281,7 @@ impl HostAgnosticBootstrap {
             source,
             aot_initial_layout,
             aot_expressions,
+            runtime_init: RefCell::new(runtime_init),
         });
         // Pre-seed cells from the source variant so the relevant
         // phase impls below short-circuit (their bodies see the
@@ -344,6 +371,9 @@ fn register_seed_state_graph(driver: &mut StartupDriver, shared: &Rc<BootstrapSh
             .ok_or_else(|| "ParseSchema produced no schema".to_owned())?;
         let mut runtime = Runtime::new_from_document_with_viewport(schema, shared.viewport)
             .map_err(|e| format!("Runtime::new_from_document_with_viewport: {e}"))?;
+        if let Some(initializer) = shared.runtime_init.borrow_mut().take() {
+            initializer(&mut runtime);
+        }
         // Plan 19 D2 cold-start: install the AOT pre-compiled-
         // expression snapshot before any binding evaluates. The
         // cache is empty at this point (`Runtime::new_from_document`

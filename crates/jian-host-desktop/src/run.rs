@@ -120,9 +120,11 @@ impl DesktopHost {
         event_loop.set_control_flow(initial_control_flow(needs_polling));
         let mut app = RunApp::new(self, Some(wake));
         if let Some(wake) = app.wake.as_ref() {
-            app.host
-                .runtime
-                .set_wake_notifier(Some(wake.runtime_notifier()));
+            let notifier = wake.runtime_notifier();
+            if let Some(policy) = app.host.trust_policy.as_ref() {
+                policy.wake_on_revoke(&notifier);
+            }
+            app.host.runtime.set_wake_notifier(Some(notifier));
         }
         event_loop.run_app(&mut app)
     }

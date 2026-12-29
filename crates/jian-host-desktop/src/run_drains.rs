@@ -17,14 +17,9 @@ impl RunApp {
         );
         self.host
             .runtime
-            .replace_document(schema)
-            .map_err(|e| format!("{:?}", e))?;
+            .set_viewport_size_without_relayout(logical);
+        self.host.replace_document_with_desktop_storage(schema)?;
         self.host.invalidate_trusted_input();
-        self.host
-            .runtime
-            .build_layout(logical)
-            .map_err(|e| format!("layout: {:?}", e))?;
-        self.host.runtime.set_viewport_size(logical);
         self.host.runtime.rebuild_spatial();
         #[cfg(feature = "mcp")]
         {

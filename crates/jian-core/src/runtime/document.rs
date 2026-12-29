@@ -67,6 +67,14 @@ impl Runtime {
         self.replace_document_for_path_mode(schema, preferred_path.as_deref(), None, true, false)
     }
 
+    /// Atomically hot-reload `schema` together with its staged layout and
+    /// spatial-compatible state. Any parse/load/layout failure returns before
+    /// the live document, state, tasks, services, or layout are changed.
+    pub fn replace_document_and_relayout(&mut self, schema: PenDocument) -> CoreResult<()> {
+        let preferred_path = self.active_screen_path.clone();
+        self.replace_document_for_path_mode(schema, preferred_path.as_deref(), None, true, true)
+    }
+
     pub(crate) fn replace_document_for_path(
         &mut self,
         schema: PenDocument,

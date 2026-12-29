@@ -733,9 +733,13 @@ impl PersistentStorage {
     {
         let (sender, receiver) = oneshot::channel();
         self.submit(build(sender))?;
-        receiver
+        let result = receiver
             .await
-            .map_err(|_| StorageError::Unavailable("storage worker dropped request".into()))?
+            .map_err(|_| StorageError::Unavailable("storage worker dropped request".into()))?;
+        if self.is_closed() {
+            return Err(StorageError::Unavailable("storage is closed".into()));
+        }
+        result
     }
 
     /// Read a freshly confirmed snapshot from the worker.
@@ -750,6 +754,10 @@ impl PersistentStorage {
 }
 
 impl PersistentStorage {
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     /// Stop accepting and committing queued requests, skip any queued jobs
     /// that have not started, and release the partition lock. Safe to call
     /// through an `Arc` while other handles still exist (for example when the
@@ -783,6 +791,14 @@ impl Drop for PersistentStorage {
 
 #[async_trait(?Send)]
 impl StorageBackend for PersistentStorage {
+    fn is_closed(&self) -> bool {
+        PersistentStorage::is_closed(self)
+    }
+
+    async fn snapshot(&self) -> Result<BTreeMap<String, Value>, ServiceError> {
+        Ok(self.read_snapshot().await?.entries)
+    }
+
     async fn get(&self, key: &str) -> Result<Option<Value>, ServiceError> {
         let key = key.to_owned();
         self.request(|reply| Request::Get { key, reply })
@@ -814,6 +830,71 @@ impl StorageBackend for PersistentStorage {
         self.request(|reply| Request::Keys { reply })
             .await
             .map_err(ServiceError::from)
+    }
+}
+
+/// Shared handle wrapper so the runtime can hold the persistent backend
+/// without cloning the worker or duplicating the partition lock.
+#[derive(Clone)]
+pub struct PersistentStorageHandle(pub Arc<PersistentStorage>);
+
+#[async_trait(?Send)]
+impl StorageBackend for PersistentStorageHandle {
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    async fn snapshot(&self) -> Result<BTreeMap<String, Value>, ServiceError> {
+        self.0.snapshot().await
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Value>, ServiceError> {
+        self.0.get(key).await
+    }
+    async fn set(&self, key: &str, value: Value) -> Result<(), ServiceError> {
+        self.0.set(key, value).await
+    }
+    async fn delete(&self, key: &str) -> Result<(), ServiceError> {
+        self.0.delete(key).await
+    }
+    async fn clear(&self) -> Result<(), ServiceError> {
+        self.0.clear().await
+    }
+    async fn keys(&self) -> Result<Vec<String>, ServiceError> {
+        self.0.keys().await
+    }
+}
+
+/// Explicit unavailable backend used after startup open failures. The
+/// original error stays diagnosable while unrelated document features run.
+pub struct UnavailableStorage {
+    message: String,
+}
+
+impl UnavailableStorage {
+    pub fn new(error: impl Into<String>) -> Self {
+        Self {
+            message: error.into(),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl StorageBackend for UnavailableStorage {
+    async fn get(&self, _: &str) -> Result<Option<Value>, ServiceError> {
+        Err(ServiceError(self.message.clone()))
+    }
+    async fn set(&self, _: &str, _: Value) -> Result<(), ServiceError> {
+        Err(ServiceError(self.message.clone()))
+    }
+    async fn delete(&self, _: &str) -> Result<(), ServiceError> {
+        Err(ServiceError(self.message.clone()))
+    }
+    async fn clear(&self) -> Result<(), ServiceError> {
+        Err(ServiceError(self.message.clone()))
+    }
+    async fn keys(&self) -> Result<Vec<String>, ServiceError> {
+        Err(ServiceError(self.message.clone()))
     }
 }
 

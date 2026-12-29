@@ -25,6 +25,10 @@ pub mod feedback;
 pub use open_url::DesktopOpenUrl;
 pub use router::HistoryRouter;
 pub use storage::InMemoryStorage;
+pub use storage_persistent::{
+    default_storage_root, PersistentStorage, PersistentStorageHandle, StorageError, StorageLimits,
+    StorageMode, StorageScope, StorageSnapshot, UnavailableStorage,
+};
 
 #[cfg(feature = "network")]
 pub use network::DesktopNetworkClient;
