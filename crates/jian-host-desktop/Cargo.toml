@@ -34,7 +34,7 @@ prod-asp = ["dep:jian-asp", "jian-asp/prod-asp"]
 # Native OS feature flags for optional integrations:
 clipboard = ["dep:arboard"]
 network = ["dep:reqwest", "dep:futures-channel"]
-feedback = ["dep:rfd"]
+feedback = []
 updater = ["dep:self_update", "dep:semver"]
 menus = ["dep:muda"]
 mcp = ["dep:jian-action-surface"]
@@ -58,7 +58,6 @@ muda            = { version = "0.13", optional = true }
 reqwest         = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls", "json", "gzip", "blocking"] }
 futures-channel = { version = "0.3", optional = true }
 futures         = "0.3"
-rfd             = { version = "0.14", optional = true }
 self_update     = { version = "0.41", optional = true, default-features = false, features = ["rustls", "compression-flate2", "compression-zip-deflate"] }
 semver          = { version = "1", optional = true }
 

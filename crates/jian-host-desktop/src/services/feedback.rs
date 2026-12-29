@@ -68,39 +68,25 @@ impl AsyncFeedback for DesktopFeedback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rfd::MessageLevel;
+    use jian_core::render::DrawOp;
+    use jian_core::scene::Color;
 
-    #[allow(dead_code)]
-    fn dialog_level(level: FeedbackLevel) -> MessageLevel {
-        match level {
-            FeedbackLevel::Success | FeedbackLevel::Info => MessageLevel::Info,
-            FeedbackLevel::Warning => MessageLevel::Warning,
-            FeedbackLevel::Error => MessageLevel::Error,
+    #[test]
+    fn toast_renders_the_accent_for_each_feedback_level() {
+        let feedback = DesktopFeedback::new();
+        for (level, expected) in [
+            (FeedbackLevel::Success, Color::rgb(0x22, 0xc5, 0x5e)),
+            (FeedbackLevel::Info, Color::rgb(0x3b, 0x82, 0xf6)),
+            (FeedbackLevel::Warning, Color::rgb(0xf5, 0x9e, 0x0b)),
+            (FeedbackLevel::Error, Color::rgb(0xef, 0x44, 0x44)),
+        ] {
+            feedback.toast("message", level, 1500);
+            let ops = feedback.overlay().toast_ops_at(800.0, 600.0, 0);
+            assert!(ops.iter().any(|op| matches!(
+                op,
+                DrawOp::Rect { paint, .. } if paint.fill == Some(expected)
+            )));
         }
-    }
-
-    #[test]
-    fn dialog_level_maps_success_and_info_to_info() {
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Success),
-            MessageLevel::Info
-        ));
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Info),
-            MessageLevel::Info
-        ));
-    }
-
-    #[test]
-    fn dialog_level_maps_warning_and_error_distinctly() {
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Warning),
-            MessageLevel::Warning
-        ));
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Error),
-            MessageLevel::Error
-        ));
     }
 
     #[test]
