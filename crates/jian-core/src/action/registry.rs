@@ -22,6 +22,10 @@ impl ActionRegistry {
         self.factories.insert(name.into(), factory);
     }
 
+    pub fn contains(&self, name: &str) -> bool {
+        self.factories.contains_key(name)
+    }
+
     pub fn parse_single(&self, obj: &Value) -> Result<BoxedAction, ActionError> {
         let map = obj.as_object().ok_or_else(|| {
             ActionError::Custom(format!("Action must be a JSON object, got `{}`", obj))
