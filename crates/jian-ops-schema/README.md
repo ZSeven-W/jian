@@ -27,9 +27,14 @@ Both files are tracked in git and consumed by `openpencil` via submodule.
 
 ## Versioning
 
-- v0.x format files (`"version": "0.8.0"` etc.) — full backward compat.
-- v1.0 format files (`"formatVersion": "1.0"`) — Jian extensions supported.
-- v2.0+ — rejected at load time.
+- A top-level `"version"` string is required on every `.op` document.
+- Current format version: `1.3` (`formatVersion` is optional; `version` remains
+  required).
+- v0.x format files (`"version": "0.8.0"` etc.) — full backward compatibility.
+- v1.x format files up to `1.3` — Jian extensions supported; a newer 1.x minor
+  loads with a `future_format_version` warning.
+- v2.0+ — rejected at load time. Unknown top-level fields and legacy
+  extensions produce load warnings instead of silent drops.
 
 ## License
 

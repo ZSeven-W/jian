@@ -16,3 +16,7 @@ rendered text input and commit CJK text. Trigger `WEBGL_lose_context` with the
 button or DevTools and confirm the dirty frame repaints after restore. Exercise
 invalid `setDocument`, remount without `assetBase`, then dispose and confirm no
 further frames/fetches/listeners remain.
+
+The Rust host itself is pure-Rust WebGPU/WebGL2; see
+[the host README](../../README.md) for current wrapper and browser-service
+limitations.

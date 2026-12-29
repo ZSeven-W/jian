@@ -9,7 +9,7 @@
 在装有 Rust stable 和系统编译工具的电脑上执行。需要 wgpu 支持的图形设备。
 
 ```sh
-git clone -b feat/jian-3d-modeling --single-branch https://github.com/ZSeven-W/jian.git
+git clone https://github.com/ZSeven-W/jian.git
 cd jian
 cargo run --locked --release -p jian-gallery -- --mochi
 ```

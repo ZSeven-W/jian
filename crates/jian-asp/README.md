@@ -76,18 +76,20 @@ The `--asp-permission <observe|act|full>` flag picks the tier the
 listener grants on a successful handshake. Default is `act`
 (allows tap / type / scroll / swipe). Use `observe` to expose
 discovery-only (the agent can call `list_actions` but nothing
-mutating).
+mutating). On the CLI, `jian player --asp <path>` requires the
+`prod-asp` feature of `jian`; `dev-asp` is a library surface on
+`jian-asp` and hosts.
 
 ## Transport
 
-`Transport` is a synchronous read-line / write-line trait. Four
-implementations are planned; current state:
+`Transport` is a synchronous read-line / write-line trait. Current transport
+implementations:
 
 | Transport                | Status          | Path                                  |
 |--------------------------|-----------------|---------------------------------------|
 | `StdioTransport`         | Shipped         | dev CLI agent driving                 |
 | `UnixSocketTransport`    | Shipped         | macOS / Linux prod ASP listener       |
-| `NamedPipeTransport`     | Shipped (Windows CI pending) | Windows prod ASP listener — `\\.\pipe\jian\<pid>\asp` with a protected DACL granting GENERIC_ALL only to the calling user's SID (resolved via `OpenProcessToken` + `GetTokenInformation(TokenUser)`) |
+| `NamedPipeTransport`     | Shipped (Windows CI matrix; not verified locally on macOS) | Windows prod ASP listener — `\\.\pipe\jian\<pid>\asp` with a protected DACL granting GENERIC_ALL only to the calling user's SID (resolved via `OpenProcessToken` + `GetTokenInformation(TokenUser)`) |
 | WebSocket                | Not implemented | future remote-control profile (separate threat model) |
 
 `socket_path::resolve_bind_arg` rejects TCP / `host:port` / URL
