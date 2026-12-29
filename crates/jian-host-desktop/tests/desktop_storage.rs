@@ -397,21 +397,11 @@ fn injected_failures_preserve_old_snapshot_and_clean_temp_files() {
     );
 }
 
-#[test]
-fn unwritable_root_reports_io_error_without_silent_fallback() {
-    let root = temp_root();
-    let src = source_file(root.path(), "app.op");
-    let locked = root.path().join("read-only");
-    fs::create_dir(&locked).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
-    }
+fn assert_storage_io_error(root: &Path, src: &Path) {
     let opts = options(
-        &locked,
+        root,
         StorageMode::Player,
-        &src,
+        src,
         "app.unwritable",
         StorageFaults::default(),
         StorageLimits::default(),
@@ -420,11 +410,29 @@ fn unwritable_root_reports_io_error_without_silent_fallback() {
         .err()
         .expect("unwritable root");
     assert_eq!(err.code(), "storage_io");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+}
+
+#[test]
+fn file_at_storage_root_reports_io_error_without_silent_fallback() {
+    let root = temp_root();
+    let src = source_file(root.path(), "app.op");
+    let blocked = root.path().join("blocked");
+    fs::write(&blocked, b"occupied").unwrap();
+    assert_storage_io_error(&blocked, &src);
+    assert_eq!(fs::read(blocked).unwrap(), b"occupied");
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_root_reports_io_error_without_silent_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root();
+    let src = source_file(root.path(), "app.op");
+    let locked = root.path().join("read-only");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    assert_storage_io_error(&locked, &src);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]
