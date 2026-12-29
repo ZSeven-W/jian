@@ -64,6 +64,8 @@ fn parse_threshold_ratio(s: &str) -> Result<f64, String> {
 }
 
 mod commands;
+#[cfg(any(feature = "player", feature = "wgpu-backend"))]
+mod desktop_services;
 mod diagnostic_render;
 #[cfg(any(feature = "player", feature = "wgpu-backend"))]
 mod icon_loader;

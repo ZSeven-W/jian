@@ -9,6 +9,7 @@ use jian_core::spatial::NodeBBox;
 use jian_core::startup::StartupReport;
 use jian_core::Runtime;
 use jian_ops_schema::document::PenDocument;
+use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
@@ -16,8 +17,6 @@ use std::time::Instant;
 use jian_action_surface::mcp::Drain as McpDrain;
 #[cfg(feature = "mcp")]
 use jian_action_surface::{ActionAuditLog, ActionSurface, BuildSalt};
-#[cfg(feature = "mcp")]
-use std::rc::Rc;
 
 /// Channel that delivers new `.op` schemas to a running host (`jian dev`).
 pub type ReloadRx = Receiver<PenDocument>;
@@ -80,6 +79,8 @@ pub struct DesktopHost {
     pub startup_report: StartupReport,
     pub pending_hidden_bboxes: Option<Vec<NodeBBox>>,
     pub launch_epoch: Instant,
+    pub desktop_diagnostics: Option<crate::diagnostics::DesktopDiagnostics>,
+    pub trust_policy: Option<Rc<crate::trust::HostTrustPolicy>>,
     pub pending_deeplinks: Option<
         std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::deeplink::JianUrl>>>,
     >,
@@ -156,6 +157,8 @@ impl DesktopHost {
             startup_report: StartupReport::default(),
             pending_hidden_bboxes: None,
             launch_epoch: Instant::now(),
+            desktop_diagnostics: None,
+            trust_policy: None,
             pending_deeplinks: None,
         }
     }
@@ -202,6 +205,8 @@ impl DesktopHost {
             startup_report: StartupReport::default(),
             pending_hidden_bboxes: None,
             launch_epoch: Instant::now(),
+            desktop_diagnostics: None,
+            trust_policy: None,
             pending_deeplinks: None,
         }
     }
@@ -255,6 +260,70 @@ impl DesktopHost {
     pub fn with_updater(mut self, updater: Box<dyn crate::updater::Updater>) -> Self {
         self.updater = Some(updater);
         self
+    }
+
+    /// Enable rate-limited, payload-safe consumption of runtime diagnostics
+    /// in the desktop event loop. Callers normally also enable action
+    /// reporting on the runtime (the shared CLI service assembly does both).
+    pub fn with_desktop_diagnostics(mut self) -> Self {
+        self.desktop_diagnostics = Some(crate::diagnostics::DesktopDiagnostics::new());
+        self
+    }
+
+    pub fn desktop_diagnostics_enabled(&self) -> bool {
+        self.desktop_diagnostics.is_some()
+    }
+
+    /// Drain pending runtime diagnostics for host display.
+    pub fn drain_desktop_diagnostics(&mut self, now_ms: u64) -> Vec<String> {
+        let Some(state) = self.desktop_diagnostics.as_mut() else {
+            return Vec::new();
+        };
+        state.drain(&mut self.runtime, now_ms)
+    }
+
+    /// Install the host trust allowlist and compose it with the runtime's
+    /// document-declared capability gate.
+    pub fn set_trust_policy(&mut self, policy: Rc<crate::trust::HostTrustPolicy>) {
+        let trust: Rc<dyn jian_core::capability::CapabilityTrust> = policy.clone();
+        self.runtime.set_capability_trust(trust);
+        self.trust_policy = Some(policy);
+    }
+
+    pub fn trust_policy(&self) -> Option<Rc<crate::trust::HostTrustPolicy>> {
+        self.trust_policy.clone()
+    }
+
+    /// Explicit host/user grant for capabilities; subsequent reloads keep
+    /// these authorized without implicitly granting anything else.
+    pub fn authorize_capabilities(
+        &self,
+        capabilities: impl IntoIterator<Item = jian_core::capability::Capability>,
+    ) {
+        if let Some(policy) = self.trust_policy.as_ref() {
+            policy.authorize(capabilities);
+        }
+    }
+
+    /// Human-readable warning for capabilities declared by a reloaded
+    /// document but denied by the host trust policy.
+    pub fn trust_denied_warning(
+        &self,
+        schema: &jian_ops_schema::document::PenDocument,
+    ) -> Option<String> {
+        let policy = self.trust_policy.as_ref()?;
+        let denied = policy.denied_for_schema(schema);
+        if denied.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = denied
+            .iter()
+            .map(|capability| crate::trust::capability_name(*capability))
+            .collect();
+        Some(format!(
+            "host trust policy denied capabilities: {}",
+            names.join(", ")
+        ))
     }
 
     /// Open a `.op` file from disk, replacing the active document while

@@ -149,6 +149,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode> {
         .with_default_menu()
         .with_reloader(rx);
     host = install_updater_from_doc(host);
+    host = crate::desktop_services::attach_desktop_services(host);
 
     // `--mcp`: spawn an rmcp stdio server on a worker thread, hand
     // its `Drain` to the host so `about_to_wait` services bridge

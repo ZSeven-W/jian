@@ -24,6 +24,7 @@ pub use broker::{NullPermissionBroker, PermissionBroker, PermissionStatus};
 #[cfg(feature = "dev-asp")]
 pub use gate::AutomationLevel;
 pub use gate::{
-    from_schema_capability, Capability, CapabilityGate, DeclaredCapabilityGate, DummyCapabilityGate,
+    from_schema_capability, Capability, CapabilityGate, CapabilityTrust, DeclaredCapabilityGate,
+    DummyCapabilityGate, TrustedCapabilityGate,
 };
 pub use map::required_capabilities;

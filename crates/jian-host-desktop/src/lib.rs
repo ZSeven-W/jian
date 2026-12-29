@@ -18,6 +18,7 @@ pub mod app_icon;
 pub mod apple_event_receiver;
 pub mod confirm_overlay;
 pub mod deeplink;
+pub mod diagnostics;
 pub mod host;
 #[cfg(test)]
 mod host_tests;
@@ -29,6 +30,7 @@ pub mod services;
 pub mod startup;
 #[path = "startup_visual_wgpu.rs"]
 pub mod startup_visual;
+pub mod trust;
 pub mod updater;
 pub mod wgpu_presenter;
 #[cfg(target_os = "windows")]

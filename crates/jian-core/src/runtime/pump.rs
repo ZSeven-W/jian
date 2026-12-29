@@ -78,6 +78,14 @@ impl Runtime {
         self.dirty = false;
     }
 
+    /// Compose a host trust policy with the current capability gate and keep
+    /// it across subsequent document replacements.
+    pub fn set_capability_trust(&mut self, trust: Rc<dyn crate::capability::CapabilityTrust>) {
+        self.capability_trust = Some(trust.clone());
+        let base: Rc<dyn crate::capability::CapabilityGate> = self.capabilities.clone();
+        self.capabilities = Rc::new(crate::capability::TrustedCapabilityGate::new(base, trust));
+    }
+
     pub fn debug_action_task_count(&self) -> usize {
         self.task_queue.len()
     }
@@ -106,7 +114,7 @@ impl Runtime {
                     Err("storage capability denied".into()),
                 );
                 self.load_warnings
-                    .push(format!("storage hydration denied for `{key}`"));
+                    .push("storage hydration denied".to_owned());
                 continue;
             }
             let backend = self.storage.clone();
