@@ -31,6 +31,8 @@ pub use storage_persistent::{
 };
 
 #[cfg(feature = "network")]
+pub use image_resolver::DesktopImageResolver;
+#[cfg(feature = "network")]
 pub use network::DesktopNetworkClient;
 
 #[cfg(feature = "feedback")]

@@ -4,8 +4,8 @@
 
 use jian_core::Runtime;
 use jian_host_desktop::services::{
-    default_storage_root, DesktopOpenUrl, StorageError, StorageMode, StorageSnapshot,
-    UnavailableStorage,
+    default_storage_root, DesktopImageResolver, DesktopNetworkClient, DesktopOpenUrl, StorageError,
+    StorageMode, StorageSnapshot, UnavailableStorage,
 };
 use jian_host_desktop::trust::{declared_capabilities, HostTrustPolicy};
 use jian_host_desktop::DesktopHost;
@@ -28,6 +28,19 @@ pub fn attach_desktop_services(host: DesktopHost) -> DesktopHost {
         {
             host.set_trust_policy(trusted_local_source_policy(&schema));
         }
+    }
+    let trust_policy = host.trust_policy.clone();
+    if host.runtime.network.is_placeholder() {
+        host.runtime.network = Rc::new(match trust_policy.as_ref() {
+            Some(policy) => DesktopNetworkClient::with_trust_policy(policy.as_ref()),
+            None => DesktopNetworkClient::new(),
+        });
+    }
+    if host.runtime.image_resolver.is_placeholder() {
+        host.runtime.image_resolver = Rc::new(match trust_policy.as_ref() {
+            Some(policy) => DesktopImageResolver::with_trust_policy(policy.as_ref()),
+            None => DesktopImageResolver::new(),
+        });
     }
     if host.runtime.platform.is_placeholder() {
         host.runtime.platform = Rc::new(DesktopOpenUrl::system_with_trusted_input(
