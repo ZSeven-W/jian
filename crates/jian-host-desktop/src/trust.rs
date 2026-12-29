@@ -7,8 +7,8 @@
 
 use jian_core::capability::{from_schema_capability, Capability, CapabilityTrust};
 use jian_ops_schema::document::PenDocument;
-use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 pub fn declared_capabilities(schema: &PenDocument) -> HashSet<Capability> {
     schema
@@ -36,9 +36,9 @@ pub fn capability_name(capability: Capability) -> &'static str {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct HostTrustPolicy {
-    authorized: RefCell<HashSet<Capability>>,
+    authorized: Arc<Mutex<HashSet<Capability>>>,
 }
 
 impl HostTrustPolicy {
@@ -46,7 +46,7 @@ impl HostTrustPolicy {
     /// capabilities are authorized, and nothing added later is implied.
     pub fn trusted_local_source(capabilities: impl IntoIterator<Item = Capability>) -> Self {
         Self {
-            authorized: RefCell::new(capabilities.into_iter().collect()),
+            authorized: Arc::new(Mutex::new(capabilities.into_iter().collect())),
         }
     }
 
@@ -55,15 +55,24 @@ impl HostTrustPolicy {
     }
 
     pub fn authorizes(&self, capability: Capability) -> bool {
-        self.authorized.borrow().contains(&capability)
+        self.authorized
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&capability)
     }
 
     pub fn authorize(&self, capabilities: impl IntoIterator<Item = Capability>) {
-        self.authorized.borrow_mut().extend(capabilities);
+        self.authorized
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .extend(capabilities);
     }
 
     pub fn revoke(&self, capability: Capability) {
-        self.authorized.borrow_mut().remove(&capability);
+        self.authorized
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&capability);
     }
 
     /// Capabilities declared by `schema` that this policy still denies.

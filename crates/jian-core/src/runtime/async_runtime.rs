@@ -142,6 +142,9 @@ impl Runtime {
         // must not burn the id the Up's Tap was certified for.
         if may_consume_activation && handler_list.is_some() {
             context.activation = self.take_activation();
+            if context.activation.is_some() {
+                context.mark_activation_chain_started();
+            }
         }
         if let Some(payload) = payload {
             context.event = Some(crate::value::RuntimeValue::from(payload));

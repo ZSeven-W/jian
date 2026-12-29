@@ -81,6 +81,7 @@ pub struct DesktopHost {
     pub launch_epoch: Instant,
     pub desktop_diagnostics: Option<crate::diagnostics::DesktopDiagnostics>,
     pub trust_policy: Option<Rc<crate::trust::HostTrustPolicy>>,
+    pub trusted_input: crate::trusted_input::TrustedInputManager,
     pub pending_deeplinks: Option<
         std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::deeplink::JianUrl>>>,
     >,
@@ -159,6 +160,7 @@ impl DesktopHost {
             launch_epoch: Instant::now(),
             desktop_diagnostics: None,
             trust_policy: None,
+            trusted_input: crate::trusted_input::TrustedInputManager::default(),
             pending_deeplinks: None,
         }
     }
@@ -207,6 +209,7 @@ impl DesktopHost {
             launch_epoch: Instant::now(),
             desktop_diagnostics: None,
             trust_policy: None,
+            trusted_input: crate::trusted_input::TrustedInputManager::default(),
             pending_deeplinks: None,
         }
     }
@@ -326,6 +329,31 @@ impl DesktopHost {
         ))
     }
 
+    /// Shared trusted-input grant manager used by the run loop and desktop
+    /// clipboard/open-url services.
+    pub fn trusted_input(&self) -> crate::trusted_input::TrustedInputManager {
+        self.trusted_input.clone()
+    }
+
+    /// Certify a meaningful native input point and arm one fresh activation
+    /// grant for the next synchronous action chain.
+    pub fn certify_user_input(
+        &mut self,
+        kind: crate::trusted_input::TrustedInputKind,
+        now_ms: u64,
+    ) {
+        self.runtime.note_time(now_ms);
+        let generation = self.runtime.document_generation();
+        let id = self.trusted_input.issue_for_input(kind, generation, now_ms);
+        self.runtime.set_activation(Some(id));
+    }
+
+    /// Drop any unused interaction grant and pending runtime activation.
+    pub fn invalidate_trusted_input(&mut self) {
+        self.trusted_input.invalidate_all();
+        self.runtime.set_activation(None);
+    }
+
     /// Open a `.op` file from disk, replacing the active document while
     /// preserving existing `$state.*` / `$vars.*` values.
     pub fn open_file(
@@ -360,6 +388,7 @@ impl DesktopHost {
             return Err(format!("layout {}: {:?}", path.display(), e));
         }
         self.runtime.rebuild_spatial();
+        self.invalidate_trusted_input();
         Ok(path.to_path_buf())
     }
 

@@ -31,6 +31,7 @@ pub mod startup;
 #[path = "startup_visual_wgpu.rs"]
 pub mod startup_visual;
 pub mod trust;
+pub mod trusted_input;
 pub mod updater;
 pub mod wake;
 pub mod wgpu_presenter;

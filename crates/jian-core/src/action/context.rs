@@ -46,6 +46,9 @@ pub struct EffectRequestContext {
     pub handler: Option<String>,
     pub node_id: Option<String>,
     pub activation: Option<u64>,
+    /// Document generation the action context belongs to; hosts bind
+    /// interaction grants to this generation so reloads invalidate them.
+    pub document_generation: u64,
     pub at_ms: u64,
 }
 
@@ -109,6 +112,32 @@ pub struct ActionContext {
 impl ActionContext {
     pub fn now_ms(&self) -> u64 {
         self.clock.as_ref().map_or(0, |clock| clock.now_ms())
+    }
+
+    /// Record the clock at which the certified action chain started.
+    /// Delayed or asynchronously resumed work advances the clock; the
+    /// activation is only valid for the synchronous dispatch that received it.
+    pub(crate) fn mark_activation_chain_started(&self) {
+        let now = self.now_ms();
+        self.locals.borrow_mut().insert(
+            "\0jian.activation.chain_started_at_ms".to_owned(),
+            RuntimeValue::from_i64(now as i64),
+        );
+    }
+
+    /// Activation usable by the current effect request: a delayed chain
+    /// (clock advanced after the input chain started) carries no activation.
+    pub fn effective_activation(&self) -> Option<u64> {
+        let activation = self.activation?;
+        let started = self
+            .locals
+            .borrow()
+            .get("\0jian.activation.chain_started_at_ms")
+            .and_then(|value| value.as_i64());
+        match started {
+            Some(started) if started < 0 || started as u64 != self.now_ms() => None,
+            _ => Some(activation),
+        }
     }
 
     /// Push a local override (e.g. `$item`) for the duration of a scope.

@@ -46,7 +46,8 @@ impl ActionImpl for Stub {
             let ectx = EffectRequestContext {
                 handler: ctx.handler.clone(),
                 node_id: ctx.node_id.clone(),
-                activation: ctx.activation,
+                activation: ctx.effective_activation(),
+                document_generation: ctx.document_generation,
                 at_ms: ctx.now_ms(),
             };
             match ctx.effect_sink.request(&ectx, &request) {

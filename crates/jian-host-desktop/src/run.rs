@@ -425,6 +425,7 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
         }
         match &event {
             WindowEvent::CloseRequested => {
+                self.host.invalidate_trusted_input();
                 if let Some(presenter) = self.wgpu.as_mut() {
                     presenter.detach();
                 }
@@ -432,7 +433,11 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
                 event_loop.exit();
                 return;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if event.state.is_pressed() => {
                 use winit::keyboard::{Key, NamedKey};
                 let key = match &event.logical_key {
                     Key::Named(NamedKey::Enter) => Some("Enter"),
@@ -440,10 +445,19 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
                     _ => None,
                 };
                 if key.is_some_and(|key| self.host.confirm_overlay.handle_key(key)) {
+                    self.host.invalidate_trusted_input();
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
                     return;
+                }
+                if let Some(kind) = crate::trusted_input::classify_key_press(
+                    event.state,
+                    event.repeat,
+                    *is_synthetic,
+                ) {
+                    let now = self.host.launch_epoch.elapsed().as_millis() as u64;
+                    self.host.certify_user_input(kind, now);
                 }
             }
             WindowEvent::Resized(new) => {
@@ -478,6 +492,11 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
                 self.host
                     .runtime
                     .set_standalone_reduce_motion(crate::reduced_motion::system_reduced_motion());
+            }
+            WindowEvent::Focused(false)
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::Occluded(true) => {
+                self.host.invalidate_trusted_input();
             }
             WindowEvent::RedrawRequested => {
                 let now = self.host.launch_epoch.elapsed().as_millis() as u64;
@@ -559,6 +578,9 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
                     "pointer: phase={:?} kind={:?} pos=({:.1},{:.1}) buttons={:?}",
                     pe.phase, pe.kind, pe.position.x, pe.position.y, pe.buttons
                 );
+            }
+            if let Some(kind) = crate::trusted_input::trusted_input_kind(&event) {
+                self.host.certify_user_input(kind, pe.t_ms);
             }
             let emitted = self.host.runtime.dispatch_standalone_pointer(pe);
             if trace && !emitted.is_empty() {
