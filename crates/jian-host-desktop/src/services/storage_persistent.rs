@@ -8,12 +8,11 @@
 use async_trait::async_trait;
 use futures::channel::oneshot;
 use jian_core::action::services::{ServiceError, StorageBackend};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
@@ -21,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
-const SNAPSHOT_VERSION: u32 = 1;
+mod snapshot;
+use snapshot::load_snapshot;
+
 const SNAPSHOT_FILE: &str = "snapshot.json";
 const LOCK_FILE: &str = "storage.lock";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -271,17 +272,6 @@ pub fn partition_dir_for(root: &Path, scope: &StorageScope) -> PathBuf {
         .join(scope.digest())
 }
 
-#[derive(Serialize)]
-struct SnapshotFile<'a> {
-    version: u32,
-    entries: &'a BTreeMap<String, Value>,
-}
-
-#[derive(Deserialize)]
-struct SnapshotFileOwned {
-    entries: BTreeMap<String, Value>,
-}
-
 fn reject_symlink(path: &Path, label: &str) -> Result<(), StorageError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(StorageError::Unavailable(
@@ -332,77 +322,6 @@ fn open_lock_file(dir: &Path) -> Result<File, StorageError> {
         Err(std::fs::TryLockError::WouldBlock) => Err(StorageError::Busy),
         Err(std::fs::TryLockError::Error(error)) => Err(io_error("lock partition", error)),
     }
-}
-
-fn load_snapshot(
-    path: &Path,
-    limits: &StorageLimits,
-) -> Result<BTreeMap<String, Value>, StorageError> {
-    reject_symlink(path, "snapshot file")?;
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(BTreeMap::new());
-        }
-        Err(error) => return Err(io_error("open snapshot", error)),
-    };
-    let metadata = file
-        .metadata()
-        .map_err(|error| io_error("stat snapshot", error))?;
-    if metadata.len() > limits.max_partition_bytes as u64 {
-        return Err(StorageError::LimitExceeded(
-            "snapshot exceeds partition byte limit".into(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(limits.max_partition_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| io_error("read snapshot", error))?;
-    if bytes.len() > limits.max_partition_bytes {
-        return Err(StorageError::LimitExceeded(
-            "snapshot exceeds partition byte limit".into(),
-        ));
-    }
-    let raw: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| StorageError::Corrupted("snapshot is not valid JSON".into()))?;
-    let version = raw
-        .get("version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| StorageError::Corrupted("snapshot lacks a numeric version".into()))?;
-    if version > SNAPSHOT_VERSION as u64 {
-        return Err(StorageError::FutureVersion(version));
-    }
-    if version != SNAPSHOT_VERSION as u64 {
-        return Err(StorageError::Corrupted(
-            "unsupported snapshot version".into(),
-        ));
-    }
-    let parsed: SnapshotFileOwned = serde_json::from_value(raw)
-        .map_err(|_| StorageError::Corrupted("snapshot structure is invalid".into()))?;
-    for key in parsed.entries.keys() {
-        if key.len() > limits.max_key_bytes {
-            return Err(StorageError::Corrupted(
-                "snapshot contains an oversized key".into(),
-            ));
-        }
-    }
-    Ok(parsed.entries)
-}
-
-fn sync_parent_dir(dir: &Path) -> Result<(), StorageError> {
-    #[cfg(unix)]
-    {
-        let handle =
-            File::open(dir).map_err(|error| io_error("open partition directory", error))?;
-        handle
-            .sync_all()
-            .map_err(|error| io_error("sync partition directory", error))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -471,97 +390,6 @@ impl Worker {
                 self.limits.max_key_bytes
             )));
         }
-        Ok(())
-    }
-
-    fn commit(&mut self, candidate: BTreeMap<String, Value>) -> Result<(), StorageError> {
-        let bytes = serde_json::to_vec(&SnapshotFile {
-            version: SNAPSHOT_VERSION,
-            entries: &candidate,
-        })
-        .map_err(|_| StorageError::Io("serialize snapshot".into()))?;
-        if bytes.len() > self.limits.max_partition_bytes {
-            return Err(StorageError::LimitExceeded(
-                "snapshot exceeds partition byte limit".into(),
-            ));
-        }
-        reject_symlink(&self.snapshot_path, "snapshot file")?;
-        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp_path = self.dir.join(format!(
-            "{SNAPSHOT_FILE}.tmp.{}.{sequence}",
-            std::process::id()
-        ));
-        reject_symlink(&temp_path, "temporary snapshot")?;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temp_path)
-            .map_err(|error| io_error("create temporary snapshot", error))?;
-        #[cfg(test)]
-        if let Some(pause) = self.hooks.during_write.take() {
-            pause();
-        }
-
-        let write_result = (|| -> Result<(), StorageError> {
-            if self.faults.fail_write {
-                let partial = bytes.len() / 2;
-                file.write_all(&bytes[..partial])
-                    .map_err(|error| io_error("write temporary snapshot", error))?;
-                return Err(StorageError::Io("injected write failure".into()));
-            }
-            file.write_all(&bytes)
-                .map_err(|error| io_error("write temporary snapshot", error))?;
-            file.flush()
-                .map_err(|error| io_error("flush temporary snapshot", error))?;
-            Ok(())
-        })();
-        if let Err(error) = write_result {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return Err(error);
-        }
-        if self.faults.fail_sync_file {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return Err(StorageError::Io("injected file sync failure".into()));
-        }
-        if let Err(error) = file.sync_all() {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return Err(io_error("sync temporary snapshot", error));
-        }
-        drop(file);
-        if self.faults.fail_replace {
-            let _ = fs::remove_file(&temp_path);
-            return Err(StorageError::Io("injected replace failure".into()));
-        }
-        if let Err(error) = fs::rename(&temp_path, &self.snapshot_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(io_error("replace snapshot", error));
-        }
-        let sync_result = if self.faults.fail_sync_parent {
-            Err(StorageError::Io("injected parent sync failure".into()))
-        } else {
-            sync_parent_dir(&self.dir)
-        };
-        if let Err(error) = sync_result {
-            let _ = error;
-            return match load_snapshot(&self.snapshot_path, &self.limits) {
-                Ok(committed) => {
-                    self.entries = committed;
-                    Err(StorageError::DurabilityUnconfirmed(
-                        "snapshot replaced but durability is unconfirmed".into(),
-                    ))
-                }
-                Err(load_error) => Err(load_error),
-            };
-        }
-        self.entries = candidate;
         Ok(())
     }
 
@@ -899,243 +727,4 @@ impl StorageBackend for UnavailableStorage {
 }
 
 #[cfg(test)]
-mod worker_tests {
-    use super::*;
-    use futures::executor::block_on;
-    use serde_json::json;
-    use std::time::{Duration, Instant};
-
-    fn unique_dir(label: &str) -> PathBuf {
-        let sequence = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "jian-storage-worker-{label}-{}-{sequence}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn canceled_queued_write_is_skipped_before_commit_and_snapshot_is_a_boundary() {
-        let dir = unique_dir("canceled");
-        let lock = open_lock_file(&dir).unwrap();
-        let worker = Worker {
-            hooks: WorkerHooks::default(),
-            entries: BTreeMap::new(),
-            dir: dir.clone(),
-            snapshot_path: dir.join(SNAPSHOT_FILE),
-            limits: StorageLimits::default(),
-            faults: StorageFaults::default(),
-            _lock: lock,
-        };
-        let (sender, receiver) = sync_channel(8);
-        let in_flight = Arc::new(AtomicBool::new(false));
-        let worker_flag = in_flight.clone();
-        let closed = Arc::new(AtomicBool::new(false));
-        let worker_closed = closed.clone();
-        let handle = std::thread::spawn(move || worker.run(receiver, worker_flag, worker_closed));
-
-        let (canceled_tx, canceled_rx) = oneshot::channel();
-        drop(canceled_rx);
-        sender
-            .send(Request::Set {
-                key: "canceled".into(),
-                value: json!("never"),
-                reply: canceled_tx,
-            })
-            .unwrap();
-
-        let (set_tx, set_rx) = oneshot::channel();
-        sender
-            .send(Request::Set {
-                key: "kept".into(),
-                value: json!(1),
-                reply: set_tx,
-            })
-            .unwrap();
-        block_on(set_rx).unwrap().unwrap();
-
-        let (canceled_again_tx, canceled_again_rx) = oneshot::channel();
-        drop(canceled_again_rx);
-        sender
-            .send(Request::Set {
-                key: "kept".into(),
-                value: json!("overwritten-by-canceled"),
-                reply: canceled_again_tx,
-            })
-            .unwrap();
-
-        let (snapshot_tx, snapshot_rx) = oneshot::channel();
-        sender
-            .send(Request::Snapshot { reply: snapshot_tx })
-            .unwrap();
-        let snapshot = block_on(snapshot_rx).unwrap().unwrap();
-        assert_eq!(snapshot.entries.get("kept"), Some(&json!(1)));
-        assert!(!snapshot.entries.contains_key("canceled"));
-
-        let persisted = load_snapshot(&dir.join(SNAPSHOT_FILE), &StorageLimits::default()).unwrap();
-        assert_eq!(persisted.get("kept"), Some(&json!(1)));
-        assert!(!persisted.contains_key("canceled"));
-
-        drop(sender);
-        handle.join().unwrap();
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn close_skips_a_dequeued_write_before_it_starts() {
-        close_while_paused(false);
-    }
-
-    #[test]
-    fn close_does_not_wait_for_a_write_already_in_progress() {
-        close_while_paused(true);
-    }
-
-    fn close_while_paused(during_write: bool) {
-        use std::sync::{mpsc, Barrier};
-
-        let dir = tempfile::tempdir().unwrap();
-        let snapshot = dir.path().join(SNAPSHOT_FILE);
-        let (paused_tx, paused_rx) = mpsc::channel();
-        let resume = Arc::new(Barrier::new(2));
-        let worker_resume = resume.clone();
-        let pause = Box::new(move || {
-            paused_tx.send(()).unwrap();
-            worker_resume.wait();
-        });
-        let mut hooks = WorkerHooks::default();
-        if during_write {
-            hooks.during_write = Some(pause);
-        } else {
-            hooks.before_start = Some(pause);
-        }
-        let worker = Worker {
-            hooks,
-            entries: BTreeMap::new(),
-            dir: dir.path().to_owned(),
-            snapshot_path: snapshot.clone(),
-            limits: StorageLimits::default(),
-            faults: StorageFaults::default(),
-            _lock: open_lock_file(dir.path()).unwrap(),
-        };
-        let (sender, receiver) = sync_channel(2);
-        let in_flight = Arc::new(AtomicBool::new(false));
-        let closed = Arc::new(AtomicBool::new(false));
-        let worker_flag = in_flight.clone();
-        let worker_closed = closed.clone();
-        let (done_tx, done_rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            worker.run(receiver, worker_flag, worker_closed);
-            done_tx.send(()).unwrap();
-        });
-        let storage = PersistentStorage {
-            sender: Mutex::new(Some(sender)),
-            join: Mutex::new(Some(handle)),
-            in_flight,
-            closed,
-            partition_dir: dir.path().to_owned(),
-        };
-        let submit = |value: i32| {
-            let (reply, result) = oneshot::channel();
-            storage
-                .submit(Request::Set {
-                    key: "answer".into(),
-                    value: json!(value),
-                    reply,
-                })
-                .unwrap();
-            result
-        };
-        let first = submit(1);
-        let timeout = Duration::from_secs(5);
-        paused_rx.recv_timeout(timeout).unwrap();
-        let queued = submit(2);
-        let (closed_tx, closed_rx) = mpsc::channel();
-        let closer = std::thread::spawn(move || {
-            storage.close();
-            closed_tx.send(()).unwrap();
-        });
-        // The worker cannot finish until released. The timeout only bounds
-        // a regression that joins the worker on the calling thread.
-        let returned = closed_rx.recv_timeout(timeout);
-        resume.wait();
-        closer.join().unwrap();
-        done_rx.recv_timeout(timeout).unwrap();
-        returned.expect("close waited for the paused worker");
-        assert!(block_on(queued).is_err());
-        if during_write {
-            block_on(first).unwrap().unwrap();
-            let saved = load_snapshot(&snapshot, &StorageLimits::default()).unwrap();
-            assert_eq!(saved.get("answer"), Some(&json!(1)));
-        } else {
-            assert!(block_on(first).is_err());
-            assert!(!snapshot.exists());
-        }
-    }
-
-    #[test]
-    fn drop_of_last_handle_does_not_block_while_worker_io_is_in_flight() {
-        let dir = unique_dir("busy-drop");
-        let lock = open_lock_file(&dir).unwrap();
-        let (sender, receiver) = sync_channel(1);
-        let worker_dir = dir.clone();
-        let worker = std::thread::spawn(move || {
-            let _receiver = receiver;
-            let _lock = lock;
-            let _ = worker_dir;
-            std::thread::sleep(Duration::from_millis(150));
-        });
-        let storage = PersistentStorage {
-            sender: Mutex::new(Some(sender)),
-            join: Mutex::new(Some(worker)),
-            in_flight: Arc::new(AtomicBool::new(true)),
-            closed: Arc::new(AtomicBool::new(false)),
-            partition_dir: dir.clone(),
-        };
-        let started = Instant::now();
-        drop(storage);
-        assert!(
-            started.elapsed() < Duration::from_millis(75),
-            "dropping the last handle must not wait for in-flight worker I/O"
-        );
-        std::thread::sleep(Duration::from_millis(200));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn explicit_close_releases_lock_even_when_other_handles_exist() {
-        let root = unique_dir("explicit-close");
-        let source = root.join("app.op");
-        fs::write(&source, "{}").unwrap();
-        let (storage, _snapshot) = PersistentStorage::open(PersistentStorageOptions {
-            root: root.clone(),
-            scope: StorageScope::new(StorageMode::Player, &source, "app.close").unwrap(),
-            limits: StorageLimits::default(),
-            faults: StorageFaults::default(),
-            queue_capacity: 8,
-        })
-        .unwrap();
-        let extra_handle = storage.clone();
-        block_on(storage.set("answer", json!(42))).unwrap();
-        storage.close();
-        storage.close();
-        assert!(
-            block_on(storage.read_snapshot()).is_err(),
-            "closed storage rejects new requests"
-        );
-        let (reopened, snapshot) = PersistentStorage::open(PersistentStorageOptions {
-            root: root.clone(),
-            scope: StorageScope::new(StorageMode::Player, &source, "app.close").unwrap(),
-            limits: StorageLimits::default(),
-            faults: StorageFaults::default(),
-            queue_capacity: 8,
-        })
-        .expect("explicit close releases the partition lock while extra handles remain");
-        assert_eq!(snapshot.entries.get("answer"), Some(&json!(42)));
-        drop(extra_handle);
-        drop(reopened);
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+mod worker_tests;
