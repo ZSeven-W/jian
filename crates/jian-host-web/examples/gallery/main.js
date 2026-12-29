@@ -19,7 +19,7 @@ function replaceHeroWithRelative(value) {
 async function mount(withAssetBase) {
   handle?.dispose();
   handle = await mountJian(canvas, fixture, {
-    wasmUrl: "/crates/jian-host-web/pkg/jian_host_web_bg.wasm",
+    wasmUrl: "/packages/jian-web/dist/jian_host_web_bg.wasm",
     assetBase: withAssetBase ? new URL("./", location.href).href : undefined,
     onWarning: (warning) => report(`warning: ${warning.message}`),
     onError: (error) => report(`error: ${error.message}`),

@@ -246,6 +246,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check documentation links, examples, and feature references
+        run: python3 scripts/check-docs.py
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --workspace --no-deps --document-private-items --locked
 

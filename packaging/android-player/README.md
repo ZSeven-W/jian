@@ -50,6 +50,16 @@ adb logcat -s JianPlayer:V JianJni:V AndroidRuntime:E libEGL:W
   pump, touch), `JianCallbacksImpl` (frame pump), `MainActivity` (edge-to-edge,
   real inset path, asset extraction, `nativeDestroy` on destroy), font
   registration.
-- **Phase B (pending):** `JianInputConnection` (full IME), `JianCapabilities`
-  (HTTP/confirm/open-url), `JianDebugReceiver` (broadcast fault/edge hooks),
-  the `m4_media`/`corrupt.op` fixtures, and the launcher icon.
+- **Phase B: implemented** — `JianInputConnection` (UTF-16 IME/composition
+  bridge), `JianCapabilities` (HTTP/image fetch, confirm, open URL; clipboard
+  requests return an explicit unsupported error), `JianDebugReceiver`
+  (debug-build fault/edge broadcasts plus deterministic IME test harnesses),
+  the `m4_media` / `corrupt.op` / remote fixtures, and the launcher icon.
+- **Remaining limits:** clipboard is not provided by the Android shell; Web
+  Socket, notifications/share/vibration and other optional platform services are
+  not part of this phase. `debug-hooks` stays compile-gated for debug
+  acceptance builds and must not be present in shipping artifacts.
+
+Device/emulator acceptance (`scripts/m4-acceptance.sh`) requires `adb`, an NDK,
+`cargo-ndk`, and a booted device; it was not executed in the macOS
+documentation pass.

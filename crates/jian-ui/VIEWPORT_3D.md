@@ -45,7 +45,7 @@ impl Render for Cube {
 要运行《跳跳云朵岛》或让 AI 制作可编辑的 GLB，参见 [Jian Model](../jian-model/README.md)。在应用的 Cargo.toml 里把 `jian-ui` 指向本分支，开启 `game-3d`，也可只开启 `model-3d` 或 `physics-3d`。
 
 ```toml
-jian-ui = { git = "https://github.com/ZSeven-W/jian", branch = "feat/jian-3d-modeling", features = ["game-3d"] }
+jian-ui = { git = "https://github.com/ZSeven-W/jian", features = ["game-3d"] }
 ```
 
 纹理使用顶端为原点的 UV。可以调用 `decode_texture(bytes)` 解码 PNG、JPEG 或 WebP，再用 `Mesh3d::cube().with_texture(texture)?` 绑定。自定义网格先调用 `with_uvs`，可选 `with_normals`。支持重复、镜像和边缘钳制，最近邻与线性过滤。正的 `cutoff` 会让渲染和射线拾取都忽略透明像素。

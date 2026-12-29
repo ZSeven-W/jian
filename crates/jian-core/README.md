@@ -1,9 +1,10 @@
 # jian-core
 
-Core of the Jian UI framework: Document runtime, fine-grained Signals, Scene
-Graph, Layout (via taffy), Spatial Index (via rstar), Viewport, Tier 1
-expression language, Tier 2 Action DSL, Gesture Arena, **Capability Gate**,
-and the `RenderBackend` / `LogicProvider` extension traits.
+Core of the Jian UI framework: document runtime, fine-grained signals, scene
+graph, layout (via taffy), spatial index (via rstar), viewport, Tier-1
+expression language, Tier-2 Action DSL, gesture arena, **capability gate**,
+offline validation, startup driver, and the `RenderBackend` /
+`LogicProvider` extension traits.
 
 ## Usage
 
@@ -31,50 +32,73 @@ let (v, warnings) = expr.eval(&state_graph, None, None);
 
 ## Tier 2 Action DSL
 
-Parse and execute event-driven side-effect chains. Every action is a
-single-key JSON object; `execute_list` drives them through an async
-pipeline over `futures::executor::block_on`.
+An action list is a JSON array of single-key objects. `execute_list_async`
+drives them through an async pipeline; hosts call it with a runtime
+`ActionContext` (or use `Runtime` dispatch):
 
-```rust
-use jian_core::action::{default_registry, execute_list_shared, ActionContext};
-use serde_json::json;
-
-let reg = default_registry();
-let list = json!([
-    { "set": { "$app.count": "$app.count + 1" } },
-    { "if": {
-        "expr": "$app.count >= $app.target",
-        "then": [
-            { "toast": "\"Done!\"" },
-            { "push": "\"/stats\"" }
-        ]
-    }}
-]);
-let out = execute_list_shared(&reg, &list, &ctx);
+```json
+[
+  { "set": { "$app.count": "$app.count + 1" } },
+  { "if": {
+      "expr": "$app.count >= $app.target",
+      "then": [
+          { "toast": "\"Done!\"" },
+          { "push": "\"/stats\"" }
+      ]
+  }}
+]
 ```
 
 Registered actions:
 
-- **State**: `set` (shorthand + target/value), `delete`, `reset` (scope or nav)
+- **State**: `set` (shorthand and target/value forms, including nested object
+  keys and array indexes), `toggle`, `delete` (writes `null`), `reset` (state
+  or navigation dispatch)
 - **Control flow**: `if`, `abort`, `delay`, `for_each`, `parallel`, `race`
 - **Navigation**: `push`, `replace`, `pop`, `reset` (router), `open_url`
-- **Network**: `fetch` with `loading` / `into` / `on_error` + `Capability::Network`
-- **Storage**: `storage_set`, `storage_clear`, `storage_wipe` + `Capability::Storage`
-- **UI feedback**: `toast`, `alert`, `confirm` (async branches on user choice)
-- **Platform stubs (L4)**: `vibrate`, `haptic`, `share`, `notify`
+- **Network**: `fetch` with `loading` / `into` / `on_error`; WebSocket actions
+  `ws_connect`, `ws_send`, `ws_close` (host transport still unsupported on
+  today's desktop CLI)
+- **Clipboard**: `copy`, `paste` (capability-gated; desktop requires fresh
+  trusted activation)
+- **Storage**: `storage_set`, `storage_clear`, `storage_wipe`
+- **UI feedback**: `toast`, `alert`, `confirm`
+- **Focus/window**: `focus`, `blur`, `dismiss_keyboard`
+- **Runtime-node mutation**: `show`, `hide`, `toggle_visibility`,
+  `scroll_to`, `animate`, `play_motion`
+- **Platform hooks**: `vibrate`, `haptic`, `share`, `notify` (registered and
+  capability-gated; hosts without an adapter report unsupported diagnostics)
 - **Tier 3**: `call` dispatches through `LogicProvider`
 
 Platform service traits (`NetworkClient` / `StorageBackend` / `Router` /
-`FeedbackSink` / `AsyncFeedback` / `ClipboardService`) have `Null*`
-implementations in `services::null_impls`; host adapters supply real
-backends.
+`FeedbackSink` / `AsyncFeedback` / `ClipboardService` / `PlatformService`)
+have `Null*` implementations in `services::null_impls`. In particular,
+`NullStorageBackend` now returns `storage_unavailable` for writes, deletes, and
+clears; inject an explicit backend when mutable storage is required.
+
+### State paths and nested writes
+
+State paths use `$app`, `$page`, `$self`, `$vars` (writable named scopes),
+`$state` as an alias for `$app`, and read-only `$route`, `$storage`, and
+`$viewport`. Nested writes use `.key`, `[index]`, or quoted keys such as
+`["weird-key"]`; failed segment validation leaves the root unchanged. See
+[the runtime support page](../../docs/runtime-support.md#action-and-state-syntax)
+for the shared grammar, `toggle`/`delete` rules, and context restrictions.
+
+### Offline validation
+
+`jian_core::validation::validate_document` walks pages, nested components,
+events, bindings, lifecycle hooks, control flow, and state writes without
+executing actions or touching host services. It returns ordered
+`ValidationDiagnostic` values with stable codes, JSON Pointer paths, and
+optional node/action/field metadata used by `jian check`.
 
 ## Gesture Arena
 
 `Runtime` owns a `PointerRouter` that turns low-level `PointerEvent`s into
-high-level `SemanticEvent`s (`Tap`, `Pan*`, `LongPress`, `Hover*`, …) and
-fires the node's matching `events.*` ActionList through the Tier 2
-interpreter.
+high-level `SemanticEvent`s (`Tap`, `Pan*`, `LongPress`, `Hover*`, two-pointer
+Scale/Rotate, …) and fires the node's matching `events.*` ActionList through
+the Tier 2 interpreter.
 
 ```rust
 use jian_core::{Runtime, gesture::{PointerEvent, PointerPhase}};
@@ -100,21 +124,18 @@ A node (or any ancestor on the hit path) can opt out with
 `"gestures": { "rawPointer": true }` — its subtree then receives
 `SemanticEvent::RawPointer` directly with no arena arbitration.
 
-Scale / Rotate multi-pointer recognizers are deferred to Plan 9.
-
-## Security & Capabilities (C14)
+## Security & Capabilities
 
 Jian enforces a two-layer security model:
 
 1. **CapabilityGate** (Runtime layer) — every IO action
-   (`fetch` / `storage_*` / `open_url` / `share` / platform stubs)
-   calls `ctx.capabilities.check(needed, action_name)` *before* running
-   its side effect. Checks are written to an `AuditLog` with a bounded
-   ring buffer.
-2. **PermissionBroker** (OS UX layer) — handles the user-facing
-   "allow / deny" dialog for OS permissions (camera / mic / location /
-   notifications / biometric). Trait-only in `jian-core`; real brokers
-   ship with host crates (Plan 14+).
+   (`fetch` / `storage_*` / `open_url` / `copy` / `paste` / platform hooks)
+   calls `ctx.capabilities.check(needed, action_name)` *before* running its
+   side effect. Checks are written to an `AuditLog` with a bounded ring buffer.
+2. **PermissionBroker** (OS UX layer) — handles user-facing consent for OS
+   permissions. Trait-only in `jian-core`; hosts supply their own brokers.
+   Desktop clipboard and open-URL actions additionally require a fresh trusted
+   activation id from a user input event.
 
 Build a runtime whose gate is populated from the `.op`'s declared
 `app.capabilities`:
@@ -123,16 +144,15 @@ Build a runtime whose gate is populated from the `.op`'s declared
 let schema = jian_ops_schema::load_str(src)?.value;
 let rt = jian_core::Runtime::new_from_document(schema)?;
 
-// Now every IO action is checked. Inspect the audit log at any time:
+// Every IO action is checked. Inspect the audit log at any time:
 for entry in rt.audit.as_deref().unwrap().snapshot() {
     println!("{:?} {:?} -> {:?}", entry.action, entry.needed, entry.verdict);
 }
 ```
 
-A `.op` without `app.capabilities` has an empty declaration set: every
-IO action returns `CapabilityDenied` and the denial is audited.
-`Runtime::new()` keeps a permissive `DummyCapabilityGate` so existing
-tests can skip the declaration dance.
+A `.op` without `app.capabilities` has an empty declaration set: every IO
+action returns `CapabilityDenied` and the denial is audited.
+`Runtime::new()` keeps a permissive `DummyCapabilityGate` for tests.
 
 ### Binding
 
@@ -149,12 +169,11 @@ let _b = BindingEffect::new(
 
 ## Status
 
-- `v0.1.0-core` — runtime kernel skeleton
-- `v0.2.0-core` — Tier 1 expressions + bindings
-- `v0.3.0-core` — Tier 2 Action DSL
-- `v0.4.0-core` — Gesture Arena
-- **`v0.5.0-core`** — Capability Gate (this release)
-- Next: Skia render backend (Plan 7), host-desktop multi-pointer (Plan 9)
+Workspace version `0.2.1`. Rendering is pure Rust (`wgpu` + `jian-text`); the
+core is host-agnostic and ships offline validation, nested state writes,
+persistent-storage contracts, sanitized action diagnostics, and startup/AOT
+support. See [runtime support and compatibility](../../docs/runtime-support.md)
+for host-specific behavior and known gaps.
 
 ## License
 
