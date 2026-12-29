@@ -405,7 +405,16 @@ fn sync_parent_dir(dir: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct WorkerHooks {
+    before_start: Option<Box<dyn FnOnce() + Send>>,
+    during_write: Option<Box<dyn FnOnce() + Send>>,
+}
+
 struct Worker {
+    #[cfg(test)]
+    hooks: WorkerHooks,
     entries: BTreeMap<String, Value>,
     dir: PathBuf,
     snapshot_path: PathBuf,
@@ -493,6 +502,10 @@ impl Worker {
         let mut file = options
             .open(&temp_path)
             .map_err(|error| io_error("create temporary snapshot", error))?;
+        #[cfg(test)]
+        if let Some(pause) = self.hooks.during_write.take() {
+            pause();
+        }
 
         let write_result = (|| -> Result<(), StorageError> {
             if self.faults.fail_write {
@@ -609,11 +622,17 @@ impl Worker {
         closed: Arc<AtomicBool>,
     ) {
         while let Ok(request) = receiver.recv() {
-            if closed.load(Ordering::SeqCst) || request.is_canceled() {
-                continue;
-            }
+            // Publish the claim before checking revocation. With close()'s
+            // matching SeqCst operations, either we see closed or close()
+            // sees an active worker and avoids joining it during I/O.
             in_flight.store(true, Ordering::SeqCst);
-            self.handle(request);
+            #[cfg(test)]
+            if let Some(pause) = self.hooks.before_start.take() {
+                pause();
+            }
+            if !closed.load(Ordering::SeqCst) && !request.is_canceled() {
+                self.handle(request);
+            }
             in_flight.store(false, Ordering::SeqCst);
         }
     }
@@ -645,6 +664,8 @@ impl PersistentStorage {
         let capacity = options.queue_capacity.max(1);
         let (sender, receiver) = sync_channel(capacity);
         let worker = Worker {
+            #[cfg(test)]
+            hooks: WorkerHooks::default(),
             entries,
             dir: dir.clone(),
             snapshot_path,
@@ -819,6 +840,7 @@ mod worker_tests {
         let dir = unique_dir("canceled");
         let lock = open_lock_file(&dir).unwrap();
         let worker = Worker {
+            hooks: WorkerHooks::default(),
             entries: BTreeMap::new(),
             dir: dir.clone(),
             snapshot_path: dir.join(SNAPSHOT_FILE),
@@ -878,6 +900,98 @@ mod worker_tests {
         drop(sender);
         handle.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_skips_a_dequeued_write_before_it_starts() {
+        close_while_paused(false);
+    }
+
+    #[test]
+    fn close_does_not_wait_for_a_write_already_in_progress() {
+        close_while_paused(true);
+    }
+
+    fn close_while_paused(during_write: bool) {
+        use std::sync::{mpsc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join(SNAPSHOT_FILE);
+        let (paused_tx, paused_rx) = mpsc::channel();
+        let resume = Arc::new(Barrier::new(2));
+        let worker_resume = resume.clone();
+        let pause = Box::new(move || {
+            paused_tx.send(()).unwrap();
+            worker_resume.wait();
+        });
+        let mut hooks = WorkerHooks::default();
+        if during_write {
+            hooks.during_write = Some(pause);
+        } else {
+            hooks.before_start = Some(pause);
+        }
+        let worker = Worker {
+            hooks,
+            entries: BTreeMap::new(),
+            dir: dir.path().to_owned(),
+            snapshot_path: snapshot.clone(),
+            limits: StorageLimits::default(),
+            faults: StorageFaults::default(),
+            _lock: open_lock_file(dir.path()).unwrap(),
+        };
+        let (sender, receiver) = sync_channel(2);
+        let in_flight = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let worker_flag = in_flight.clone();
+        let worker_closed = closed.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            worker.run(receiver, worker_flag, worker_closed);
+            done_tx.send(()).unwrap();
+        });
+        let storage = PersistentStorage {
+            sender: Mutex::new(Some(sender)),
+            join: Mutex::new(Some(handle)),
+            in_flight,
+            closed,
+            partition_dir: dir.path().to_owned(),
+        };
+        let submit = |value: i32| {
+            let (reply, result) = oneshot::channel();
+            storage
+                .submit(Request::Set {
+                    key: "answer".into(),
+                    value: json!(value),
+                    reply,
+                })
+                .unwrap();
+            result
+        };
+        let first = submit(1);
+        let timeout = Duration::from_secs(5);
+        paused_rx.recv_timeout(timeout).unwrap();
+        let queued = submit(2);
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            storage.close();
+            closed_tx.send(()).unwrap();
+        });
+        // The worker cannot finish until released. The timeout only bounds
+        // a regression that joins the worker on the calling thread.
+        let returned = closed_rx.recv_timeout(timeout);
+        resume.wait();
+        closer.join().unwrap();
+        done_rx.recv_timeout(timeout).unwrap();
+        returned.expect("close waited for the paused worker");
+        assert!(block_on(queued).is_err());
+        if during_write {
+            block_on(first).unwrap().unwrap();
+            let saved = load_snapshot(&snapshot, &StorageLimits::default()).unwrap();
+            assert_eq!(saved.get("answer"), Some(&json!(1)));
+        } else {
+            assert!(block_on(first).is_err());
+            assert!(!snapshot.exists());
+        }
     }
 
     #[test]
