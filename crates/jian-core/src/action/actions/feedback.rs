@@ -47,7 +47,8 @@ impl ActionImpl for Toast {
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::Toast {
@@ -140,7 +141,8 @@ impl ActionImpl for Alert {
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::Alert {
@@ -225,7 +227,8 @@ impl ActionImpl for Confirm {
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::Confirm {

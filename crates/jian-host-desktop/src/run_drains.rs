@@ -19,6 +19,7 @@ impl RunApp {
             .runtime
             .replace_document(schema)
             .map_err(|e| format!("{:?}", e))?;
+        self.host.invalidate_trusted_input();
         self.host
             .runtime
             .build_layout(logical)

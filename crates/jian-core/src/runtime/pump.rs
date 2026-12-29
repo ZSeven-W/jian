@@ -24,6 +24,11 @@ impl Runtime {
         self.now_ms
     }
 
+    /// Monotonic document generation bumped on every document replacement.
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }

@@ -148,6 +148,16 @@ pub fn classify_warning(message: &str) -> (&'static str, &'static str) {
         ("storage_unavailable", "storage read failed")
     } else if message.starts_with("storage unconfirmed") {
         ("storage_unconfirmed", "storage durability is unconfirmed")
+    } else if message.starts_with("open_url: host rejected") {
+        ("host_rejected", "rejected by host")
+    } else if message.starts_with("open_url: cancelled") {
+        ("cancelled", "opening cancelled")
+    } else if message.starts_with("open_url: unavailable") {
+        ("service_unavailable", "opening unavailable")
+    } else if message.starts_with("open_url: system open failed") {
+        ("open_url_failed", "system open failed")
+    } else if message.starts_with("open_url: invalid url") {
+        ("invalid_url", "URL rejected")
     } else {
         ("runtime_warning", "action reported a runtime warning")
     }

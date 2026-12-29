@@ -229,3 +229,35 @@ fn derived_focus_events_do_not_race_the_certified_chain() {
         "the tap's own chain gets the id even with derived events in the same dispatch"
     );
 }
+
+/// A chain that awaits a delay loses its activation even when the delay is
+/// shorter than the host TTL: delayed work is not the input being dispatched.
+#[test]
+fn a_delayed_chain_runs_uncertified_within_the_ttl_window() {
+    const DELAY_DOC: &str = r##"{
+        "version": "1.1", "formatVersion": "1.1", "id": "x",
+        "app": { "name": "x", "version": "1", "id": "x",
+                 "capabilities": ["clipboard"] },
+        "children": [
+            { "type": "frame", "id": "btn", "x": 0, "y": 0, "width": 200, "height": 200,
+              "events": { "onTap": [ { "delay": { "ms": 250 } }, { "copy": { "text": "'hi'" } } ] } }
+        ]
+    }"##;
+
+    let log = Rc::new(ActivationLog::default());
+    let mut rt = Runtime::new();
+    rt.load_str(DELAY_DOC).expect("load doc");
+    rt.build_layout((800.0, 600.0)).expect("layout");
+    rt.rebuild_spatial();
+    rt.set_effect_sink(log.clone() as Rc<dyn EffectSink>);
+
+    rt.set_activation(Some(77));
+    tap(&mut rt, 10, 20);
+    assert!(log.seen.borrow().is_empty(), "delay suspends the chain");
+    let _ = rt.pump(1_000);
+    assert_eq!(
+        log.seen.borrow().as_slice(),
+        &[None],
+        "a 250 ms async delay must not carry the activation even below the 5 s host TTL"
+    );
+}

@@ -2,6 +2,7 @@
 //!
 //! Both commands install the same services before entering the event loop.
 
+use jian_host_desktop::services::DesktopOpenUrl;
 use jian_host_desktop::trust::{declared_capabilities, HostTrustPolicy};
 use jian_host_desktop::DesktopHost;
 use jian_ops_schema::document::PenDocument;
@@ -21,6 +22,11 @@ pub fn attach_desktop_services(host: DesktopHost) -> DesktopHost {
         {
             host.set_trust_policy(trusted_local_source_policy(&schema));
         }
+    }
+    if host.runtime.platform.is_placeholder() {
+        host.runtime.platform = Rc::new(DesktopOpenUrl::system_with_trusted_input(
+            host.trusted_input(),
+        ));
     }
     host.with_desktop_diagnostics()
 }
