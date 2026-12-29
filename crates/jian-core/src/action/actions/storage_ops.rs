@@ -8,6 +8,29 @@ use crate::expression::Expression;
 use async_trait::async_trait;
 use serde_json::Value;
 
+async fn reconcile_unconfirmed(ctx: &ActionContext, error: &crate::action::services::ServiceError) {
+    if !error.0.starts_with("storage_unconfirmed") {
+        return;
+    }
+    match crate::action::services::storage::read_all_entries(ctx.storage.as_ref(), &ctx.state).await
+    {
+        Ok(entries) => {
+            if ctx.state.storage_mirror_enabled() {
+                ctx.state.replace_storage(&entries);
+            } else {
+                ctx.state.storage_cache.replace_all(&entries);
+            }
+        }
+        Err(_) => {
+            ctx.warn(crate::expression::Diagnostic {
+                kind: crate::expression::DiagKind::RuntimeWarning,
+                message: "storage unconfirmed: state resync failed".into(),
+                span: crate::expression::Span::zero(),
+            });
+        }
+    }
+}
+
 pub struct StorageSet {
     pairs: Vec<(String, Expression)>,
 }
@@ -39,12 +62,16 @@ impl ActionImpl for StorageSet {
                 ctx.warn(w);
             }
             let value = v.0;
-            ctx.storage
-                .set(key, value.clone())
-                .await
-                .map_err(|error| ActionError::Custom(format!("storage_set: {error}")))?;
-            if ctx.state.is_responsive() {
-                ctx.state.storage_set(key, value);
+            match ctx.storage.set(key, value.clone()).await {
+                Ok(()) => {
+                    if ctx.state.storage_mirror_enabled() {
+                        ctx.state.storage_set(key, value);
+                    }
+                }
+                Err(error) => {
+                    reconcile_unconfirmed(ctx, &error).await;
+                    return Err(ActionError::Custom(format!("storage_set: {error}")));
+                }
             }
         }
         Ok(())
@@ -88,14 +115,20 @@ impl ActionImpl for StorageClear {
                 needed: Capability::Storage,
             });
         }
-        ctx.storage
-            .delete(&self.key)
-            .await
-            .map_err(|error| ActionError::Custom(format!("storage_clear: {error}")))?;
-        if ctx.state.is_responsive() {
-            ctx.state.storage_cache.remove(&self.key);
+        match ctx.storage.delete(&self.key).await {
+            Ok(()) => {
+                if ctx.state.storage_mirror_enabled() {
+                    ctx.state.storage_remove(&self.key);
+                } else {
+                    ctx.state.storage_cache.remove(&self.key);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                reconcile_unconfirmed(ctx, &error).await;
+                Err(ActionError::Custom(format!("storage_clear: {error}")))
+            }
         }
-        Ok(())
     }
 }
 
@@ -132,13 +165,21 @@ impl ActionImpl for StorageWipe {
         }
         match ctx.storage.clear().await {
             Ok(()) => {
-                if ctx.state.is_responsive() {
+                if ctx.state.storage_mirror_enabled() {
+                    ctx.state.storage_clear_all();
+                } else {
                     ctx.state.storage_cache.clear_present();
                 }
                 Ok(())
             }
             Err(error) => {
+                reconcile_unconfirmed(ctx, &error).await;
                 if let Some(handler) = &self.on_error {
+                    ctx.warn(crate::expression::Diagnostic {
+                        kind: crate::expression::DiagKind::RuntimeWarning,
+                        message: "storage_wipe: backend clear failed; running on_error".into(),
+                        span: crate::expression::Span::zero(),
+                    });
                     handler.run_serial(ctx).await
                 } else {
                     Err(ActionError::Custom(format!("storage_wipe: {error}")))

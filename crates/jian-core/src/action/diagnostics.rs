@@ -96,10 +96,16 @@ pub fn classify_action_error(
 }
 
 fn classify_custom_error(message: &str) -> (&'static str, &'static str, Option<&'static str>) {
-    if message.starts_with("storage_set:")
+    let storage_operation = message.starts_with("storage_set:")
         || message.starts_with("storage_clear:")
-        || message.starts_with("storage_wipe:")
-    {
+        || message.starts_with("storage_wipe:");
+    if storage_operation && message.contains("storage_unconfirmed") {
+        (
+            "storage_unconfirmed",
+            "storage write reached disk but durability is unconfirmed",
+            None,
+        )
+    } else if storage_operation {
         ("io_failure", "storage operation failed", None)
     } else if message.starts_with("copy:") || message.starts_with("paste:") {
         (
@@ -138,6 +144,10 @@ pub fn classify_warning(message: &str) -> (&'static str, &'static str) {
         ("image_load_failed", "image failed to load")
     } else if message.starts_with("storage hydration denied") {
         ("storage_unavailable", "storage unavailable")
+    } else if message.starts_with("storage read failed") {
+        ("storage_unavailable", "storage read failed")
+    } else if message.starts_with("storage unconfirmed") {
+        ("storage_unconfirmed", "storage durability is unconfirmed")
     } else {
         ("runtime_warning", "action reported a runtime warning")
     }

@@ -398,6 +398,8 @@ impl Runtime {
             if !storage_allowed {
                 self.state.replace_storage(&BTreeMap::new());
                 self.state.storage_cache.purge();
+            } else {
+                self.state.storage_cache.reset_failures();
             }
         }
         self.state.replace_route(&committed_route);
