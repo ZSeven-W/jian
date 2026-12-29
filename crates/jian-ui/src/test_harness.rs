@@ -1,13 +1,16 @@
 //! Headless framework test harness (`TestAppContext`) for deterministic layout
 //! snapshots, input/focus/action testing, a11y inspection, and headless `wgpu` readback.
 
+mod targets;
+
+pub use targets::TargetError;
+pub(crate) use targets::TargetIndex;
+
 use std::collections::HashMap;
 
 use jian_a11y::accesskit::TreeUpdate;
 use jian_render::PainterSceneAdapter;
-#[cfg(not(target_arch = "wasm32"))]
-use jian_widgets::Color;
-use jian_widgets::{Point2D, Rect};
+use jian_widgets::{Color, Point2D, Rect};
 
 use crate::action::{Action, KeyBinding, Keystroke, Modifiers};
 use crate::element::{ElementId, Render};
@@ -79,6 +82,13 @@ impl TestAppContext {
     /// Render the currently mounted root view into a [`PainterSceneAdapter`] and return
     /// a deterministic [`FrameSnapshot`].
     pub fn render_frame(&mut self) -> UiResult<FrameSnapshot> {
+        Ok(self.record_frame(None)?.0)
+    }
+
+    fn record_frame(
+        &mut self,
+        clear: Option<Color>,
+    ) -> UiResult<(FrameSnapshot, PainterSceneAdapter)> {
         let (w, h) = self.window.viewport_size();
         let mut adapter = PainterSceneAdapter::with_shared_text_engine(
             w.round().max(1.0) as u32,
@@ -86,13 +96,17 @@ impl TestAppContext {
             self.window.scale_factor(),
             self.window.text_engine().clone(),
         );
+        if let Some(color) = clear {
+            adapter.set_clear_color(color);
+        }
         let deferred_portal_count = self.window.render_root_view(&mut self.app, &mut adapter)?;
-        Ok(FrameSnapshot {
+        let snapshot = FrameSnapshot {
             element_bounds: self.window.all_element_bounds().clone(),
             hitbox_count: self.window.hitboxes().len(),
             deferred_portal_count,
             a11y_tree: self.window.build_a11y_tree_update(),
-        })
+        };
+        Ok((snapshot, adapter))
     }
 
     /// Mount `view` as root and render one frame immediately.
@@ -163,6 +177,12 @@ impl TestAppContext {
         )
     }
 
+    /// Send committed text through the focused window input chain, including
+    /// multi-character commits. Returns true if at least one key was handled.
+    pub fn text_input(&mut self, text: &str) -> bool {
+        self.window.dispatch_text_input(text, &mut self.app)
+    }
+
     /// Dispatch a typed [`Action`] directly into the active focus chain.
     pub fn dispatch_action(&mut self, action: &dyn Action) -> bool {
         self.window.dispatch_action(action, &mut self.app)
@@ -175,29 +195,28 @@ impl TestAppContext {
         &mut self,
         clear_color: Color,
     ) -> UiResult<(FrameSnapshot, jian_render::OffscreenFrame)> {
-        let (w, h) = self.window.viewport_size();
-        let width = w.round().max(1.0) as u32;
-        let height = h.round().max(1.0) as u32;
-        let mut adapter = PainterSceneAdapter::with_shared_text_engine(
-            width,
-            height,
-            self.window.scale_factor(),
-            self.window.text_engine().clone(),
-        );
-        adapter.set_clear_color(clear_color);
-
-        let deferred_portal_count = self.window.render_root_view(&mut self.app, &mut adapter)?;
-        let snapshot = FrameSnapshot {
-            element_bounds: self.window.all_element_bounds().clone(),
-            hitbox_count: self.window.hitboxes().len(),
-            deferred_portal_count,
-            a11y_tree: self.window.build_a11y_tree_update(),
-        };
-
+        if self.window.root_view().is_none() {
+            return Err(crate::UiError::NoRootView);
+        }
         let mut renderer = jian_render::OffscreenRenderer::new_headless()?;
-        let mut config = jian_render::OffscreenConfig::new(width, height);
+        self.render_wgpu_rgba8_with(&mut renderer, clear_color)
+    }
+
+    /// Capture a sequence using the caller's device, pipelines and caches.
+    /// Layout and semantic state are rebuilt on each frame. Create a separate
+    /// renderer when a test needs to exercise cold startup or device loss.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_wgpu_rgba8_with(
+        &mut self,
+        renderer: &mut jian_render::OffscreenRenderer,
+        clear_color: Color,
+    ) -> UiResult<(FrameSnapshot, jian_render::OffscreenFrame)> {
+        let (w, h) = self.window.viewport_size();
+        let mut config =
+            jian_render::OffscreenConfig::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32);
         config.dpr = self.window.scale_factor();
         config.clear_color = jian_render::Color4::from_widget_color(clear_color);
+        let (snapshot, adapter) = self.record_frame(Some(clear_color))?;
         let frame = renderer.render_scene(&config, adapter.scene())?;
         Ok((snapshot, frame))
     }

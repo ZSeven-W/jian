@@ -422,7 +422,7 @@ impl Element for Div {
                 .map(ElementId::stable_key)
                 .or_else(|| self.a11y_label.clone())
                 .unwrap_or_else(|| format!("div:{:.0}x{:.0}", bounds.origin.x, bounds.origin.y));
-            window.register_a11y_node(A11yNodeSpec {
+            let spec = A11yNodeSpec {
                 stable_key,
                 role,
                 label: self.a11y_label.clone(),
@@ -431,7 +431,12 @@ impl Element for Div {
                 focusable: focus_id.is_some(),
                 disabled: self.a11y_disabled,
                 focus_id,
-            });
+            };
+            if let Some(hb) = &hitbox {
+                window.register_a11y_hitbox(spec, hb);
+            } else {
+                window.register_a11y_node(spec);
+            }
         }
 
         let clips_children = matches!(self.style.overflow_x, Overflow::Hidden | Overflow::Scroll)

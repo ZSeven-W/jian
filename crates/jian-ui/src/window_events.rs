@@ -103,6 +103,17 @@ impl Window {
         handled
     }
 
+    // Use exactly the same winner for checked interactions and real dispatch.
+    pub(crate) fn click_listener_at(
+        &self,
+        hit_ids: &HashSet<HitboxId>,
+    ) -> Option<&crate::window::HitListener<ClickListener>> {
+        self.click_listeners
+            .iter()
+            .filter(|listener| hit_ids.contains(&listener.hitbox_id))
+            .min_by_key(|listener| Reverse((listener.layer_priority, listener.paint_order)))
+    }
+
     /// Dispatch a pointer button up event; fires `on_click` on the topmost matching hitbox.
     pub fn dispatch_mouse_up(&mut self, event: MouseUpEvent, cx: &mut App) -> bool {
         self.mouse_position = event.position;
@@ -131,15 +142,8 @@ impl Window {
                 position: event.position,
                 modifiers: event.modifiers,
             };
-            let mut click_listeners: Vec<(i32, u64, ClickListener)> = self
-                .click_listeners
-                .iter()
-                .filter(|l| hit_ids.contains(&l.hitbox_id))
-                .map(|l| (l.layer_priority, l.paint_order, Rc::clone(&l.handler)))
-                .collect();
-            click_listeners.sort_by_key(|entry| Reverse((entry.0, entry.1)));
-
-            if let Some((_, _, handler)) = click_listeners.into_iter().next() {
+            if let Some(listener) = self.click_listener_at(&hit_ids) {
+                let handler = Rc::clone(&listener.handler);
                 handler(&click_event, self, cx);
                 handled = true;
             }

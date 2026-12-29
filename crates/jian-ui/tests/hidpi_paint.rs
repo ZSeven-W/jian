@@ -50,3 +50,23 @@ fn retina_host_paints_logical_px_at_twice_the_size() {
         px(&rgba, pw, 150, 150)
     );
 }
+
+#[test]
+fn reused_capture_tracks_resizes_and_dpr_without_stale_pixels() {
+    let mut cx = jian_ui::TestAppContext::new(300., 200.);
+    let probe = cx.new_entity(|_| Probe);
+    cx.mount_root_view(&probe);
+    let mut renderer = jian_render::OffscreenRenderer::new_headless().unwrap();
+    let clear = Color::rgb_u8(12, 34, 56);
+    for (w, h, dpr) in [(300, 200, 1), (310, 210, 2), (300, 200, 1)] {
+        cx.window.resize(w as f32, h as f32, dpr as f32);
+        let (layout, frame) = cx.render_wgpu_rgba8_with(&mut renderer, clear).unwrap();
+        assert_eq!(
+            layout.bounds("probe"),
+            Some(Rect::xywh(100., 100., 100., 100.))
+        );
+        assert_eq!((frame.width, frame.height), (w * dpr, h * dpr));
+        assert!(frame.pixel(150 * dpr, 150 * dpr)[0] > 200);
+        assert!(frame.pixel(50 * dpr, 50 * dpr)[0] < 40);
+    }
+}
