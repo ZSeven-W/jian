@@ -228,4 +228,5 @@ mod tests {
     include!("runtime/tests_tabs.rs");
     include!("runtime/tests_input_layout.rs");
     include!("runtime/tests_variants.rs");
+    include!("runtime/tests_wake.rs");
 }
