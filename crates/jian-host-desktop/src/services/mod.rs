@@ -8,6 +8,7 @@
 
 pub mod router;
 pub mod storage;
+pub mod storage_persistent;
 
 #[cfg(feature = "clipboard")]
 pub mod clipboard;

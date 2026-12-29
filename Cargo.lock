@@ -2923,6 +2923,7 @@ version = "0.2.1"
 dependencies = [
  "arboard",
  "async-trait",
+ "blake3",
  "futures",
  "futures-channel",
  "jian-action-surface",
