@@ -1,6 +1,6 @@
 # Runtime support and compatibility
 
-This page describes the runtime behavior of workspace version **0.2.1**. It is
+This page describes the runtime behavior of workspace version **0.3.0**. It is
 the canonical reference for the capability matrix, desktop storage isolation,
 action/state syntax, `jian check` diagnostics, and migration risks referenced
 from [README](../README.md) and the crate READMEs.
