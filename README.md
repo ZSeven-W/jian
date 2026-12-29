@@ -12,7 +12,7 @@ DOM, without an Electron tax.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
-![Workspace](https://img.shields.io/badge/version-0.2.1-purple.svg)
+![Workspace](https://img.shields.io/badge/version-0.3.0-purple.svg)
 ![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-supported-success)
 ![MCP](https://img.shields.io/badge/MCP-rmcp%20stdio-9cf)
 ![Status](https://img.shields.io/badge/status-pre--release-yellow.svg)
@@ -60,7 +60,7 @@ DOM, without an Electron tax.
   Windows tests, wasm checks, the ASP feature matrix, WeChat WASM/E2E, and the
   startup-budget workflow.
 
-> **Verified scope:** this tree targets workspace `0.2.1`. The capability
+> **Verified scope:** this tree targets workspace `0.3.0`. The capability
 > matrix distinguishes default, optional, authorization-gated, unimplemented,
 > and untested features — see [docs/runtime-support.md](docs/runtime-support.md).
 
@@ -378,7 +378,7 @@ isolation, and the startup-budget regression workflow. Check
 
 ## 📌 Status and limitations
 
-Workspace version `0.2.1` is pre-release. The default desktop CLI supports
+Workspace version `0.3.0` is pre-release. The default desktop CLI supports
 `dev`/`player`, durable storage, HTTP/images, clipboard, open URL, and
 in-window feedback/confirm with the boundaries documented in
 [docs/runtime-support.md](docs/runtime-support.md). Headless builds, MCP, and
