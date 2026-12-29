@@ -161,7 +161,7 @@ fn safe_action_inputs_are_validated_without_weak_fallbacks() {
     let runtime = Runtime::new();
     let registry = runtime.actions.borrow();
     for invalid in [
-        json!({ "toggle": "$app.flags.enabled" }),
+        json!({ "toggle": "$storage.enabled" }),
         json!({ "show": "  " }),
         json!({ "hide": {} }),
         json!({ "toggle_visibility": 7 }),

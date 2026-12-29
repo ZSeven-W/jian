@@ -25,33 +25,15 @@ struct LoadingGuard {
 impl Drop for LoadingGuard {
     fn drop(&mut self) {
         self.cancel.unregister_compensation(self.compensation_id);
-        if !self.armed || self.path.segments.len() != 1 {
+        if !self.armed {
             return;
         }
-        let crate::state::Segment::Key(key) = &self.path.segments[0] else {
-            return;
-        };
-        use crate::state::Scope;
-        match self.path.scope {
-            Scope::App => self.state.app_set(key, Value::Bool(false)),
-            Scope::Vars => self.state.vars_set(key, Value::Bool(false)),
-            Scope::Page => {
-                if let Some(page) = &self.page_id {
-                    self.state.page_set(page, key, Value::Bool(false));
-                }
-            }
-            Scope::SelfNode => {
-                if let Some(node) = &self.node_id {
-                    self.state.self_set(
-                        self.page_id.as_deref().unwrap_or(""),
-                        node,
-                        key,
-                        Value::Bool(false),
-                    );
-                }
-            }
-            _ => {}
-        }
+        let _ = self.state.write_path(
+            &self.path,
+            Value::Bool(false),
+            self.page_id.as_deref(),
+            self.node_id.as_deref(),
+        );
     }
 }
 
