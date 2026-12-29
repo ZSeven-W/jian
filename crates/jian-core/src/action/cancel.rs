@@ -2,7 +2,7 @@
 //! actions (fetch, delay, ws loops) so that unmounting a node / aborting a
 //! chain stops them promptly.
 
-use crate::state::{Scope, Segment, StateGraph, StatePath};
+use crate::state::{StateGraph, StatePath};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -65,32 +65,12 @@ impl CancellationToken {
 
 impl StateCompensation {
     fn apply(&self, state: &StateGraph) {
-        if self.path.segments.len() != 1 {
-            return;
-        }
-        let Segment::Key(key) = &self.path.segments[0] else {
-            return;
-        };
-        match self.path.scope {
-            Scope::App => state.app_set(key, Value::Bool(false)),
-            Scope::Vars => state.vars_set(key, Value::Bool(false)),
-            Scope::Page => {
-                if let Some(page) = &self.page_id {
-                    state.page_set(page, key, Value::Bool(false));
-                }
-            }
-            Scope::SelfNode => {
-                if let Some(node) = &self.node_id {
-                    state.self_set(
-                        self.page_id.as_deref().unwrap_or(""),
-                        node,
-                        key,
-                        Value::Bool(false),
-                    );
-                }
-            }
-            _ => {}
-        }
+        let _ = state.write_path(
+            &self.path,
+            Value::Bool(false),
+            self.page_id.as_deref(),
+            self.node_id.as_deref(),
+        );
     }
 }
 
@@ -105,5 +85,22 @@ mod tests {
         assert!(!b.is_cancelled());
         a.cancel();
         assert!(b.is_cancelled());
+    }
+
+    #[test]
+    fn nested_compensation_clears_loading_and_keeps_siblings() {
+        let state = StateGraph::new(std::rc::Rc::new(crate::signal::scheduler::Scheduler::new()));
+        state.app_set(
+            "flags",
+            serde_json::json!({"loading": true, "other": "keep"}),
+        );
+        let token = CancellationToken::new();
+        let path = StatePath::parse("$app.flags.loading").unwrap();
+        token.register_false_write(path, None, None);
+        token.preview_compensations(&state);
+        assert_eq!(
+            state.app_get("flags").unwrap().0,
+            serde_json::json!({"loading": false, "other": "keep"})
+        );
     }
 }

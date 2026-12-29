@@ -5,10 +5,12 @@ pub mod conformance;
 pub mod path;
 pub mod scope;
 pub mod storage_cache;
+pub mod write;
 
 pub use bind_target::{app_bind_key, parse_app_bind_key, BindTargetError};
 pub use path::{PathError, Segment, StatePath};
 pub use scope::Scope;
+pub use write::WriteError;
 
 use crate::signal::{scheduler::Scheduler, Signal};
 use crate::value::RuntimeValue;
