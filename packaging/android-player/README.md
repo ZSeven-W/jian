@@ -7,24 +7,32 @@ capabilities.
 
 ## Build + install
 
-Requires the Android SDK + NDK and `cargo-ndk` (`cargo install cargo-ndk`).
-Uses the Gradle wrapper (Gradle 8.14.3); point Gradle at a JDK 17+ (Android
-Studio's bundled JBR works):
+Requires the Android SDK + NDK and `cargo-ndk`. Set `ANDROID_HOME` (or
+`ANDROID_SDK_ROOT`) and either set `ANDROID_NDK_HOME` explicitly or let the
+build scripts pick the latest installed NDK under `$ANDROID_HOME/ndk`. Uses the
+Gradle wrapper (Gradle 8.14.3); point `JAVA_HOME` at a JDK 17+ installation
+(for example Android Studio's bundled JBR). The default `jian-jni` features
+already include `wgpu-backend` and `textlayout`.
 
 ```bash
-export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-
 # ACCEPTANCE / debug (keeps the debug-hooks fault seams alive) — build the
-# cdylib into jniLibs, then install immediately:
+# cdylib into jniLibs, then install immediately. debug-hooks is for test
+# builds only and must never be enabled for a release artifact:
 cargo ndk -t arm64-v8a -t x86_64 -o packaging/android-player/app/src/main/jniLibs \
-  build -p jian-jni --features gl,textlayout,debug-hooks
-cd packaging/android-player && ./gradlew installDebug && cd -
+  build --locked -p jian-jni --features wgpu-backend,textlayout,debug-hooks
+(cd packaging/android-player && ./gradlew installDebug)
 
-# SHIPPING (mutually exclusive — overwrites jniLibs; never before an acceptance install):
+# SHIPPING (mutually exclusive — rebuilds and overwrites jniLibs; run this
+# after acceptance so the shipping jniLibs contain no debug-hooks build):
 cargo ndk -t arm64-v8a -t x86_64 -o packaging/android-player/app/src/main/jniLibs \
-  build -p jian-jni --features gl,textlayout --release
-cd packaging/android-player && ./gradlew assembleRelease && cd -
+  build --locked -p jian-jni --features wgpu-backend,textlayout --release
+(cd packaging/android-player && ./gradlew assembleRelease)
 ```
+
+The debug acceptance build and the release shipping build write the same
+`jniLibs` directory. Never run `assembleRelease` after only the debug
+`cargo ndk` invocation; the release command above omits `debug-hooks` and
+must be the last `cargo ndk` run before packaging a shipping APK.
 
 ## Run
 

@@ -6,46 +6,52 @@ The app loads `Resources/m1_acceptance.op`, which is a byte-for-byte copy of `cr
 
 ## Build inputs
 
-From the repository root, build the archive matching the destination if it is not already present:
+Run the Rust archive build from the repository root. The default features already include `wgpu-backend` and `textlayout`; naming them explicitly keeps the build self-documenting:
 
 ```bash
-cd /Users/kayshen/Workspace/ZSeven-W/jian
-cargo build -p jian-engine-ffi --release --target aarch64-apple-ios-sim --features metal,textlayout
-cargo build -p jian-engine-ffi --release --target aarch64-apple-ios --features metal,textlayout
+cargo build --locked -p jian-engine-ffi --release --target aarch64-apple-ios-sim --features wgpu-backend,textlayout
+cargo build --locked -p jian-engine-ffi --release --target aarch64-apple-ios --features wgpu-backend,textlayout
 ```
 
 The resulting archives are:
 
-- Simulator: `/Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios-sim/release/libjian_engine_ffi.a`
-- Device: `/Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios/release/libjian_engine_ffi.a`
+- Simulator: `target/aarch64-apple-ios-sim/release/libjian_engine_ffi.a`
+- Device: `target/aarch64-apple-ios/release/libjian_engine_ffi.a`
 
 Generate the project (do this again after changing `project.yml`):
 
 ```bash
-cd /Users/kayshen/Workspace/ZSeven-W/jian/packaging/ios-player
+cd packaging/ios-player
 xcodegen generate --spec project.yml
 ```
 
 ## Simulator build and run
 
-On this host, pass the SDK, destination, library search path, and linker flags explicitly. XcodeGen's framework dependencies do not supply the Rust archive search path. Replace `<sim-id>` with an installed iOS 26.4 simulator UUID:
+Run from the repository root so `$ROOT` points at the checkout. Pass the library search path and linker flags explicitly; XcodeGen's framework dependencies do not supply the Rust archive search path. The build destination is generic, so no specific simulator UUID or SDK point release is required:
 
 ```bash
-cd /Users/kayshen/Workspace/ZSeven-W/jian/packaging/ios-player
+ROOT="$(pwd)"
+cd packaging/ios-player
 xcodebuild \
   -project JianPlayer.xcodeproj \
   -scheme JianPlayer \
   -configuration Release \
-  -sdk iphonesimulator26.4 \
-  -destination 'platform=iOS Simulator,id=<sim-id>' \
+  -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$PWD/.derived-data" \
-  LIBRARY_SEARCH_PATHS=/Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios-sim/release \
-  HEADER_SEARCH_PATHS=/Users/kayshen/Workspace/ZSeven-W/jian/crates/jian-engine-ffi/include \
+  LIBRARY_SEARCH_PATHS="$ROOT/target/aarch64-apple-ios-sim/release" \
+  HEADER_SEARCH_PATHS="$ROOT/crates/jian-engine-ffi/include" \
   OTHER_LDFLAGS='$(inherited) -ljian_engine_ffi -lc++ -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework ImageIO -framework MobileCoreServices -framework UIKit -framework Foundation -framework Metal -framework QuartzCore' \
   build
+```
 
-xcrun simctl install <sim-id> "$PWD/.derived-data/Build/Products/Release-iphonesimulator/JianPlayer.app"
-xcrun simctl launch <sim-id> dev.jian.player
+To install and launch on a booted simulator, select its UDID from `xcrun simctl list devices booted`:
+
+```bash
+SIM_ID="$(xcrun simctl list devices booted | awk -F '[()]' '/Booted/ {print $2; exit}')"
+test -n "$SIM_ID" || { echo "boot a simulator first" >&2; exit 1; }
+xcrun simctl install "$SIM_ID" "$PWD/.derived-data/Build/Products/Release-iphonesimulator/JianPlayer.app"
+xcrun simctl launch "$SIM_ID" dev.jian.player
 ```
 
 ## Real-device build
@@ -53,16 +59,17 @@ xcrun simctl launch <sim-id> dev.jian.player
 Use the device archive and replace `<device-id>` with the attached phone's destination identifier. Signing values may be supplied by the orchestrator or selected in Xcode:
 
 ```bash
-cd /Users/kayshen/Workspace/ZSeven-W/jian/packaging/ios-player
+ROOT="$(pwd)"
+cd packaging/ios-player
 xcodebuild \
   -project JianPlayer.xcodeproj \
   -scheme JianPlayer \
   -configuration Release \
-  -sdk iphoneos26.4 \
+  -sdk iphoneos \
   -destination 'platform=iOS,id=<device-id>' \
   -derivedDataPath "$PWD/.derived-data-device" \
-  LIBRARY_SEARCH_PATHS=/Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios/release \
-  HEADER_SEARCH_PATHS=/Users/kayshen/Workspace/ZSeven-W/jian/crates/jian-engine-ffi/include \
+  LIBRARY_SEARCH_PATHS="$ROOT/target/aarch64-apple-ios/release" \
+  HEADER_SEARCH_PATHS="$ROOT/crates/jian-engine-ffi/include" \
   OTHER_LDFLAGS='$(inherited) -ljian_engine_ffi -lc++ -framework CoreFoundation -framework CoreGraphics -framework CoreText -framework ImageIO -framework MobileCoreServices -framework UIKit -framework Foundation -framework Metal -framework QuartzCore' \
   build
 ```
@@ -77,9 +84,8 @@ CADisplayLink is paused before every frame. A redraw callback caused by a mutati
 
 ## Source-only validation
 
-This does not generate a project or link an app. It checks the YAML/resource contract, compiles the bridging header, and type-checks every Swift source against the iOS simulator SDK and the checked-in `jian.h`:
+This does not generate a project or link an app. It checks the YAML/resource contract, compiles the bridging header, and type-checks every Swift source against the installed iOS simulator SDK and the checked-in `jian.h`:
 
 ```bash
-cd /Users/kayshen/Workspace/ZSeven-W/jian
 bash packaging/ios-player/Tests/validate_sources.sh
 ```

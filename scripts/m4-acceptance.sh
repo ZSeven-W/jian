@@ -11,7 +11,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 ADB="${ADB:-$ANDROID_HOME/platform-tools/adb}"
 PKG=dev.jian.player
 PLAYER=packaging/android-player
@@ -72,9 +72,21 @@ echo "device: $("$ADB" shell getprop ro.product.model 2>/dev/null | tr -d '\r')"
 
 if [ -z "${SKIP_BUILD:-}" ]; then
   step "Build (debug: keeps the debug-hooks fault seams alive)"
-  export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.1.12297006}"
+  if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+    latest_ndk="$(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -n 1)"
+    if [ -n "$latest_ndk" ] && [ -d "$ANDROID_HOME/ndk/$latest_ndk" ]; then
+      ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$latest_ndk"
+    fi
+  fi
+  if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+    echo "m4-acceptance: set ANDROID_NDK_HOME or install an NDK under $ANDROID_HOME/ndk" >&2
+    exit 1
+  fi
+  export ANDROID_NDK_HOME
+  # debug-hooks is for this acceptance build only. Shipping builds must omit it;
+  # see packaging/android-player/README.md for the release rebuild sequence.
   cargo ndk -t arm64-v8a -t x86_64 -o "$PLAYER/app/src/main/jniLibs" \
-    build -p jian-jni --features gl,textlayout,debug-hooks >/dev/null 2>&1 \
+    build --locked -p jian-jni --features wgpu-backend,textlayout,debug-hooks >/dev/null 2>&1 \
     && ok "cdylib built" || { bad "cdylib build"; exit 1; }
   (cd "$PLAYER" && ./gradlew assembleDebug --no-daemon >/dev/null 2>&1) \
     && ok "APK assembled" || { bad "gradle assembleDebug"; exit 1; }
