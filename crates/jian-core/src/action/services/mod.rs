@@ -16,7 +16,7 @@ pub use effect_sink::{
     effect_completion_pair, EffectCompleter, EffectCompletion, EffectCompletionResult,
     EffectOutcome, EffectRequest, EffectSink, NullEffectSink,
 };
-pub use feedback::{AsyncFeedback, FeedbackLevel, FeedbackSink};
+pub use feedback::{AsyncFeedback, ConfirmOutcome, FeedbackLevel, FeedbackSink};
 pub use network::{HttpRequest, HttpResponse, NetworkClient, WebSocketSession};
 pub use null_impls::{
     NullClipboard, NullFeedback, NullNetworkClient, NullRouter, NullStorageBackend,

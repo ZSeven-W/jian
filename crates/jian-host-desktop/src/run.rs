@@ -160,6 +160,7 @@ pub(crate) struct RunApp {
     #[cfg(feature = "menus")]
     menu: Option<muda::Menu>,
     pending_visual_stage: bool,
+    overlay_revision: u64,
     pub(crate) wake: Option<WakeCoalescer>,
 }
 
@@ -167,6 +168,7 @@ impl RunApp {
     fn new(host: DesktopHost, wake: Option<WakeCoalescer>) -> Self {
         let initial = host.config.initial_size;
         let pending_visual_stage = !host.startup_report.phases.is_empty();
+        let overlay_revision = host.confirm_overlay.revision();
         Self {
             host,
             translator: PointerTranslator::new(),
@@ -180,6 +182,7 @@ impl RunApp {
             #[cfg(feature = "menus")]
             menu: None,
             pending_visual_stage,
+            overlay_revision,
             wake,
         }
     }
@@ -250,6 +253,7 @@ impl RunApp {
         };
         let debug_overlay = self.host.config.debug_overlay;
         let confirm_ops = self.host.confirm_overlay.draw_ops(w as f32, h as f32);
+        let toast_ops = self.host.confirm_overlay.toast_ops(w as f32, h as f32);
         let backend_generation = self.host.backend_generation;
         let window_ref = self.window.as_deref();
         let runtime = &mut self.host.runtime;
@@ -281,6 +285,9 @@ impl RunApp {
             for op in &confirm_ops {
                 backend.draw(op);
             }
+            for op in &toast_ops {
+                backend.draw(op);
+            }
         });
         self.wgpu = Some(presenter);
         match result {
@@ -290,6 +297,22 @@ impl RunApp {
                 self.recover_renderer_after_context_loss(w, h);
             }
         }
+    }
+}
+
+/// Consume pending overlay state changes once per event-loop turn so a
+/// delayed confirm or toast appearing without input requests exactly one
+/// repaint, while an idle overlay never keeps repainting.
+pub(crate) fn consume_overlay_change(
+    overlay: &crate::confirm_overlay::ConfirmOverlay,
+    seen: &mut u64,
+) -> bool {
+    let revision = overlay.revision();
+    if revision == *seen {
+        false
+    } else {
+        *seen = revision;
+        true
     }
 }
 
@@ -428,6 +451,7 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
         match &event {
             WindowEvent::CloseRequested => {
                 self.host.invalidate_trusted_input();
+                self.host.dismiss_feedback_for_close();
                 if let Some(presenter) = self.wgpu.as_mut() {
                     presenter.detach();
                 }
@@ -551,7 +575,8 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
         }
 
         if matches!(&event, WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } if state.is_pressed())
-            && self.host.confirm_overlay.is_active()
+            && (self.host.confirm_overlay.is_active()
+                || self.host.confirm_overlay.is_alert_active())
         {
             let position = self
                 .translator
@@ -603,6 +628,12 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
             .runtime
             .pump(self.host.launch_epoch.elapsed().as_millis() as u64);
         let mut needs_redraw = directive.needs_paint;
+        if self.host.drain_desktop_effects() {
+            needs_redraw = true;
+        }
+        if self.host.confirm_overlay.tick_toast() {
+            needs_redraw = true;
+        }
 
         if let Some(queue) = self.host.pending_deeplinks.clone() {
             let drained: Vec<crate::deeplink::JianUrl> = queue.borrow_mut().drain(..).collect();
@@ -677,7 +708,20 @@ impl ApplicationHandler<DesktopUserEvent> for RunApp {
                 .launch_epoch
                 .checked_add(Duration::from_millis(ms))
         });
-        event_loop.set_control_flow(next_control_flow(poll, wake));
+        let toast_wake = self
+            .host
+            .confirm_overlay
+            .toast_deadline_ms()
+            .map(|deadline| {
+                let remaining = deadline.saturating_sub(crate::confirm_overlay::desktop_now_ms());
+                Instant::now() + Duration::from_millis(remaining)
+            });
+        let scheduled = poll.into_iter().chain(wake).min();
+        event_loop.set_control_flow(next_control_flow(scheduled, toast_wake));
+
+        if consume_overlay_change(&self.host.confirm_overlay, &mut self.overlay_revision) {
+            needs_redraw = true;
+        }
 
         if needs_redraw {
             if let Some(w) = self.window.as_ref() {

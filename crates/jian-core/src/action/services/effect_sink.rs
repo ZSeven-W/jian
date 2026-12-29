@@ -173,6 +173,12 @@ pub fn effect_completion_pair(id: u64) -> (EffectCompletion, EffectCompleter) {
 /// activation id when the host certified fresh user intent).
 pub trait EffectSink {
     fn request(&self, ctx: &EffectRequestContext, request: &EffectRequest) -> EffectOutcome;
+
+    /// True for the no-op default sink so hosts can install a desktop adapter
+    /// without overwriting an externally injected sink.
+    fn is_placeholder(&self) -> bool {
+        false
+    }
 }
 
 /// No-op sink for non-Preview runtimes: reports `Unsupported`, and the
@@ -184,5 +190,9 @@ pub struct NullEffectSink;
 impl EffectSink for NullEffectSink {
     fn request(&self, _ctx: &EffectRequestContext, _request: &EffectRequest) -> EffectOutcome {
         EffectOutcome::Unsupported
+    }
+
+    fn is_placeholder(&self) -> bool {
+        true
     }
 }

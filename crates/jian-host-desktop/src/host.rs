@@ -82,6 +82,7 @@ pub struct DesktopHost {
     pub desktop_diagnostics: Option<crate::diagnostics::DesktopDiagnostics>,
     pub trust_policy: Option<Rc<crate::trust::HostTrustPolicy>>,
     pub trusted_input: crate::trusted_input::TrustedInputManager,
+    pub(crate) desktop_effect_queue: Option<crate::services::effect_sink::DesktopEffectQueue>,
     pub storage_session: Option<crate::storage_session::DesktopStorageSession>,
     pub pending_deeplinks: Option<
         std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::deeplink::JianUrl>>>,
@@ -120,13 +121,20 @@ impl DesktopHost {
         runtime.set_standalone_reduce_motion(crate::reduced_motion::system_reduced_motion());
         let confirm_overlay = crate::confirm_overlay::ConfirmOverlay::default();
         #[cfg(feature = "feedback")]
-        {
-            let feedback = std::rc::Rc::new(crate::services::DesktopFeedback::with_overlay(
+        if runtime.feedback.is_placeholder() && runtime.async_feedback.is_placeholder() {
+            let feedback = Rc::new(crate::services::DesktopFeedback::with_overlay(
                 confirm_overlay.clone(),
             ));
             runtime.feedback = feedback.clone();
             runtime.async_feedback = feedback;
         }
+        let desktop_effect_queue = if runtime.effect_sink.is_placeholder() {
+            let (sink, queue) = crate::services::DesktopEffectSink::new();
+            runtime.effect_sink = Rc::new(sink);
+            Some(queue)
+        } else {
+            None
+        };
         Self {
             runtime,
             confirm_overlay,
@@ -162,6 +170,7 @@ impl DesktopHost {
             desktop_diagnostics: None,
             trust_policy: None,
             trusted_input: crate::trusted_input::TrustedInputManager::default(),
+            desktop_effect_queue,
             storage_session: None,
             pending_deeplinks: None,
         }
@@ -173,13 +182,20 @@ impl DesktopHost {
         runtime.set_standalone_reduce_motion(crate::reduced_motion::system_reduced_motion());
         let confirm_overlay = crate::confirm_overlay::ConfirmOverlay::default();
         #[cfg(feature = "feedback")]
-        {
-            let feedback = std::rc::Rc::new(crate::services::DesktopFeedback::with_overlay(
+        if runtime.feedback.is_placeholder() && runtime.async_feedback.is_placeholder() {
+            let feedback = Rc::new(crate::services::DesktopFeedback::with_overlay(
                 confirm_overlay.clone(),
             ));
             runtime.feedback = feedback.clone();
             runtime.async_feedback = feedback;
         }
+        let desktop_effect_queue = if runtime.effect_sink.is_placeholder() {
+            let (sink, queue) = crate::services::DesktopEffectSink::new();
+            runtime.effect_sink = Rc::new(sink);
+            Some(queue)
+        } else {
+            None
+        };
         Self {
             runtime,
             confirm_overlay,
@@ -212,6 +228,7 @@ impl DesktopHost {
             desktop_diagnostics: None,
             trust_policy: None,
             trusted_input: crate::trusted_input::TrustedInputManager::default(),
+            desktop_effect_queue,
             storage_session: None,
             pending_deeplinks: None,
         }
@@ -261,6 +278,82 @@ impl DesktopHost {
     ) -> Self {
         self.pending_deeplinks = Some(queue);
         self
+    }
+
+    pub fn desktop_effect_sink_installed(&self) -> bool {
+        self.desktop_effect_queue.is_some()
+    }
+
+    pub fn clear_pending_desktop_effects(&self) {
+        if let Some(queue) = self.desktop_effect_queue.as_ref() {
+            queue.borrow_mut().clear();
+        }
+    }
+
+    /// Dismiss overlay/effect state when closing the window or after a
+    /// successful document replacement; failures must call this only after
+    /// validation/commit.
+    pub fn dismiss_feedback_for_close(&mut self) {
+        self.confirm_overlay.cancel_active();
+        self.confirm_overlay.dismiss_alert();
+        self.clear_pending_desktop_effects();
+    }
+
+    /// Apply queued desktop focus/blur/dismiss requests on the main thread.
+    pub fn drain_desktop_effects(&mut self) -> bool {
+        let Some(queue) = self.desktop_effect_queue.clone() else {
+            return false;
+        };
+        let pending: Vec<jian_core::action::services::effect_sink::EffectRequest> =
+            queue.borrow_mut().drain(..).collect();
+        let mut changed = false;
+        for request in pending {
+            use jian_core::action::services::effect_sink::EffectRequest;
+            match request {
+                EffectRequest::FocusNode { node_id } => {
+                    let key = self
+                        .runtime
+                        .document
+                        .as_ref()
+                        .and_then(|document| document.tree.get(&node_id));
+                    if let Some(key) = key {
+                        let _ = self.runtime.focus_request(key);
+                        changed = true;
+                    } else {
+                        self.runtime
+                            .push_load_warning("focus: target node not found");
+                        changed = true;
+                    }
+                }
+                EffectRequest::BlurFocus => {
+                    let _ = self.runtime.focus_clear();
+                    changed = true;
+                }
+                EffectRequest::DismissKeyboard => {
+                    let mut handled = false;
+                    if let Some(request_id) = self.runtime.pending_variant_ime_request() {
+                        let _ = self.runtime.confirm_ime_cancel(request_id);
+                        handled = true;
+                    }
+                    if let Some(snapshot) = self.runtime.focused_ime_snapshot() {
+                        if self.runtime.cancel_ime_snapshot_locally(&snapshot) {
+                            handled = true;
+                        }
+                    }
+                    if !handled {
+                        self.runtime.push_load_warning(
+                            "dismiss_keyboard: desktop host has no software keyboard",
+                        );
+                    }
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            self.runtime.mark_dirty();
+        }
+        changed
     }
 
     pub fn with_updater(mut self, updater: Box<dyn crate::updater::Updater>) -> Self {
@@ -614,6 +707,7 @@ impl DesktopHost {
             .value;
 
         self.replace_document_with_desktop_storage(schema)?;
+        self.dismiss_feedback_for_close();
         Ok(path.to_path_buf())
     }
 

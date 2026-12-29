@@ -6,6 +6,7 @@
 //! (`rusqlite` storage, `reqwest` network, `arboard` clipboard —
 //! already feature-gated in `Cargo.toml`).
 
+pub mod effect_sink;
 pub mod open_url;
 pub mod router;
 pub mod storage;
@@ -25,6 +26,7 @@ pub mod network;
 #[cfg(feature = "feedback")]
 pub mod feedback;
 
+pub use effect_sink::{DesktopEffectQueue, DesktopEffectSink};
 pub use open_url::DesktopOpenUrl;
 pub use router::HistoryRouter;
 pub use storage::InMemoryStorage;
