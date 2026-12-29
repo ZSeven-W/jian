@@ -189,6 +189,38 @@ fn failed_atomic_reload_keeps_previous_document_state_layout_and_tasks() {
     assert!(!runtime.task_queue.is_empty());
 }
 
+
+#[test]
+fn replace_document_and_relayout_is_atomic_on_layout_failure() {
+    let mut runtime = Runtime::new();
+    runtime
+        .load_str(
+            r#"{"version":"1.2","state":{"kept":{"type":"int","default":7}},"children":[{"type":"rectangle","id":"old","x":12,"y":8,"width":30,"height":20}]}"#,
+        )
+        .unwrap();
+    runtime.build_layout((100.0, 80.0)).unwrap();
+    let old_key = runtime.document.as_ref().unwrap().tree.get("old").unwrap();
+    let old_rect = runtime.node_scene_rect(old_key).unwrap();
+    runtime.task_queue.spawn_future(
+        std::future::pending::<ExecOutcome>(),
+        runtime.document_generation,
+        Some("kept-task".to_owned()),
+    );
+    runtime.layout.inject_staged_build_failure();
+    let replacement: PenDocument = serde_json::from_str(
+        r#"{"version":"1.2","state":{"replacement":{"type":"int","default":1}},"children":[{"type":"rectangle","id":"new","width":50,"height":50}]}"#,
+    )
+    .unwrap();
+    let error = runtime.replace_document_and_relayout(replacement).unwrap_err();
+    assert!(matches!(error, CoreError::Layout(_)));
+    assert!(runtime.document.as_ref().unwrap().tree.get("old").is_some());
+    assert!(runtime.document.as_ref().unwrap().tree.get("new").is_none());
+    assert_eq!(runtime.state.app_get("kept").unwrap().as_i64(), Some(7));
+    assert!(runtime.state.app_get("replacement").is_none());
+    assert_eq!(runtime.node_scene_rect(old_key), Some(old_rect));
+    assert!(!runtime.task_queue.is_empty());
+}
+
 #[test]
 fn atomic_reload_geometry_uses_exact_retained_layout_scopes() {
     let before = r#"{

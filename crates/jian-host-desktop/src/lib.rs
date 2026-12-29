@@ -30,6 +30,7 @@ pub mod services;
 pub mod startup;
 #[path = "startup_visual_wgpu.rs"]
 pub mod startup_visual;
+pub mod storage_session;
 pub mod trust;
 pub mod trusted_input;
 pub mod updater;
@@ -50,5 +51,6 @@ mod run_tests;
 pub use host::DesktopHost;
 pub use menus::{MenuItem, MenuSpec};
 pub use scene::collect_draws;
+pub use storage_session::DesktopStorageSession;
 
 mod reduced_motion;

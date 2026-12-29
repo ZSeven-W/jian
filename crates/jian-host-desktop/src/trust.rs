@@ -8,7 +8,13 @@
 use jian_core::capability::{from_schema_capability, Capability, CapabilityTrust};
 use jian_ops_schema::document::PenDocument;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+
+#[derive(Default)]
+struct Listeners {
+    stores: Vec<Weak<crate::services::PersistentStorage>>,
+    wake: Vec<Weak<dyn Fn() + Send + Sync>>,
+}
 
 pub fn declared_capabilities(schema: &PenDocument) -> HashSet<Capability> {
     schema
@@ -39,6 +45,7 @@ pub fn capability_name(capability: Capability) -> &'static str {
 #[derive(Default, Clone)]
 pub struct HostTrustPolicy {
     authorized: Arc<Mutex<HashSet<Capability>>>,
+    listeners: Arc<Mutex<Listeners>>,
 }
 
 impl HostTrustPolicy {
@@ -47,6 +54,7 @@ impl HostTrustPolicy {
     pub fn trusted_local_source(capabilities: impl IntoIterator<Item = Capability>) -> Self {
         Self {
             authorized: Arc::new(Mutex::new(capabilities.into_iter().collect())),
+            ..Self::default()
         }
     }
 
@@ -69,10 +77,40 @@ impl HostTrustPolicy {
     }
 
     pub fn revoke(&self, capability: Capability) {
-        self.authorized
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&capability);
+        let mut authorized = self.authorized.lock().unwrap_or_else(|e| e.into_inner());
+        authorized.remove(&capability);
+        if capability != Capability::Storage {
+            return;
+        }
+        let mut listeners = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
+        let stores = std::mem::take(&mut listeners.stores);
+        let wake: Vec<_> = listeners.wake.iter().filter_map(Weak::upgrade).collect();
+        drop(listeners);
+        drop(authorized);
+        for store in stores.into_iter().filter_map(|store| store.upgrade()) {
+            store.close();
+        }
+        for notify in wake {
+            notify();
+        }
+    }
+
+    pub(crate) fn track_storage(&self, storage: &Arc<crate::services::PersistentStorage>) {
+        let authorized = self.authorized.lock().unwrap_or_else(|e| e.into_inner());
+        if !authorized.contains(&Capability::Storage) {
+            drop(authorized);
+            storage.close();
+            return;
+        }
+        let mut listeners = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
+        listeners.stores.retain(|store| store.strong_count() != 0);
+        listeners.stores.push(Arc::downgrade(storage));
+    }
+
+    pub(crate) fn wake_on_revoke(&self, notify: &Arc<dyn Fn() + Send + Sync>) {
+        let mut listeners = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
+        listeners.wake.retain(|wake| wake.strong_count() != 0);
+        listeners.wake.push(Arc::downgrade(notify));
     }
 
     /// Capabilities declared by `schema` that this policy still denies.

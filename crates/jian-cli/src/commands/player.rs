@@ -297,6 +297,14 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
     // Runtime constructor takes ownership.
     let icon = crate::icon_loader::resolve_app_icon(&resolved_path, args.icon.as_deref(), &schema);
 
+    let trust_policy = crate::desktop_services::trusted_local_source_policy(&schema);
+    let initial_storage = crate::desktop_services::prepare_initial_storage_with_trust(
+        &resolved_path,
+        jian_host_desktop::services::StorageMode::Player,
+        &schema,
+        &trust_policy,
+    );
+
     // Auto-size detection runs BEFORE the bootstrap so the recorded
     // `ComputeFirstLayout` / `BuildVisibleSpatial` timings describe
     // the FINAL geometry the visual stage paints into. (Codex round
@@ -314,6 +322,14 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
     if args.size.is_none() {
         let mut probe = Runtime::new_from_document_with_viewport(schema.clone(), (w, h))
             .with_context(|| format!("probe runtime for {}", resolved_path.display()))?;
+        if let Some(initial) = initial_storage.as_ref() {
+            if initial.session.is_active() {
+                if let Some(snapshot) = initial.snapshot.as_ref() {
+                    probe.state.replace_storage(&snapshot.entries);
+                    probe.set_full_storage_mirror(true);
+                }
+            }
+        }
         probe.build_layout((w, h)).with_context(|| "probe layout")?;
         if let Some((mw, mh)) = measured_content_bounds(&probe) {
             if mw > w {
@@ -354,21 +370,39 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
     // `install_data_path_with_aot_full` accepts both as `Option`,
     // so a layout-only pack and a JSON-only `.op` both fall through
     // to the original code paths unchanged.
-    let bootstrap = if initial_layout.is_some() || expressions.is_some() {
-        HostAgnosticBootstrap::install_data_path_with_aot_full(
-            &mut driver,
-            BootstrapSource::Schema(Box::new(schema)),
-            (w, h),
-            initial_layout,
-            expressions,
-        )
+    let storage_declared = initial_storage
+        .as_ref()
+        .is_some_and(|initial| initial.declared);
+    let aot_initial_layout = if storage_declared {
+        None
     } else {
-        HostAgnosticBootstrap::install_data_path(
-            &mut driver,
-            BootstrapSource::Schema(Box::new(schema)),
-            (w, h),
-        )
+        initial_layout
     };
+    let storage_seed = initial_storage.as_ref().and_then(|initial| {
+        if initial.session.is_active() {
+            initial
+                .snapshot
+                .as_ref()
+                .map(|snapshot| (initial.session.clone(), snapshot.entries.clone()))
+        } else {
+            None
+        }
+    });
+    type RuntimeInit = Box<dyn FnOnce(&mut Runtime)>;
+    let runtime_init: Option<RuntimeInit> = storage_seed.map(|(session, entries)| {
+        Box::new(move |runtime: &mut Runtime| {
+            session.attach_runtime(runtime);
+            runtime.state.replace_storage(&entries);
+        }) as RuntimeInit
+    });
+    let bootstrap = HostAgnosticBootstrap::install_data_path_with_aot_full_and_init(
+        &mut driver,
+        BootstrapSource::Schema(Box::new(schema)),
+        (w, h),
+        aot_initial_layout,
+        expressions,
+        runtime_init,
+    );
     // Capture the offset between launch_epoch and the DataPath
     // stage's t0 (the moment block_on enters run_filtered) so the
     // recorded `started_at_ms` values can be rebased into the
@@ -405,10 +439,14 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
     // the whole restore so the runtime keeps the schema-fresh
     // seed.
     if let Some(state_snap) = default_state.as_ref() {
+        let mut state_snap = state_snap.clone();
+        if storage_declared {
+            state_snap.storage.clear();
+        }
         let baseline = rt.state.dump_default_state();
-        let extras = snapshot_extra_keys(state_snap, &baseline);
+        let extras = snapshot_extra_keys(&state_snap, &baseline);
         if extras.is_empty() {
-            rt.state.restore_default_state(state_snap);
+            rt.state.restore_default_state(&state_snap);
         } else {
             eprintln!(
                 "jian: warning — `aot/default_state.bin` carries {} key(s) the active \
@@ -418,6 +456,12 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
                 extras.join(", "),
             );
         }
+    }
+    if !initial_storage
+        .as_ref()
+        .is_some_and(|initial| initial.session.is_active())
+    {
+        crate::desktop_services::install_initial_storage(&mut rt, initial_storage.as_ref());
     }
     let hidden_bboxes = bootstrap.take_hidden_bboxes();
 
@@ -483,7 +527,7 @@ pub fn run(args: PlayerArgs) -> Result<ExitCode> {
         }));
     }
     let host = install_updater_from_doc(host);
-    let host = crate::desktop_services::attach_desktop_services(host);
+    let host = crate::desktop_services::finalize_desktop_services(host, initial_storage);
 
     // Plan 18 ASP prod mode / C4: if `--asp <arg>` was passed, bind
     // the listener + spawn the accept thread BEFORE entering the
