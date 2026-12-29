@@ -88,7 +88,12 @@ impl<'a> EvalContext for StateGraphContext<'a> {
                     }
                     return Some(RuntimeValue(value));
                 }
-                "$storage" => self.state.storage.borrow().get(key).cloned(),
+                "$storage" => {
+                    // Register the storage revision dependency even when the
+                    // key is absent so newly created keys refresh bindings.
+                    let _ = self.state.storage_cache.scope_version.get();
+                    self.state.storage.borrow().get(key).cloned()
+                }
                 "$vars" => self.state.vars.borrow().get(key).cloned(),
                 "$viewport" if self.state.is_responsive() => {
                     self.state.viewport.borrow().get(key).cloned()
@@ -252,6 +257,7 @@ fn scope_to_object(state: &StateGraph, scope: Scope, id: Option<&str>) -> serde_
             }
         }
         Scope::Storage => {
+            let _ = state.storage_cache.scope_version.get();
             for (k, s) in state.storage.borrow().iter() {
                 m.insert(k.clone(), s.get().0);
             }
