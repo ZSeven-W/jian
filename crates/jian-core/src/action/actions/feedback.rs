@@ -258,16 +258,25 @@ impl ActionImpl for Confirm {
             }
             EffectOutcome::Unsupported => {}
         }
-        let ok = ctx
+        use crate::action::services::ConfirmOutcome;
+        match ctx
             .async_fb
-            .confirm(t.as_str().unwrap_or(""), m.as_str().unwrap_or(""))
-            .await;
-        if ok {
-            if let Some(ref c) = self.on_confirm {
-                c.run_serial(ctx).await?;
+            .confirm_with_status(t.as_str().unwrap_or(""), m.as_str().unwrap_or(""))
+            .await
+        {
+            ConfirmOutcome::Confirmed => {
+                if let Some(ref c) = self.on_confirm {
+                    c.run_serial(ctx).await?;
+                }
             }
-        } else if let Some(ref c) = self.on_cancel {
-            c.run_serial(ctx).await?;
+            ConfirmOutcome::Cancelled => {
+                if let Some(ref c) = self.on_cancel {
+                    c.run_serial(ctx).await?;
+                }
+            }
+            ConfirmOutcome::Unavailable => {
+                return Err(ActionError::Custom("confirm: feedback unavailable".into()));
+            }
         }
         Ok(())
     }

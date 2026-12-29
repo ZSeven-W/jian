@@ -72,12 +72,21 @@ pub struct NullFeedback;
 impl FeedbackSink for NullFeedback {
     fn toast(&self, _: &str, _: FeedbackLevel, _: u32) {}
     fn alert(&self, _: &str, _: &str) {}
+    fn is_placeholder(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait(?Send)]
 impl AsyncFeedback for NullFeedback {
     async fn confirm(&self, _: &str, _: &str) -> bool {
         false
+    }
+    async fn confirm_with_status(&self, _: &str, _: &str) -> super::feedback::ConfirmOutcome {
+        super::feedback::ConfirmOutcome::Unavailable
+    }
+    fn is_placeholder(&self) -> bool {
+        true
     }
 }
 

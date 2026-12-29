@@ -21,6 +21,9 @@ impl RunApp {
         self.host.replace_document_with_desktop_storage(schema)?;
         self.host.invalidate_trusted_input();
         self.host.runtime.rebuild_spatial();
+        // Only clear stale dialog/effect state after the candidate document
+        // and layout are accepted; a failed reload keeps the old overlay.
+        self.host.dismiss_feedback_for_close();
         #[cfg(feature = "mcp")]
         {
             let host = &mut self.host;
