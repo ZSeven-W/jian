@@ -43,11 +43,11 @@ def trial(binary):
     start = time.monotonic()
     process = subprocess.Popen([binary])
     try:
-        def check(t0):
+        def check(t0, phase):
             if process.poll() is not None:
                 raise RuntimeError(f"grid exited {process.returncode}")
             if time.monotonic() - t0 > 30:
-                raise TimeoutError("No matching frame on dedicated Xvfb")
+                raise TimeoutError(f"Timed out waiting for {phase} on dedicated Xvfb")
 
         def find():
             for w in conn.screen().root.query_tree().children:
@@ -59,22 +59,24 @@ def trial(binary):
                     return w
 
         while (window := find()) is None:
-            check(start)
+            check(start, "mapped PID and title")
             time.sleep(.002)
         mapped_ms = (time.monotonic() - start) * 1000
+        print(f"Matched grid PID {process.pid} after {mapped_ms:.1f}ms", flush=True)
         shape = window.get_geometry()
         if (shape.width, shape.height, shape.depth) != (900, 640, 24):
             raise RuntimeError(f"unexpected grid geometry {shape}")
 
         def observe(t0, purple):
             while True:
-                check(t0)
+                check(t0, "purple cells" if purple else "green cells")
                 data = window.get_image(0, 0, 900, 560, X.ZPixmap, 0xffffffff).data
                 if matches(data, 900, purple):
                     return (time.monotonic() - t0) * 1000
                 time.sleep(.001)
 
         grid_ms = observe(start, False)
+        print(f"All 100 cells after {grid_ms:.1f}ms", flush=True)
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         conn.sync()
         keys = []
