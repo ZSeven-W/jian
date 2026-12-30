@@ -1,0 +1,167 @@
+//! Local software X11 sessions can present flat UI before loading a GPU driver.
+//! Use a separate connection to avoid consuming events from winit's queue.
+use super::{DesktopGallery, DesktopGalleryError, WgpuWindowHost, Window};
+use jian_render::renderer::FlatFrame;
+use std::{path::Path, time::Instant};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use x11rb::{
+    connection::{Connection, RequestConnection},
+    protocol::xproto::{ConnectionExt, CreateGCAux, ImageFormat, ImageOrder, VisualClass},
+    rust_connection::RustConnection,
+};
+
+pub(super) fn prefer_raster() -> bool {
+    // Do not redirect hardware desktops, network displays, Wayland or a
+    // specifically requested GPU to the CPU path.
+    std::env::var("DISPLAY").is_ok_and(|s| s.starts_with(':'))
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && std::env::var_os("WGPU_ADAPTER_NAME").is_none()
+        && !["/dev/dri", "/dev/nvidia0", "/dev/dxg"]
+            .iter()
+            .any(|p| Path::new(p).exists())
+}
+
+pub(super) struct Presenter {
+    conn: RustConnection,
+    window: u32,
+    gc: u32,
+    depth: u8,
+    buffer: Option<(u32, u16, u16)>,
+    raster: FlatFrame,
+}
+
+impl Presenter {
+    pub fn open(window: &Window) -> Option<Self> {
+        let window = match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(w) => u32::try_from(w.window).ok()?,
+            RawWindowHandle::Xcb(w) => w.window.get(),
+            _ => return None,
+        };
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let attrs = conn.get_window_attributes(window).ok()?.reply().ok()?;
+        let setup = conn.setup();
+        let depth = setup
+            .roots
+            .get(screen)?
+            .allowed_depths
+            .iter()
+            .find(|d| {
+                d.visuals.iter().any(|v| {
+                    v.visual_id == attrs.visual
+                        && v.class == VisualClass::TRUE_COLOR
+                        && (v.red_mask, v.green_mask, v.blue_mask) == (0xff0000, 0xff00, 0xff)
+                })
+            })?
+            .depth;
+        if !matches!(depth, 24 | 32)
+            || setup.image_byte_order != ImageOrder::LSB_FIRST
+            || !setup
+                .pixmap_formats
+                .iter()
+                .any(|f| f.depth == depth && f.bits_per_pixel == 32 && f.scanline_pad == 32)
+        {
+            return None;
+        }
+        let gc = conn.generate_id().ok()?;
+        conn.create_gc(gc, window, &CreateGCAux::new().graphics_exposures(0))
+            .ok()?
+            .check()
+            .ok()?;
+        conn.prefetch_maximum_request_bytes();
+        Some(Self {
+            conn,
+            window,
+            gc,
+            depth,
+            buffer: None,
+            raster: FlatFrame::default(),
+        })
+    }
+
+    pub fn draw(
+        &mut self,
+        host: &mut WgpuWindowHost,
+        window: &Window,
+    ) -> Result<bool, DesktopGalleryError> {
+        let start = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| Instant::now());
+        let (scene, report) = host.render_scene()?;
+        let recorded = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
+        let size = report.physical_size;
+        if self
+            .publish(window, (size.width, size.height), &scene)
+            .is_some()
+        {
+            if let Some(start) = start {
+                let elapsed = start.elapsed().as_micros();
+                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed}",
+                    report.frame_index,elapsed-recorded);
+            }
+            return Ok(true);
+        }
+        // Keep the original view and the exact recorded frame. Once attached
+        // every subsequent frame uses wgpu, even if it becomes simple again.
+        host.initialize_gpu(DesktopGallery::gpu_config())
+            .map_err(jian_ui::WgpuHostError::from)?;
+        DesktopGallery::attach(window, host)?;
+        Ok(host.draw_recorded_if_visible(scene, || window.pre_present_notify())?)
+    }
+
+    fn publish(
+        &mut self,
+        window: &Window,
+        size: (u32, u32),
+        scene: &jian_render::RenderScene,
+    ) -> Option<()> {
+        let bytes = self.raster.bgra8(size, scene)?;
+        let (width, height) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
+        let conn = &self.conn;
+        let pixmap = match self.buffer {
+            Some((id, w, h)) if (w, h) == (width, height) => id,
+            _ => {
+                let next = conn.generate_id().ok()?;
+                conn.create_pixmap(self.depth, next, self.window, width, height)
+                    .ok()?
+                    .check()
+                    .ok()?;
+                if let Some((id, _, _)) = self.buffer.replace((next, width, height)) {
+                    conn.free_pixmap(id).ok()?.check().ok()?;
+                }
+                next
+            }
+        };
+        // Fill a server-side pixmap in whole rows, then expose it with one
+        // CopyArea. A failed upload never publishes a partial frame.
+        let stride = usize::from(width) * 4;
+        let rows = conn.maximum_request_bytes().checked_sub(32)? / stride;
+        if rows == 0 {
+            return None;
+        }
+        let mut y = 0;
+        for chunk in bytes.chunks(rows * stride) {
+            let count = (chunk.len() / stride) as u16;
+            conn.put_image(
+                ImageFormat::Z_PIXMAP,
+                pixmap,
+                self.gc,
+                width,
+                count,
+                0,
+                y,
+                0,
+                self.depth,
+                chunk,
+            )
+            .ok()?
+            .check()
+            .ok()?;
+            y += count as i16;
+        }
+        window.pre_present_notify();
+        conn.copy_area(pixmap, self.window, self.gc, 0, 0, 0, 0, width, height)
+            .ok()?
+            .check()
+            .ok()?;
+        Some(())
+    }
+}
+// Closing our private connection frees its GC and backing pixmap.

@@ -100,3 +100,25 @@ fn metal_resources_can_move_to_the_ui_thread_before_mounting() {
             > 0.
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn upgrading_a_scene_host_keeps_fonts_input_and_entities() {
+    use std::sync::Arc;
+    let mut host = WgpuWindowHost::new_scene_only(320, 240, 1.);
+    let value = host.new_entity(|_| 42);
+    let engine = Arc::clone(host.window().text_engine());
+    host.set_ime_preedit(Some("中文".into()));
+    assert!(!host.is_gpu_ready());
+    host.initialize_gpu(jian_gpu::GpuConfig::headless())
+        .unwrap();
+    assert!(host.is_gpu_ready());
+    assert!(!host.is_surface_attached());
+    assert_eq!(host.ime_preedit(), Some("中文"));
+    assert_eq!(host.read_entity(&value, |n| *n), 42);
+    assert!(Arc::ptr_eq(&engine, host.window().text_engine()));
+    let epoch = host.device_epoch();
+    host.initialize_gpu(jian_gpu::GpuConfig::headless())
+        .unwrap();
+    assert_eq!(host.device_epoch(), epoch);
+}

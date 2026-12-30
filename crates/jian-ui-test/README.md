@@ -139,7 +139,7 @@ pointer redraw counts measure scheduling decisions, not power consumption.
 The test fails on incorrect behavior. Absolute timing varies by adapter and load.
 
 The separate Hosted window regression workflow runs on GitHub-hosted Ubuntu
-with a private Xvfb display and Mesa Vulkan. The fixture checks its runner
+with a private Xvfb display, local X11 raster presentation and Mesa Vulkan. The fixture checks its runner
 environment before creating a window. The controller verifies the client's
 PID, title and focus. Three launches and 60 Return events measure mapping,
 appearance of all 100 cell backgrounds and input-to-color change, including
@@ -151,5 +151,11 @@ shared hosts. Set `JIAN_TRACE_PRESENT=1` in a hosted job for per-frame
 acquisition, recording, submission and presentation times in microseconds.
 On CPU Vulkan adapters supporting surface uploads, pixel-aligned solid
 rectangles and grayscale glyphs can use a single upload. Other scenes retain
-the standard renderer. Logs and JSON are attached to the workflow run.
+the standard renderer. In local X11 sessions without graphics device nodes,
+event-driven views can submit the same pixels through a backing pixmap
+while the host is still scene-only. The first unsupported scene initializes
+wgpu and submits the recorded frame once, retaining application state.
+After the 60 measured Return events, the job separately checks the transition
+to rounded cells and back. It reports the cost of both transitions in the
+last trial. Logs and JSON are attached to the workflow run.
 Keep results separate from physical displays and other machines.

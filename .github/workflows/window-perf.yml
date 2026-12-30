@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   x11:
-    name: Jian desktop grid (Xvfb, Vulkan)
+    name: Jian desktop grid (Xvfb, native X11 and Vulkan)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:

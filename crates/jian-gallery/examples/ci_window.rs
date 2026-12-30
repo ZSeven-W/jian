@@ -22,11 +22,14 @@ fn main() {
 #[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "desktop"))]
 mod grid {
     use jian_ui::prelude::*;
-    struct Grid(bool);
+    struct Grid {
+        purple: bool,
+        rounded: bool,
+    }
     impl Render for Grid {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let handle = cx.entity();
-            let bg = if self.0 {
+            let bg = if self.purple {
                 Color::rgb_u8(137, 48, 203)
             } else {
                 Color::rgb_u8(16, 135, 87)
@@ -38,9 +41,12 @@ mod grid {
                 .gap(10.)
                 .bg(Color::rgb_u8(243, 245, 247))
                 .on_key_down(move |event, _, app| {
-                    if !event.repeat && matches!(event.keystroke.key.as_str(), "enter" | "return") {
+                    if !event.repeat
+                        && matches!(event.keystroke.key.as_str(), "enter" | "return" | "space")
+                    {
                         handle.update(app, |grid, cx| {
-                            grid.0 = !grid.0;
+                            grid.purple = !grid.purple;
+                            grid.rounded = event.keystroke.key == "space";
                             cx.notify()
                         });
                         true
@@ -51,7 +57,7 @@ mod grid {
             for row in 0..10 {
                 let mut r = h_flex().gap(8.);
                 for col in 0..10 {
-                    let n = (if self.0 { 200 } else { 100 }) + row * 10 + col;
+                    let n = (if self.purple { 200 } else { 100 }) + row * 10 + col;
                     r = r.child(
                         div()
                             .flex()
@@ -59,6 +65,7 @@ mod grid {
                             .justify_center()
                             .w(72.)
                             .h(44.)
+                            .when(self.rounded, |cell| cell.rounded(10.))
                             .bg(bg)
                             .child(text(n.to_string()).size(16.).color(Color::WHITE)),
                     );
@@ -70,7 +77,10 @@ mod grid {
     }
     pub fn run() {
         jian_gallery::desktop::run_view("JianHostedGrid", |host| {
-            let root = host.new_entity(|_| Grid(false));
+            let root = host.new_entity(|_| Grid {
+                purple: false,
+                rounded: false,
+            });
             host.mount_root_view(&root);
         })
         .unwrap();

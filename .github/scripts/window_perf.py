@@ -46,7 +46,7 @@ def quantiles(values):
             for q in (50, 95)}
 
 
-def trial(binary):
+def trial(binary, check_effects):
     from Xlib import display, X, XK, Xatom
     from Xlib.ext import xtest
     conn = display.Display()
@@ -98,17 +98,31 @@ def trial(binary):
         print(f"All 100 cells after {grid_ms:.1f}ms", flush=True)
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         conn.sync()
-        keys = []
-        for i in range(20):
+        def press(key, purple):
             time.sleep(.04)
             if conn.get_input_focus().focus != window:
                 raise RuntimeError("grid lost focus, refusing input")
             t0 = time.monotonic()
-            xtest.fake_input(conn, X.KeyPress, code)
-            xtest.fake_input(conn, X.KeyRelease, code)
+            xtest.fake_input(conn, X.KeyPress, key)
+            xtest.fake_input(conn, X.KeyRelease, key)
             conn.flush()
-            keys.append(observe(t0, i % 2 == 0))
-        return dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
+            return observe(t0, purple)
+
+        keys = [press(code, i % 2 == 0) for i in range(20)]
+        row = dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
+        if check_effects:
+            # Exercise the transition to the full renderer only after the
+            # unchanged flat workload. Report both extra samples separately.
+            space = conn.keysym_to_keycode(XK.string_to_keysym("space"))
+            row["first_rounded_ms"] = press(space, True)
+            corner = window.get_image(54, 55, 1, 1, X.ZPixmap, 0xffffffff).data
+            if min(corner[:3]) < 225:
+                raise RuntimeError("rounded corner did not reveal the background")
+            row["flat_again_ms"] = press(code, False)
+            corner = window.get_image(54, 55, 1, 1, X.ZPixmap, 0xffffffff).data
+            if corner[2] > 30:
+                raise RuntimeError("square corner was not restored")
+        return row
     finally:
         if process.poll() is None:
             process.terminate()
@@ -123,13 +137,13 @@ def trial(binary):
 def main():
     if not hosted(os.environ):
         raise SystemExit("Only available on a private hosted Xvfb display")
-    result = dict(sha=os.environ["GITHUB_SHA"], backend="X11 / Xvfb / Mesa Vulkan",
+    result = dict(sha=os.environ["GITHUB_SHA"], backend="X11 / Xvfb, native raster when available, Mesa Vulkan for effects",
                   unit="ms", method="process launch to mapped X window and all 100 cell backgrounds; "
                   "XTest Return to changed backgrounds including XGetImage overhead",
                   trials=[])
     path = Path("window-perf.json")
-    for _ in range(3):
-        row = trial("target/release/examples/ci_window")
+    for index in range(3):
+        row = trial("target/release/examples/ci_window", check_effects=index == 2)
         result["trials"].append(row)
         path.write_text(json.dumps(result, indent=2))
     trials = result["trials"]
@@ -148,13 +162,15 @@ def main():
     print(result["summary"])
     print(result["targets"])
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-        print("### Xvfb / Vulkan software rendering (3 launches, 60 keys)\n", file=out)
+        print("### Xvfb / desktop rendering (3 launches, 60 measured Return events)\n", file=out)
         print("Metric (ms) | P50 | P95\n---|---:|---:", file=out)
         for name, metrics in result["summary"].items():
             print(f"{name} | {metrics['p50']} | {metrics['p95']}", file=out)
         print(f"\nFirst launch to full grid: {trials[0]['grid_ms']:.3f} ms.", file=out)
         for name, met in result["targets"].items():
             print(f"- {name}: {'pass' if met else 'miss'}", file=out)
+        print(f"\nSeparate transition to rounded cells: {trials[-1]['first_rounded_ms']:.3f} ms."
+              f" Back to flat cells: {trials[-1]['flat_again_ms']:.3f} ms.", file=out)
         print("\nIncludes X11 readback. Not a physical display latency measurement.", file=out)
 
 

@@ -41,14 +41,27 @@ impl WgpuWindowHost {
         pre_present_notify: impl FnOnce(),
     ) -> WgpuHostResult<Option<FrameReport>> {
         Ok(self
-            .submit_visible(pre_present_notify)?
+            .submit_visible(None, pre_present_notify)?
             .map(|(portals, recovered)| self.frame_report(portals, recovered)))
     }
 
     /// Submit without serializing a discarded frame report. Integrations
     /// consuming accessibility updates should call [Self::present_if_visible].
     pub fn draw_if_visible(&mut self, pre_present_notify: impl FnOnce()) -> WgpuHostResult<bool> {
-        Ok(self.submit_visible(pre_present_notify)?.is_some())
+        Ok(self.submit_visible(None, pre_present_notify)?.is_some())
+    }
+
+    /// Submit a scene returned by [Self::render_scene] on this host without
+    /// running the view tree a second time. Used to transition from a native
+    /// raster surface to a swapchain at the same size and scale.
+    pub fn draw_recorded_if_visible(
+        &mut self,
+        scene: jian_render::RenderScene,
+        pre_present_notify: impl FnOnce(),
+    ) -> WgpuHostResult<bool> {
+        Ok(self
+            .submit_visible(Some(scene), pre_present_notify)?
+            .is_some())
     }
 
     /// Request low-latency presentation when next attaching the surface.
@@ -58,6 +71,7 @@ impl WgpuWindowHost {
 
     fn submit_visible(
         &mut self,
+        recorded_scene: Option<jian_render::RenderScene>,
         pre_present_notify: impl FnOnce(),
     ) -> WgpuHostResult<Option<(usize, bool)>> {
         let start = trace_start();
@@ -90,7 +104,10 @@ impl WgpuWindowHost {
             return Ok(None);
         };
         let acquired = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
-        let (scene, portals) = self.record_scene()?;
+        let (scene, portals) = match recorded_scene {
+            Some(scene) => (scene, 0),
+            None => self.record_scene()?,
+        };
         let recorded = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
 
         let ctx = self.gpu.as_ref().ok_or(WgpuHostError::GpuNotInitialized)?;

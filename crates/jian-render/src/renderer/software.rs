@@ -5,10 +5,12 @@ use super::{wgpu, Affine2D, Color4, GpuContext, GpuRenderer, RectF, RenderScene,
 use crate::types::{ClipShape, QuadFill, SpriteFormat};
 
 #[derive(Default)]
-pub(super) struct FlatFrame {
+/// Scratch storage for software compositing of pixel-aligned UI content.
+/// A host can fall back to the normal renderer if a frame is unsupported.
+pub struct FlatFrame {
     pixels: Vec<u32>,
     stack: Vec<State>,
-    pub submitted: bool,
+    pub(super) submitted: bool,
 }
 
 impl GpuRenderer {
@@ -94,7 +96,14 @@ fn over(pixel: &mut u32, color: [f32; 4], coverage: f32) {
 }
 
 impl FlatFrame {
-    pub fn upload(
+    /// Compose in premultiplied BGRA8 order for native raster surfaces. The
+    /// returned slice contains tightly packed rows until the next draw.
+    pub fn bgra8(&mut self, size: (u32, u32), scene: &RenderScene) -> Option<&[u8]> {
+        self.compose(size, wgpu::TextureFormat::Bgra8Unorm, scene)?;
+        Some(bytemuck::cast_slice(&self.pixels))
+    }
+
+    pub(super) fn upload(
         &mut self,
         ctx: &GpuContext,
         target: &wgpu::Texture,

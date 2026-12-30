@@ -1,10 +1,12 @@
 //! Desktop `winit` + `jian_ui::WgpuWindowHost` runner for Gallery 2.0
 //! (`jian-ui` + all 25 `jian-kit` components + live `OpDslView`).
 
+#[cfg(target_os = "linux")]
+mod x11;
 use std::rc::Rc;
 use std::time::Instant;
 
-use jian_gpu::{GpuConfig, PhysicalSize};
+use jian_gpu::GpuConfig;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use jian_ui::wgpu_host::PreparedWindow;
 use jian_ui::{Modifiers, MouseButton as UiMouseButton, Point2D, WgpuHostError, WgpuWindowHost};
@@ -55,6 +57,8 @@ pub fn run_mochi() -> Result<(), winit::error::EventLoopError> {
 }
 
 /// Launch an application root with the same desktop integration as Gallery.
+/// On software X11, mounting can precede GPU initialization. Layout, input
+/// and fonts are available immediately. Non-raster content activates wgpu.
 pub fn run_view(
     title: impl Into<String>,
     mount: fn(&mut WgpuWindowHost),
@@ -70,6 +74,8 @@ struct DesktopGallery {
     metal_transactions: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     preparing: Option<std::thread::JoinHandle<Result<PreparedWindow, jian_gpu::GpuError>>>,
+    #[cfg(target_os = "linux")]
+    raster: Option<x11::Presenter>,
     custom: Option<CustomRoot>,
     mochi: Option<(Instant, Option<Entity<crate::mochi::Mochi>>)>,
     island: Option<(Instant, Option<Entity<crate::island::Island>>)>,
@@ -98,6 +104,8 @@ impl DesktopGallery {
             metal_transactions: false,
             host: None,
             island: None,
+            #[cfg(target_os = "linux")]
+            raster: None,
             custom: None,
             mochi: None,
             model_file: None,
@@ -138,7 +146,9 @@ impl DesktopGallery {
                 .ok();
         }
         #[cfg(target_os = "linux")]
-        if let Some(config) = vulkan_preparation(Self::gpu_config()) {
+        if let Some(config) = vulkan_preparation(Self::gpu_config())
+            .filter(|_| !(self.event_driven() && x11::prefer_raster()))
+        {
             // Vulkan can open a device without a display. Start loading the
             // driver and fonts while winit opens X11/Wayland. No OS handles
             // cross threads, and an EGL fallback must stay on the UI thread.
@@ -245,7 +255,19 @@ impl DesktopGallery {
         }
 
         let init = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| Instant::now());
-        let mut host = self.create_host(width, height, scale)?;
+        #[cfg(target_os = "linux")]
+        if self.event_driven() && x11::prefer_raster() {
+            self.raster = x11::Presenter::open(&window);
+        }
+        #[cfg(target_os = "linux")]
+        let raster = self.raster.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let raster = false;
+        let mut host = if raster {
+            WgpuWindowHost::new_scene_only(width, height, scale)
+        } else {
+            self.create_host(width, height, scale)?
+        };
         let ready = init.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         // Reuse unchanged layout nodes by default. Custom roots can opt out at mount.
         host.window_mut().set_incremental_layout(true);
@@ -272,20 +294,8 @@ impl DesktopGallery {
         }
 
         host.set_event_driven_surface(self.event_driven());
-        let win_handle = window
-            .window_handle()
-            .map_err(|err| DesktopGalleryError::WindowHandle(err.to_string()))?;
-        let disp_handle = window
-            .display_handle()
-            .map_err(|err| DesktopGalleryError::WindowHandle(err.to_string()))?;
-        // SAFETY: `DesktopGallery` drops `host` (which detaches the surface) before `window`.
-        unsafe {
-            host.attach_surface(
-                win_handle.as_raw(),
-                disp_handle.as_raw(),
-                PhysicalSize::new(width, height),
-                scale,
-            )?;
+        if !raster {
+            Self::attach(&window, &mut host)?;
         }
         #[cfg(target_os = "macos")]
         {
@@ -302,6 +312,25 @@ impl DesktopGallery {
             );
         }
         self.host = Some(host);
+        Ok(())
+    }
+
+    fn attach(window: &Window, host: &mut WgpuWindowHost) -> Result<(), DesktopGalleryError> {
+        let win_handle = window
+            .window_handle()
+            .map_err(|err| DesktopGalleryError::WindowHandle(err.to_string()))?;
+        let disp_handle = window
+            .display_handle()
+            .map_err(|err| DesktopGalleryError::WindowHandle(err.to_string()))?;
+        // SAFETY: `DesktopGallery` drops `host` (which detaches the surface) before `window`.
+        unsafe {
+            host.attach_surface(
+                win_handle.as_raw(),
+                disp_handle.as_raw(),
+                host.physical_size(),
+                host.scale_factor(),
+            )?;
+        }
         Ok(())
     }
 
@@ -366,11 +395,27 @@ impl DesktopGallery {
             animate = true;
         }
         let window_ref = self.window.as_deref();
-        match host.draw_if_visible(|| {
+        let notify = || {
             if let Some(win) = window_ref {
                 win.pre_present_notify();
             }
-        }) {
+        };
+        #[cfg(target_os = "linux")]
+        let result = match (self.raster.as_mut(), window_ref) {
+            (Some(raster), Some(window)) => {
+                let draw = raster.draw(host, window);
+                if host.is_surface_attached() {
+                    self.raster = None;
+                }
+                draw
+            }
+            _ => host
+                .draw_if_visible(notify)
+                .map_err(DesktopGalleryError::from),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let result = host.draw_if_visible(notify);
+        match result {
             // Wait for the OS to expose the window instead of spinning on
             // a swapchain that cannot produce a drawable yet.
             Ok(false) => return,

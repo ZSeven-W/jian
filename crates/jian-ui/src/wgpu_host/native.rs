@@ -93,3 +93,16 @@ impl PreparedWindow {
         host
     }
 }
+
+impl WgpuWindowHost {
+    /// Upgrade a scene-only host without replacing its entity tree, input
+    /// focus, layout cache or fonts. Surface attachment remains explicit.
+    pub fn initialize_gpu(&mut self, config: GpuConfig) -> Result<(), GpuError> {
+        if self.gpu.is_none() {
+            let ctx = GpuContext::new_headless(config)?;
+            self.renderer = Some(GpuRenderer::new(&ctx));
+            self.gpu = Some(ctx);
+        }
+        Ok(())
+    }
+}
