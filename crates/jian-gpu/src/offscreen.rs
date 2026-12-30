@@ -272,18 +272,14 @@ impl OffscreenTarget {
                 depth_or_array_layers: 1,
             },
         );
-        ctx.queue().submit(Some(encoder.finish()));
+        let submission = ctx.queue().submit(Some(encoder.finish()));
 
         let slice = staging.slice(..);
         let (tx, rx) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        let _ = ctx.device().poll(wgpu::PollType::wait_indefinitely());
-
-        rx.recv()
-            .map_err(|e| GpuError::ReadbackFailed(format!("readback channel closed: {e}")))?
-            .map_err(|e| GpuError::ReadbackFailed(format!("buffer map error: {e}")))?;
+        wait_for_readback(ctx, submission, rx)?;
 
         let mapped = slice.get_mapped_range();
         let bytes = CaptureFrame::Shared(MappedPixels {
@@ -326,4 +322,43 @@ pub fn validate_dimensions(width: u32, height: u32) -> Result<(), GpuError> {
         return Err(GpuError::InvalidDimensions { width, height });
     }
     Ok(())
+}
+
+/// wgpu-hal 29's Metal fence wait sleeps for one millisecond per check.
+/// Probe short captures with bounded, sleeping waits, then block on the
+/// actual submission for long frames. Never read before the map callback.
+fn wait_for_readback(
+    ctx: &GpuContext,
+    submission: wgpu::SubmissionIndex,
+    rx: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+) -> Result<(), GpuError> {
+    let mapped = |r: Result<(), wgpu::BufferAsyncError>| {
+        r.map_err(|e| GpuError::ReadbackFailed(format!("buffer map error: {e}")))
+    };
+    let poll = |mode| {
+        ctx.device()
+            .poll(mode)
+            .map_err(|e| GpuError::ReadbackFailed(format!("device poll error: {e}")))
+    };
+    #[cfg(target_vendor = "apple")]
+    if ctx.capabilities().backend == wgpu::Backend::Metal {
+        for _ in 0..8 {
+            poll(wgpu::PollType::Poll)?;
+            match rx.recv_timeout(std::time::Duration::from_micros(120)) {
+                Ok(result) => return mapped(result),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(GpuError::ReadbackFailed("readback channel closed".into()))
+                }
+            }
+        }
+    }
+    poll(wgpu::PollType::Wait {
+        submission_index: Some(submission),
+        timeout: None,
+    })?;
+    mapped(
+        rx.recv()
+            .map_err(|e| GpuError::ReadbackFailed(format!("readback channel closed: {e}")))?,
+    )
 }

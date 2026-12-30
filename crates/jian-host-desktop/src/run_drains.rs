@@ -17,14 +17,13 @@ impl RunApp {
         );
         self.host
             .runtime
-            .replace_document(schema)
-            .map_err(|e| format!("{:?}", e))?;
-        self.host
-            .runtime
-            .build_layout(logical)
-            .map_err(|e| format!("layout: {:?}", e))?;
-        self.host.runtime.set_viewport_size(logical);
+            .set_viewport_size_without_relayout(logical);
+        self.host.replace_document_with_desktop_storage(schema)?;
+        self.host.invalidate_trusted_input();
         self.host.runtime.rebuild_spatial();
+        // Only clear stale dialog/effect state after the candidate document
+        // and layout are accepted; a failed reload keeps the old overlay.
+        self.host.dismiss_feedback_for_close();
         #[cfg(feature = "mcp")]
         {
             let host = &mut self.host;

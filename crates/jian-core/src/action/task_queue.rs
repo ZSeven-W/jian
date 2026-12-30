@@ -77,12 +77,27 @@ impl Future for Sleep {
     }
 }
 
-struct WakeFlag(AtomicBool);
+type WakeNotifier = Arc<dyn Fn() + Send + Sync>;
+
+struct WakeFlag {
+    flagged: AtomicBool,
+    notifier: Option<WakeNotifier>,
+}
 
 impl ArcWake for WakeFlag {
     fn wake_by_ref(arc_self: &Arc<Self>) {
-        arc_self.0.store(true, Ordering::Release);
+        arc_self.flagged.store(true, Ordering::Release);
+        if let Some(notifier) = &arc_self.notifier {
+            notifier();
+        }
     }
+}
+
+fn new_wake_flag(notifier: Option<WakeNotifier>) -> Arc<WakeFlag> {
+    Arc::new(WakeFlag {
+        flagged: AtomicBool::new(true),
+        notifier,
+    })
 }
 
 pub struct ActionTask {
@@ -106,9 +121,17 @@ pub struct CompletedTask {
 pub struct TaskQueue {
     next_id: u64,
     tasks: Vec<ActionTask>,
+    wake_notifier: Option<WakeNotifier>,
 }
 
 impl TaskQueue {
+    /// Install an optional thread-safe callback invoked whenever a task's
+    /// waker fires. Hosts use this to wake their event loop; the core keeps
+    /// its original poll-on-demand behavior when no callback is installed.
+    pub fn set_wake_notifier(&mut self, notifier: Option<WakeNotifier>) {
+        self.wake_notifier = notifier;
+    }
+
     pub fn spawn_future(
         &mut self,
         future: impl Future<Output = ExecOutcome> + 'static,
@@ -122,7 +145,7 @@ impl TaskQueue {
             generation,
             source,
             future: Box::pin(future),
-            wake: Arc::new(WakeFlag(AtomicBool::new(true))),
+            wake: new_wake_flag(self.wake_notifier.clone()),
             cancel: CancellationToken::new(),
         });
         id
@@ -152,7 +175,7 @@ impl TaskQueue {
             generation,
             source,
             future,
-            wake: Arc::new(WakeFlag(AtomicBool::new(true))),
+            wake: new_wake_flag(self.wake_notifier.clone()),
             cancel,
         });
         Ok(id)
@@ -162,7 +185,7 @@ impl TaskQueue {
         let mut completed = Vec::new();
         let mut index = 0;
         while index < self.tasks.len() {
-            if !self.tasks[index].wake.0.swap(false, Ordering::AcqRel) {
+            if !self.tasks[index].wake.flagged.swap(false, Ordering::AcqRel) {
                 index += 1;
                 continue;
             }
@@ -186,7 +209,7 @@ impl TaskQueue {
     pub fn next_wake_ms(&self, now_ms: u64) -> Option<u64> {
         self.tasks
             .iter()
-            .any(|task| task.wake.0.load(Ordering::Acquire))
+            .any(|task| task.wake.flagged.load(Ordering::Acquire))
             .then_some(now_ms)
     }
 

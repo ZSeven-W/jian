@@ -107,10 +107,17 @@ impl WgpuWindowHost {
         let size = PhysicalSize::new(physical_width.max(1), physical_height.max(1));
         let logical_w = size.width as f32 / clamped_scale;
         let logical_h = size.height as f32 / clamped_scale;
+        let window = Window::new(logical_w, logical_h, clamped_scale);
+        let painter = PainterSceneAdapter::with_shared_text_engine(
+            size.width,
+            size.height,
+            clamped_scale,
+            Arc::clone(window.text_engine()),
+        );
         Self {
             app: App::new(),
-            window: Window::new(logical_w, logical_h, clamped_scale),
-            painter: PainterSceneAdapter::new(size.width, size.height, clamped_scale),
+            window,
+            painter,
             physical_size: size,
             scale_factor: clamped_scale,
             clear_color: Color::rgb_u8(15, 20, 30),
@@ -246,6 +253,14 @@ impl WgpuWindowHost {
         self.gpu
             .as_ref()
             .map(|ctx| ctx.adapter().get_info().backend)
+    }
+
+    /// Actual multisampling of the offscreen color target, after device negotiation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn offscreen_sample_count(&self) -> Option<u32> {
+        self.offscreen_target
+            .as_ref()
+            .map(OffscreenTarget::sample_count)
     }
 
     pub fn is_gpu_ready(&self) -> bool {
@@ -393,8 +408,12 @@ impl WgpuWindowHost {
             .resize(size.width as f32 / scale, size.height as f32 / scale, scale);
         if (self.painter.dpi_scale() - scale).abs() > f32::EPSILON {
             let text_engine = Arc::clone(self.painter.text_engine());
-            self.painter = PainterSceneAdapter::new(size.width, size.height, scale)
-                .with_text_engine(text_engine);
+            self.painter = PainterSceneAdapter::with_shared_text_engine(
+                size.width,
+                size.height,
+                scale,
+                text_engine,
+            );
         } else {
             self.painter.resize(size.width, size.height);
         }
@@ -577,6 +596,14 @@ impl WgpuWindowHost {
     /// Run `jian-ui`'s 3-phase pipeline (`request_layout -> prepaint -> paint`)
     /// into a [`RenderScene`] and return the scene plus [`FrameReport`].
     pub fn render_scene(&mut self) -> WgpuHostResult<(RenderScene, FrameReport)> {
+        if let (Some(renderer), Some(gpu)) = (&self.renderer, &self.gpu) {
+            self.painter
+                .set_resident_cached_layers(renderer.cached_layer_keys());
+            self.painter
+                .set_max_cached_layer_edge_px(renderer.max_cached_layer_edge_px(gpu));
+        } else {
+            self.painter.set_resident_cached_layers([]);
+        }
         self.painter.set_clear_color(self.clear_color);
         let deferred_portal_count = self
             .window
@@ -728,13 +755,7 @@ impl WgpuWindowHost {
             .as_ref()
             .ok_or(WgpuHostError::OffscreenNotInitialized)?;
 
-        renderer.render_to_offscreen(ctx, target, &scene)?;
-        let encoder =
-            ctx.device()
-                .create_command_encoder(&jian_gpu::wgpu::CommandEncoderDescriptor {
-                    label: Some("jian-capture"),
-                });
-        let rgba8 = target.submit_and_readback(ctx, encoder)?;
+        let rgba8 = renderer.capture_offscreen(ctx, target, &scene)?;
         Ok((report, rgba8))
     }
 }

@@ -1,6 +1,61 @@
 //! Capture a 3D-only viewport without an extra composition pass.
-use super::{wgpu, GpuContext, GpuRenderer, RectF, RenderError};
+use super::{wgpu, GpuContext, GpuRenderer, OffscreenTarget, RectF, RenderError, RenderScene};
 impl GpuRenderer {
+    /// Render `scene` onto an arbitrary swapchain or offscreen target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_views(
+        &mut self,
+        ctx: &GpuContext,
+        root_color_texture: &wgpu::Texture,
+        root_color_view: &wgpu::TextureView,
+        root_render_view: &wgpu::TextureView,
+        root_resolve_view: Option<&wgpu::TextureView>,
+        root_depth_stencil_view: &wgpu::TextureView,
+        viewport_size: (u32, u32),
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        scene: &RenderScene,
+    ) -> Result<(), RenderError> {
+        self.render_with_submit(
+            ctx,
+            root_color_texture,
+            root_color_view,
+            root_render_view,
+            root_resolve_view,
+            root_depth_stencil_view,
+            viewport_size,
+            format,
+            sample_count,
+            scene,
+            |encoder| {
+                ctx.queue().submit(Some(encoder.finish()));
+                Ok(())
+            },
+        )
+    }
+
+    /// Render and copy to a staging buffer in the same queue submission.
+    /// The returned frame owns its pixels and can outlive the next capture.
+    pub fn capture_offscreen(
+        &mut self,
+        ctx: &GpuContext,
+        target: &OffscreenTarget,
+        scene: &RenderScene,
+    ) -> Result<jian_gpu::offscreen::CaptureFrame, RenderError> {
+        self.render_with_submit(
+            ctx,
+            target.color_texture(),
+            target.color_view(),
+            target.render_view(),
+            target.resolve_target(),
+            target.depth_stencil_view(),
+            (target.width(), target.height()),
+            target.format().to_wgpu(),
+            target.sample_count(),
+            scene,
+            |encoder| Ok(target.submit_and_readback(ctx, encoder)?),
+        )
+    }
     /// One full-frame 3D view without 2D composition. Reuse its resolved color target.
     pub fn render_viewport_rgba8(
         &mut self,
@@ -24,7 +79,7 @@ impl GpuRenderer {
                 &mut encoder,
                 &mut self.image_cache,
                 RectF::new(0., 0., w as f32, h as f32),
-                1.,
+                None,
                 scene,
             )?
             .ok_or(RenderError::GeometryTooLarge)?;

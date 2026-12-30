@@ -1,28 +1,15 @@
-//! Desktop feedback: native toast/alert dialogs plus an in-window async confirm overlay.
-//!
-//! Gated behind the `feedback` cargo feature. `rfd` 0.14 wraps each
-//! platform's native dialog API:
-//!
-//! - macOS: `NSAlert` over the running app.
-//! - Windows: `MessageBoxW`.
-//! - Linux: `xdg-desktop-portal` if available, else GTK / KDE
-//!   depending on what's installed.
-//!
-//! `toast` has no first-class native equivalent on every desktop, so
-//! this impl uses a non-blocking `MessageDialog` with the Info /
-//! Warning / Error icon picked from `FeedbackLevel`. Real toasts (a
-//! transient strip in the window) ship in a future host-side widget,
-//! tracked separately.
+//! Desktop feedback: non-blocking in-window toast/alert overlay plus
+//! in-window confirm. Gated behind the `feedback` feature.
 
-use crate::confirm_overlay::ConfirmOverlay;
+use crate::confirm_overlay::{desktop_now_ms, ConfirmOverlay};
 use async_trait::async_trait;
-use jian_core::action::services::feedback::{AsyncFeedback, FeedbackLevel, FeedbackSink};
-use rfd::{MessageButtons, MessageDialog, MessageLevel};
+use jian_core::action::services::feedback::{
+    AsyncFeedback, ConfirmOutcome, FeedbackLevel, FeedbackSink,
+};
 
-/// Desktop `FeedbackSink + AsyncFeedback`; confirm never opens a native dialog.
-///
-/// `Default` is the canonical constructor — `rfd::MessageDialog` has
-/// no per-instance state to thread through.
+/// Desktop `FeedbackSink + AsyncFeedback`. Toast and alert render in-window
+/// (never blocking the action dispatch path); confirm never opens a native
+/// dialog and is resolved by Enter/Escape/click or host cancellation.
 #[derive(Clone)]
 pub struct DesktopFeedback {
     overlay: ConfirmOverlay,
@@ -38,6 +25,7 @@ impl DesktopFeedback {
     pub fn with_overlay(overlay: ConfirmOverlay) -> Self {
         Self { overlay }
     }
+
     pub fn overlay(&self) -> ConfirmOverlay {
         self.overlay.clone()
     }
@@ -49,38 +37,14 @@ impl Default for DesktopFeedback {
     }
 }
 
-fn dialog_level(level: FeedbackLevel) -> MessageLevel {
-    match level {
-        // rfd doesn't have a `Success` icon — Info is the closest
-        // visual match (typically a blue `i`).
-        FeedbackLevel::Success | FeedbackLevel::Info => MessageLevel::Info,
-        FeedbackLevel::Warning => MessageLevel::Warning,
-        FeedbackLevel::Error => MessageLevel::Error,
-    }
-}
-
 impl FeedbackSink for DesktopFeedback {
-    fn toast(&self, message: &str, level: FeedbackLevel, _duration_ms: u32) {
-        // `MessageDialog::show` is blocking on every platform, which is
-        // fine because the runtime calls toast from action handlers
-        // (synchronous w.r.t. the action's lifecycle). The duration_ms
-        // hint is ignored — native dialogs don't auto-dismiss; a real
-        // in-window toast widget will honour it.
-        MessageDialog::new()
-            .set_level(dialog_level(level))
-            .set_title("Notice")
-            .set_description(message)
-            .set_buttons(MessageButtons::Ok)
-            .show();
+    fn toast(&self, message: &str, level: FeedbackLevel, duration_ms: u32) {
+        self.overlay
+            .show_toast_at(message, level, duration_ms, desktop_now_ms());
     }
 
     fn alert(&self, title: &str, message: &str) {
-        MessageDialog::new()
-            .set_level(MessageLevel::Info)
-            .set_title(title)
-            .set_description(message)
-            .set_buttons(MessageButtons::Ok)
-            .show();
+        self.overlay.show_alert(title, message);
     }
 }
 
@@ -90,38 +54,50 @@ impl AsyncFeedback for DesktopFeedback {
         let (future, _dismiss) = self.overlay.present(title, message);
         future.await
     }
+
+    async fn confirm_with_status(&self, title: &str, message: &str) -> ConfirmOutcome {
+        let (future, _dismiss) = self.overlay.present(title, message);
+        if future.await {
+            ConfirmOutcome::Confirmed
+        } else {
+            ConfirmOutcome::Cancelled
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jian_core::render::DrawOp;
+    use jian_core::scene::Color;
 
     #[test]
-    fn dialog_level_maps_success_and_info_to_info() {
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Success),
-            MessageLevel::Info
-        ));
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Info),
-            MessageLevel::Info
-        ));
+    fn toast_renders_the_accent_for_each_feedback_level() {
+        let feedback = DesktopFeedback::new();
+        for (level, expected) in [
+            (FeedbackLevel::Success, Color::rgb(0x22, 0xc5, 0x5e)),
+            (FeedbackLevel::Info, Color::rgb(0x3b, 0x82, 0xf6)),
+            (FeedbackLevel::Warning, Color::rgb(0xf5, 0x9e, 0x0b)),
+            (FeedbackLevel::Error, Color::rgb(0xef, 0x44, 0x44)),
+        ] {
+            feedback.toast("message", level, 1500);
+            let ops = feedback.overlay().toast_ops_at(800.0, 600.0, 0);
+            assert!(ops.iter().any(|op| matches!(
+                op,
+                DrawOp::Rect { paint, .. } if paint.fill == Some(expected)
+            )));
+        }
     }
 
     #[test]
-    fn dialog_level_maps_warning_and_error_distinctly() {
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Warning),
-            MessageLevel::Warning
-        ));
-        assert!(matches!(
-            dialog_level(FeedbackLevel::Error),
-            MessageLevel::Error
-        ));
+    fn toast_is_non_blocking_and_alert_is_overlay_only() {
+        let overlay = ConfirmOverlay::default();
+        let feedback = DesktopFeedback::with_overlay(overlay.clone());
+        feedback.toast("saved", FeedbackLevel::Success, 1500);
+        assert!(!overlay.toast_ops(800.0, 600.0).is_empty());
+        feedback.alert("Heads up", "Read me");
+        assert!(overlay.is_alert_active());
+        assert!(overlay.handle_key("Escape"));
+        assert!(!overlay.is_alert_active());
     }
-
-    // Live `MessageDialog::show` would block on a real screen, so the
-    // dialog-rendering paths intentionally lack tests. The trait
-    // contract (FeedbackSink / AsyncFeedback) is exercised by jian-core
-    // via NullFeedback in headless tests.
 }

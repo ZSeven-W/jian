@@ -38,6 +38,7 @@ pub mod startup;
 pub mod state;
 pub mod text_input;
 pub mod text_wrap;
+pub mod validation;
 pub mod value;
 pub mod viewport;
 pub mod widget_state;

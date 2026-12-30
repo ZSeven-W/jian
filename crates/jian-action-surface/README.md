@@ -2,19 +2,21 @@
 
 The Jian runtime's **AI Action Surface** — the production-side MCP-compatible
 protocol an external AI agent (Claude, GPT, local LLM, …) calls to drive
-a running `.op` app. Spec:
-[`2026-04-24-ai-action-surface.md`](../../../openpencil-docs/superpowers/specs/2026-04-24-ai-action-surface.md).
+a running `.op` app. The derivation engine lives next door in
+[`jian_core::action_surface`](../jian-core/src/action_surface); the wire and
+security behavior are summarized below.
 
 ## Why this exists (and what it isn't)
 
-Jian had two candidate paths for "let an AI agent drive a UI":
+Jian offers two opt-in channels for controlling an application:
 
-- **Agent Shell Protocol (`jian-asp`, Plan 18)** — generic UI verbs:
+- **ASP (`jian-asp`)** — generic UI verbs:
   `tap` / `find` / `inspect` / `snapshot`. Powerful but exposes node IDs
   and the raw scene tree, which is a structural information leak per
-  threat model T1. After 2026-04-24 ASP is **dev-only** (`#[cfg(feature
-  = "dev-asp")]`) and does not link into production hosts.
-- **Action Surface (this crate)** — the **production** path. Exposes
+  threat model T1. The full debug verb set is gated by `dev-asp`; the lean
+  production surface is separately gated by `prod-asp` and only links when a
+  host explicitly enables it.
+- **Action Surface (this crate)** — the production-end-user path. Exposes
   only **derived business actions** (e.g. `home.sign_in_a3f7`,
   `checkout.set_email_b012`, `home.swipe_left_b9d2`) projected from the
   author's events / bindings / routes. AI sees what a human user can do
@@ -191,8 +193,8 @@ names set `semantics.aiName`, which drops the `_<hash4>` suffix.
 ## Tests
 
 ```bash
-cargo test -p jian-action-surface                  # 63 unit tests
-cargo test -p jian-action-surface --features mcp   # +2 mcp_smoke round-trips
+cargo test -p jian-action-surface
+cargo test -p jian-action-surface --features mcp
 ```
 
 The smoke test (`tests/mcp_smoke.rs`) drives a full

@@ -161,7 +161,9 @@ impl Mesh3d {
         if let Some(f) = self.finish() {
             hair = hair.with_finish(f.clone())?;
         }
-        hair.with_reflectance(self.reflectance())
+        hair.with_optics(self.optics())
+            .with_diffusion(self.diffusion())?
+            .with_reflectance(self.reflectance())
     }
 }
 #[cfg(test)]

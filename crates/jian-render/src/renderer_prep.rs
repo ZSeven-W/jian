@@ -592,3 +592,61 @@ pub(crate) fn push_sdf_quad_cmd(pending: &mut Vec<PendingDraw>, inst: SdfQuadIns
     }
     pending.push(PendingDraw::SdfQuads(vec![inst]));
 }
+
+/// A solid run cannot change the gradient atlas, clip or transform. Append
+/// directly to the current instances without repeating per-quad table lookups.
+pub(crate) fn push_solid_rects(
+    pending: &mut Vec<PendingDraw>,
+    items: &[(jian_widgets::Rect, f32)],
+    color: crate::types::Color4,
+    ids: [u32; 4],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let mut instances = items.iter().map(|(rect, radius)| SdfQuadInstance {
+        bounds: RectF::from_widget(*rect).to_array(),
+        radii: [*radius; 4],
+        fill_color: color.to_array(),
+        stroke_color: [0.; 4],
+        stroke_params: [0., 0., 0., 1.],
+        grad_params: [0.; 4],
+        ids,
+    });
+    if let Some(PendingDraw::SdfQuads(previous)) = pending.last_mut() {
+        if previous.last().is_some_and(|p| p.ids[2..] == ids[2..]) {
+            previous.extend(&mut instances);
+            return;
+        }
+    }
+    pending.push(PendingDraw::SdfQuads(instances.collect()));
+}
+
+/// An initial opaque, square-cornered fill that covers the attachment can be
+/// folded into its load operation. Never fold a partial or transformed clip.
+pub(crate) fn initial_fill(
+    quad: &SdfQuadPrimitive,
+    size: (u32, u32),
+    transform: Affine2D,
+    clip: Option<(Affine2D, RectF, CornerRadii)>,
+) -> Option<Color4> {
+    let QuadFill::Solid(color) = quad.fill else {
+        return None;
+    };
+    let full = RectF::new(0., 0., size.0 as f32, size.1 as f32);
+    if transform != Affine2D::IDENTITY
+        || quad.rect != full
+        || !quad.radii.is_zero()
+        || quad.stroke_width != 0.
+        || quad.opacity != 1.
+        || color.a != 1.
+    {
+        return None;
+    }
+    if let Some((xf, rect, radii)) = clip {
+        if xf != Affine2D::IDENTITY || rect != full || !radii.is_zero() {
+            return None;
+        }
+    }
+    Some(color)
+}

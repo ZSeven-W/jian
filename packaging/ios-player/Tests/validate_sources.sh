@@ -52,11 +52,16 @@ frameworks = target.fetch("dependencies").map { |entry| entry["sdk"] }.compact
 end
 RUBY
 
-grep -Fq -- "-sdk iphonesimulator26.4" "$player_dir/README.md"
-grep -Fq -- "-destination 'platform=iOS Simulator,id=<sim-id>'" "$player_dir/README.md"
-grep -Fq -- "LIBRARY_SEARCH_PATHS=/Users/kayshen/Workspace/ZSeven-W/jian/target/aarch64-apple-ios-sim/release" "$player_dir/README.md"
+grep -Fq -- "-sdk iphonesimulator" "$player_dir/README.md"
+grep -Fq -- "-destination 'generic/platform=iOS Simulator'" "$player_dir/README.md"
+grep -Fq -- 'LIBRARY_SEARCH_PATHS="$ROOT/target/aarch64-apple-ios-sim/release"' "$player_dir/README.md"
+grep -Fq -- "--features wgpu-backend,textlayout" "$player_dir/README.md"
 grep -Fq -- "-ljian_engine_ffi -lc++" "$player_dir/README.md"
 grep -Fq -- "-framework Metal" "$player_dir/README.md"
+if grep -Eq -- "/Users/|kayshen|iphonesimulator[0-9]" "$player_dir/README.md"; then
+  echo "personal paths or pinned iOS SDK versions are not allowed in the iOS README" >&2
+  exit 1
+fi
 
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 target="arm64-apple-ios15.0-simulator"

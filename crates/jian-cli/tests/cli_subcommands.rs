@@ -1196,3 +1196,313 @@ fn pack_strips_design_md_from_app_op() {
         "packaged app.op still carries designMd: {out}"
     );
 }
+
+const SEMANTIC_ERRORS_OP: &str = r##"{
+  "formatVersion": "1.2",
+  "version": "1.2",
+  "id": "semantic.demo",
+  "app": {
+    "id": "semantic.demo",
+    "name": "Semantic",
+    "version": "1.0",
+    "capabilities": ["storage"]
+  },
+  "state": { "saved": { "type": "bool", "default": false } },
+  "children": [
+    {
+      "type": "rectangle",
+      "id": "save",
+      "width": 100,
+      "height": 40,
+      "events": {
+        "onTap": [
+          { "not_an_action": {} },
+          { "set": { "$app.saved": "1 +" } },
+          { "set": { "$storage.answer": "1" } }
+        ]
+      }
+    }
+  ]
+}"##;
+
+#[test]
+fn check_semantic_errors_are_ordered_structured_and_exit_two() {
+    let dir = TempDir::new().unwrap();
+    let path = write_tmp(&dir, "semantic.op", SEMANTIC_ERRORS_OP);
+    let out = jian_cmd()
+        .args(["check", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stderr.is_empty(),
+        "stderr={:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !stdout.contains('\u{1b}'),
+        "ANSI escaped JSON output: {stdout:?}"
+    );
+    let rows: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).expect("valid JSON line"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let codes: Vec<&str> = rows
+        .iter()
+        .map(|row| row["detail"]["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        vec!["unknown_action", "invalid_expression", "read_only_target"]
+    );
+    for row in &rows {
+        assert_eq!(row["severity"], "error");
+        assert_eq!(row["kind"], "semantic");
+        assert_eq!(
+            row["detail"]["path"]
+                .as_str()
+                .unwrap()
+                .split('/')
+                .take(5)
+                .collect::<Vec<_>>()
+                .join("/"),
+            "/children/0/events/onTap"
+        );
+        assert_eq!(row["detail"]["node_id"], "save");
+        assert!(!row["detail"]["message"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(rows[0]["detail"]["path"], "/children/0/events/onTap/0");
+    assert_eq!(rows[0]["detail"]["action"], "not_an_action");
+    assert_eq!(
+        rows[0]["detail"]["message"],
+        "Unknown action 'not_an_action'"
+    );
+}
+
+#[test]
+fn check_mixed_semantic_errors_and_legacy_warnings_preserve_kinds_and_exit() {
+    let dir = TempDir::new().unwrap();
+    let mixed = SEMANTIC_ERRORS_OP.replace(
+        "\"children\": [",
+        "\"mysteryField\": 42,\n  \"children\": [",
+    );
+    let path = write_tmp(&dir, "mixed.op", &mixed);
+    let out = jian_cmd()
+        .args(["check", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let rows: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "semantic");
+    assert_eq!(rows[3]["kind"], "unknown_field");
+    assert_eq!(rows[3]["severity"], "warning");
+
+    let human = jian_cmd()
+        .args(["check", "--quiet", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(human.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stderr.contains("[unknown_action]"), "{stderr}");
+    assert!(stdout.contains("mysteryField"), "{stdout}");
+    assert!(!stdout.contains("OK, no diagnostics"));
+}
+
+#[test]
+fn check_parse_failure_json_is_structured_and_stdout_clean() {
+    let dir = TempDir::new().unwrap();
+    let path = write_tmp(&dir, "bad-json.op", MALFORMED_OP);
+    let out = jian_cmd()
+        .args(["check", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stderr.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains('\u{1b}'));
+    let rows: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["severity"], "error");
+    assert_eq!(rows[0]["kind"], "parse_error");
+    assert!(rows[0]["detail"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("parse"));
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn check_top_level_missing_id_stays_semantic_error_with_code() {
+    let dir = TempDir::new().unwrap();
+    let body = r#"{"formatVersion":"1.0","version":"1.0.0","app":{"name":"x","version":"1","id":"x"},"children":[]}"#;
+    let path = write_tmp(&dir, "no-id.op", body);
+    let out = jian_cmd()
+        .args(["check", "--json", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let row: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    assert_eq!(row["kind"], "semantic");
+    assert_eq!(row["detail"]["code"], "missing_document_id");
+    assert_eq!(row["detail"]["path"], "");
+}
+
+#[test]
+fn check_f06_path_and_union_cases_are_consistent_in_ndjson_mode() {
+    fn run_json_check(
+        dir: &TempDir,
+        name: &str,
+        doc: &serde_json::Value,
+    ) -> (i32, Vec<serde_json::Value>) {
+        let path = write_tmp(dir, name, &doc.to_string());
+        let out = jian_cmd()
+            .args(["check", "--json", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let code = out.status.code().unwrap_or(-1);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let rows = stdout
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(line).expect("valid NDJSON diagnostic row"))
+            .collect();
+        (code, rows)
+    }
+
+    fn state_doc(state: serde_json::Value, action: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "version":"1.2","formatVersion":"1.2","id":"demo",
+            "app":{"name":"Demo","id":"demo","version":"1"},
+            "state":state,
+            "children":[{
+                "type":"rectangle","id":"btn","width":100,"height":50,
+                "events":{"onTap":[action]}
+            }]
+        })
+    }
+
+    let dir = TempDir::new().unwrap();
+
+    for (name, options) in [
+        (
+            "toggle-string-first.op",
+            serde_json::json!([{"object":{"field":"string"}},{"object":{"field":"bool"}}]),
+        ),
+        (
+            "toggle-bool-first.op",
+            serde_json::json!([{"object":{"field":"bool"}},{"object":{"field":"string"}}]),
+        ),
+    ] {
+        let doc = state_doc(
+            serde_json::json!({"obj":{"type":{"oneOf":options},"default":{"field":true}}}),
+            serde_json::json!({"toggle":"$app.obj.field"}),
+        );
+        let (code, rows) = run_json_check(&dir, name, &doc);
+        assert_eq!(code, 0, "{name}: {rows:?}");
+        assert!(rows.is_empty(), "{name}: {rows:?}");
+    }
+
+    let new_key = state_doc(
+        serde_json::json!({"obj":{"type":{"object":{"name":"string"}},"default":{"name":"test"}}}),
+        serde_json::json!({"set":{"$app.obj.new":"42"}}),
+    );
+    let (code, rows) = run_json_check(&dir, "new-key.op", &new_key);
+    assert_eq!(code, 0, "{rows:?}");
+    assert!(rows.is_empty());
+
+    let quoted_bracket = state_doc(
+        serde_json::json!({"obj":{"type":"object","default":{"a]b":1}}}),
+        serde_json::json!({"set":{"$app.obj[\"a]b\"]":"42"}}),
+    );
+    let (code, rows) = run_json_check(&dir, "quoted-bracket.op", &quoted_bracket);
+    assert_eq!(code, 0, "{rows:?}");
+    assert!(rows.is_empty());
+
+    let separator = state_doc(
+        serde_json::json!({"obj":{"type":"array","default":[{"field":1}]}}),
+        serde_json::json!({"set":{"$app.obj[0]field":"42"}}),
+    );
+    let (code, rows) = run_json_check(&dir, "separator.op", &separator);
+    assert_eq!(code, 2, "{rows:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "semantic");
+    assert_eq!(rows[0]["severity"], "error");
+    assert_eq!(rows[0]["detail"]["code"], "invalid_state_path");
+    assert_eq!(
+        rows[0]["detail"]["path"],
+        "/children/0/events/onTap/0/set/$app.obj[0]field"
+    );
+
+    let fetch_invalid = serde_json::json!({
+        "version":"1.2","formatVersion":"1.2","id":"demo",
+        "app":{"name":"Demo","id":"demo","version":"1","capabilities":["network"]},
+        "state":{"obj":{"type":"bool","default":true}},
+        "children":[{
+            "type":"rectangle","id":"btn","width":100,"height":50,
+            "events":{"onTap":[{
+                "fetch":{"url":"'https://example.invalid'","into":42}
+            }]}
+        }]
+    });
+    let (code, rows) = run_json_check(&dir, "fetch-invalid.op", &fetch_invalid);
+    assert_eq!(code, 2, "{rows:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["kind"], "semantic");
+    assert_eq!(rows[0]["severity"], "error");
+    assert_eq!(rows[0]["detail"]["code"], "invalid_field");
+    assert_eq!(rows[0]["detail"]["action"], "fetch");
+    assert_eq!(rows[0]["detail"]["field"], "into");
+    assert_eq!(
+        rows[0]["detail"]["path"],
+        "/children/0/events/onTap/0/fetch/into"
+    );
+}
+
+#[test]
+fn check_existing_templates_are_clean_in_human_and_json_modes() {
+    for template in ["counter.op", "form.op"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("templates")
+            .join(template);
+        let out = jian_cmd()
+            .args(["check", "--json", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{template}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{template}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        jian_cmd()
+            .args(["check", path.to_str().unwrap()])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("OK, no diagnostics"));
+    }
+}

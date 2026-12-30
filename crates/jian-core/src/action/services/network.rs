@@ -30,6 +30,10 @@ pub trait NetworkClient {
         let _ = url;
         Err("WebSocket not implemented for this NetworkClient".into())
     }
+
+    fn is_placeholder(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait(?Send)]

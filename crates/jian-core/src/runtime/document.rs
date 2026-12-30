@@ -67,6 +67,14 @@ impl Runtime {
         self.replace_document_for_path_mode(schema, preferred_path.as_deref(), None, true, false)
     }
 
+    /// Atomically hot-reload `schema` together with its staged layout and
+    /// spatial-compatible state. Any parse/load/layout failure returns before
+    /// the live document, state, tasks, services, or layout are changed.
+    pub fn replace_document_and_relayout(&mut self, schema: PenDocument) -> CoreResult<()> {
+        let preferred_path = self.active_screen_path.clone();
+        self.replace_document_for_path_mode(schema, preferred_path.as_deref(), None, true, true)
+    }
+
     pub(crate) fn replace_document_for_path(
         &mut self,
         schema: PenDocument,
@@ -398,6 +406,8 @@ impl Runtime {
             if !storage_allowed {
                 self.state.replace_storage(&BTreeMap::new());
                 self.state.storage_cache.purge();
+            } else {
+                self.state.storage_cache.reset_failures();
             }
         }
         self.state.replace_route(&committed_route);
@@ -406,7 +416,14 @@ impl Runtime {
             crate::action_surface::derive_actions(&doc.schema, &crate::action_surface::BUILD_SALT);
         let focus_chain = collect_focus_chain(&doc);
         self.audit = Some(audit);
-        self.capabilities = capabilities;
+        self.capabilities = if let Some(trust) = self.capability_trust.clone() {
+            let declared: Rc<dyn crate::capability::CapabilityGate> = capabilities;
+            Rc::new(crate::capability::TrustedCapabilityGate::new(
+                declared, trust,
+            ))
+        } else {
+            capabilities
+        };
         if let Some(route_snapshot) = route_snapshot {
             self.nav.restore(route_snapshot, &valid_paths);
         }

@@ -93,6 +93,37 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo test --workspace --all-targets --locked --target ${{ matrix.target }}
       - run: cargo test --workspace --doc --locked --target ${{ matrix.target }}
+      - name: Exercise headless CLI, recorded plan and semantic matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="target/${{ matrix.target }}/debug/jian-ui-test"
+          if [ "$RUNNER_OS" = "Windows" ]; then tool="$tool.exe"; fi
+          work="$(mktemp -d)"
+          "$tool" run @editor --record "$work/editor.json"
+          "$tool" run --app editor "$work/editor.json"
+          "$tool" run @forms
+          "$tool" run @narrow
+          "$tool" run @embedded
+          "$tool" matrix --out "$work/semantic" > "$work/semantic.json"
+      - name: Compare fixed-font visual fixtures on the same adapter
+        if: matrix.name == 'linux-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool="target/${{ matrix.target }}/debug/jian-ui-test"
+          fonts=(--font crates/jian-host-web/assets/fonts/Roboto-Regular.ttf --font crates/jian-host-web/assets/fonts/SourceHanSansCN-Regular.otf)
+          "$tool" matrix --png "${fonts[@]}" --out ui-baseline > baseline.json
+          "$tool" matrix --png "${fonts[@]}" --baseline ui-baseline --out ui-actual > actual.json
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.name == 'linux-x86_64'
+        with:
+          name: jian-visual-diffs
+          path: |
+            ui-actual/
+            ui-baseline/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ARM64 Windows coverage: x86_64 runner cross-compiles to
   # `aarch64-pc-windows-msvc`. Tests can't execute on a mismatched
@@ -246,6 +277,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check documentation links, examples, and feature references
+        run: python3 scripts/check-docs.py
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --workspace --no-deps --document-private-items --locked
 

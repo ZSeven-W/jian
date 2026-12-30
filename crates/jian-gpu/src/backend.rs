@@ -242,6 +242,19 @@ impl AdapterPlan {
     }
 }
 
+/// Summary of the selected GPU adapter capabilities relevant to `jian-render`.
+#[derive(Debug, Clone)]
+pub struct AdapterCapabilities {
+    pub name: String,
+    pub backend: wgpu::Backend,
+    pub device_type: wgpu::DeviceType,
+    pub platform: PlatformKind,
+    pub msaa_sample_count: u32,
+    pub supports_rgba16f_filtering: bool,
+    pub supports_storage_buffers_in_fragment: bool,
+    pub max_texture_dimension_2d: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,17 +312,4 @@ mod tests {
             .iter()
             .all(|(_, force)| *force));
     }
-}
-
-/// Summary of the selected GPU adapter capabilities relevant to `jian-render`.
-#[derive(Debug, Clone)]
-pub struct AdapterCapabilities {
-    pub name: String,
-    pub backend: wgpu::Backend,
-    pub device_type: wgpu::DeviceType,
-    pub platform: PlatformKind,
-    pub msaa_sample_count: u32,
-    pub supports_rgba16f_filtering: bool,
-    pub supports_storage_buffers_in_fragment: bool,
-    pub max_texture_dimension_2d: u32,
 }

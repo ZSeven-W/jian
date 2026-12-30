@@ -1,0 +1,38 @@
+[package]
+name = "jian-ui-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless testing, inspection and visual regression for native Jian UI and .op documents"
+
+[features]
+default = ["tools"]
+tools = ["dep:base64","dep:blake3","dep:clap", "dep:jian-gallery", "dep:jian-kit", "dep:jian-asp", "dep:image", "dep:jian-render"]
+
+[[bin]]
+name = "jian-ui-test"
+path = "src/main.rs"
+required-features = ["tools"]
+
+[dependencies]
+base64 = { version = "0.22", optional=true }
+blake3 = { version = "1.5", optional=true }
+jian-ui = { path = "../jian-ui", version = "0.4.0" }
+jian-core = { path = "../jian-core", version = "0.4.0" }
+async-trait = "0.1"
+serde.workspace = true
+serde_json.workspace = true
+accesskit = { version = "0.24", features = ["serde"] }
+jian-gallery = { path = "../jian-gallery", version = "0.4.0", default-features = false, optional = true }
+jian-asp = { path = "../jian-asp", version = "0.4.0", default-features = false, features = ["dev-asp"], optional = true }
+jian-kit = { path = "../jian-kit", version = "0.4.0", features=["design-tokens"], optional = true }
+jian-render = { path = "../jian-render", version = "0.4.0", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+
+[dev-dependencies]
+jian-gallery = { path = "../jian-gallery", version = "0.4.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+futures = "0.3"

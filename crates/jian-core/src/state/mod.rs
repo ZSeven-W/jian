@@ -5,10 +5,12 @@ pub mod conformance;
 pub mod path;
 pub mod scope;
 pub mod storage_cache;
+pub mod write;
 
 pub use bind_target::{app_bind_key, parse_app_bind_key, BindTargetError};
 pub use path::{PathError, Segment, StatePath};
 pub use scope::Scope;
+pub use write::WriteError;
 
 use crate::signal::{scheduler::Scheduler, Signal};
 use crate::value::RuntimeValue;
@@ -33,6 +35,7 @@ pub struct StateGraph {
     pub(crate) storage: RefCell<BTreeMap<String, Signal<RuntimeValue>>>,
     pub storage_cache: Rc<storage_cache::StorageCache>,
     responsive: Cell<bool>,
+    full_storage_mirror: Cell<bool>,
     pub(crate) vars: RefCell<BTreeMap<String, Signal<RuntimeValue>>>,
     pub(crate) viewport: RefCell<BTreeMap<String, Signal<RuntimeValue>>>,
     image_keys: RefCell<BTreeMap<String, String>>,
@@ -146,12 +149,33 @@ impl StateGraph {
         }
     }
     pub fn replace_storage(&self, values: &BTreeMap<String, Value>) {
-        self.storage
-            .borrow_mut()
-            .retain(|key, _| values.contains_key(key));
-        for (key, value) in values {
-            self.storage_set(key, value.clone());
+        self.bump_mutation();
+        let mut old_signals = Vec::new();
+        {
+            let mut map = self.storage.borrow_mut();
+            let stale: Vec<String> = map
+                .keys()
+                .filter(|key| !values.contains_key(*key))
+                .cloned()
+                .collect();
+            for key in stale {
+                if let Some(signal) = map.remove(&key) {
+                    old_signals.push(signal);
+                }
+            }
+            for (key, value) in values {
+                let rv = RuntimeValue(value.clone());
+                if let Some(signal) = map.get(key) {
+                    signal.set(rv);
+                } else {
+                    map.insert(key.clone(), Signal::new(rv, self.scheduler.clone()));
+                }
+            }
         }
+        for signal in old_signals {
+            signal.set(RuntimeValue::null());
+        }
+        self.storage_cache.replace_all(values);
     }
     pub fn replace_viewport(&self, values: &BTreeMap<String, Value>) {
         self.viewport
@@ -183,6 +207,7 @@ impl StateGraph {
             storage: RefCell::new(BTreeMap::new()),
             storage_cache: Rc::new(storage_cache::StorageCache::new(scheduler.clone())),
             responsive: Cell::new(false),
+            full_storage_mirror: Cell::new(false),
             vars: RefCell::new(BTreeMap::new()),
             viewport: RefCell::new(BTreeMap::new()),
             image_keys: RefCell::new(BTreeMap::new()),
@@ -399,9 +424,9 @@ impl StateGraph {
         }
     }
 
-    /// `$storage.<name>` setter mirroring [`Self::app_set`]. Used by
-    /// [`Self::restore_default_state`]. Hosts that wire a real
-    /// storage backend layer their reads on top.
+    /// `$storage.<name>` committed setter mirroring [`Self::app_set`].
+    /// Updates the top-level signal, mutation counter, and storage cache
+    /// together so `$storage.key`, `$storage`, and snapshots stay consistent.
     pub fn storage_set(&self, name: &str, value: Value) {
         self.bump_mutation();
         let rv = RuntimeValue(value.clone());
@@ -412,9 +437,98 @@ impl StateGraph {
             let sig = Signal::new(rv, self.scheduler.clone());
             map.insert(name.to_owned(), sig);
         }
-        if self.responsive.get() {
-            self.storage_cache.set_local(name, value);
+        drop(map);
+        self.storage_cache.set_local(name, value);
+    }
+
+    /// Committed single-key deletion: removes the signal, notifies old
+    /// subscribers with null, and marks the cache entry as known-missing.
+    pub fn storage_remove(&self, key: &str) {
+        self.bump_mutation();
+        let removed = self.storage.borrow_mut().remove(key);
+        if let Some(signal) = removed {
+            signal.set(RuntimeValue::null());
         }
+        self.storage_cache.remove(key);
+    }
+
+    /// Committed namespace wipe: clears every mirrored key and cache entry.
+    pub fn storage_clear_all(&self) {
+        self.bump_mutation();
+        let old_signals: Vec<_> = {
+            let mut map = self.storage.borrow_mut();
+            let signals = map.values().cloned().collect();
+            map.clear();
+            signals
+        };
+        for signal in old_signals {
+            signal.set(RuntimeValue::null());
+        }
+        self.storage_cache.clear_present();
+    }
+
+    pub fn set_full_storage_mirror(&self, enabled: bool) {
+        self.full_storage_mirror.set(enabled);
+    }
+
+    pub fn full_storage_mirror(&self) -> bool {
+        self.full_storage_mirror.get()
+    }
+
+    /// Whether committed storage actions should update the state mirror for
+    /// this document: always in responsive mode, opt-in for ordinary docs.
+    pub fn storage_mirror_enabled(&self) -> bool {
+        self.responsive.get() || self.full_storage_mirror.get()
+    }
+
+    /// Explicitly retry a failed (or known-missing) storage key.
+    pub fn retry_storage_key(&self, key: &str) {
+        self.storage_cache.retry(key);
+    }
+
+    /// Complete an asynchronous storage read and mirror applied values/missing
+    /// results into the state table when mirroring is active.
+    pub fn complete_storage_read(
+        &self,
+        key: &str,
+        generation: u64,
+        result: Result<Option<Value>, String>,
+    ) -> storage_cache::StorageReadOutcome {
+        use storage_cache::StorageReadOutcome;
+        let outcome = self.storage_cache.complete(key, generation, result);
+        match &outcome {
+            StorageReadOutcome::AppliedValue(value) => {
+                if self.storage_mirror_enabled() {
+                    self.bump_mutation();
+                    let rv = RuntimeValue(value.clone());
+                    let mut map = self.storage.borrow_mut();
+                    if let Some(signal) = map.get(key) {
+                        signal.set(rv);
+                    } else {
+                        map.insert(key.to_owned(), Signal::new(rv, self.scheduler.clone()));
+                    }
+                }
+            }
+            StorageReadOutcome::AppliedMissing => {
+                if self.storage_mirror_enabled() {
+                    self.bump_mutation();
+                    let removed = self.storage.borrow_mut().remove(key);
+                    if let Some(signal) = removed {
+                        signal.set(RuntimeValue::null());
+                    }
+                }
+            }
+            StorageReadOutcome::AppliedFailed | StorageReadOutcome::Ignored => {}
+        }
+        outcome
+    }
+
+    pub fn complete_storage_read_denied(
+        &self,
+        key: &str,
+        generation: u64,
+    ) -> storage_cache::StorageReadOutcome {
+        self.storage_cache.complete_denied(key, generation)
     }
 
     pub fn set_responsive(&self, responsive: bool) {

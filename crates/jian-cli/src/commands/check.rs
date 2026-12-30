@@ -1,125 +1,165 @@
 //! `jian check PATH [--json]`.
 //!
 //! Exit codes:
-//! - `0` — parse succeeded with no warnings.
-//! - `1` — parse succeeded but produced one or more warnings.
-//! - `2` — parse / validation error (unsupported version, malformed
-//!   JSON, …). Caller-visible `anyhow::Error`.
+//! - `0` — parse succeeded with no warnings or errors.
+//! - `1` — one or more warnings only.
+//! - `2` — parse or semantic error.
 
 use crate::diagnostic_render::{
     push_diagnostic, render_projection_warning, render_warnings, Severity, Span, Style,
 };
 use crate::CheckArgs;
-use anyhow::{anyhow, Context, Result};
-use jian_ops_schema::document::PenDocument;
+use anyhow::Result;
+use jian_core::validation::{validate_document, ValidationDiagnostic, ValidationSeverity};
 use jian_ops_schema::error::LoadWarning;
 use jian_ops_schema::screen_projection::ProjectionWarning;
 use std::fs;
 use std::process::ExitCode;
 
 pub fn run(args: CheckArgs) -> Result<ExitCode> {
-    let src =
-        fs::read_to_string(&args.path).with_context(|| format!("read {}", args.path.display()))?;
-    let loaded = jian_ops_schema::load_str(&src)
-        .with_context(|| format!("parse {}", args.path.display()))?;
-
-    // `load_str` only enforces the serde-derivable surface. Walk the
-    // document and apply semantic checks that the .op spec requires
-    // but which can't be expressed in serde annotations.
-    if let Err(e) = semantic_check(&loaded.value) {
-        if args.json {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "severity": "error",
-                    "kind": "semantic",
-                    "detail": { "message": format!("{}", e) },
-                })
-            );
-        } else {
-            let mut buf = String::new();
-            push_diagnostic(
-                &mut buf,
-                &src,
-                &args.path.display().to_string(),
-                Severity::Error,
-                &format!("{}", e),
-                Some(Span::NONE),
-                // semantic errors land on stderr; probing stdout for
-                // color leaks ANSI escapes when stderr is captured.
-                Style::auto_stderr(),
-            );
-            eprint!("{}", buf);
+    let src = match fs::read_to_string(&args.path) {
+        Ok(src) => src,
+        Err(error) => {
+            let message = format!("read {}: {error}", args.path.display());
+            if args.json {
+                print_structured_failure("io_error", &message)?;
+                return Ok(ExitCode::from(2));
+            }
+            return Err(anyhow::Error::new(error).context(format!("read {}", args.path.display())));
         }
-        // Same exit code as a parse failure (2) — the document is
-        // structurally valid JSON but violates the .op contract.
-        return Ok(ExitCode::from(2));
-    }
+    };
+    let loaded = match jian_ops_schema::load_str(&src) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            if args.json {
+                print_structured_failure("parse_error", &format!("{error:#}"))?;
+                return Ok(ExitCode::from(2));
+            }
+            return Err(anyhow::Error::new(error).context(format!("parse {}", args.path.display())));
+        }
+    };
 
+    let mut semantic = top_level_semantic_check(&loaded.value);
+    semantic.extend(validate_document(&loaded.value));
     let (_, projection_warnings) =
         jian_ops_schema::screen_projection::project_screens(&loaded.value);
 
     if args.json {
-        print_json(&loaded.warnings, &projection_warnings);
+        print_json(&semantic, &loaded.warnings, &projection_warnings);
     } else {
         print_human(
             &src,
             &args.path.display().to_string(),
+            &semantic,
             &loaded.warnings,
             &projection_warnings,
             args.quiet,
         );
     }
 
-    Ok(
-        if loaded.warnings.is_empty() && projection_warnings.is_empty() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(1)
-        },
-    )
+    let has_error = semantic
+        .iter()
+        .any(|diagnostic| diagnostic.severity == ValidationSeverity::Error);
+    if has_error {
+        return Ok(ExitCode::from(2));
+    }
+    let has_warning =
+        !semantic.is_empty() || !loaded.warnings.is_empty() || !projection_warnings.is_empty();
+    Ok(if has_warning {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
-/// Post-deserialisation semantic checks. These express invariants the
-/// `.op` spec requires but that `PenDocument`'s serde derives can't
-/// enforce on their own (e.g. "top-level id is required when `app` is
-/// set"). A real-app `.op` without `id` never ships, so we treat this
-/// as a hard error at `check` time even though deserialisation itself
-/// happily allows it.
-fn semantic_check(doc: &PenDocument) -> Result<()> {
+fn print_structured_failure(kind: &str, message: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let line = serde_json::json!({
+        "severity": "error",
+        "kind": kind,
+        "detail": { "message": message },
+    });
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{line}")
+}
+
+fn top_level_semantic_check(
+    doc: &jian_ops_schema::document::PenDocument,
+) -> Vec<ValidationDiagnostic> {
     if doc.app.is_some() && doc.id.as_deref().filter(|s| !s.is_empty()).is_none() {
-        return Err(anyhow!(
-            "document has `app` but no non-empty top-level `id`; one is required"
-        ));
+        return vec![ValidationDiagnostic {
+            severity: ValidationSeverity::Error,
+            code: "missing_document_id",
+            message: "document has `app` but no non-empty top-level `id`; one is required"
+                .to_owned(),
+            path: String::new(),
+            node_id: None,
+            action: None,
+            field: None,
+        }];
     }
-    Ok(())
+    Vec::new()
+}
+
+fn semantic_message(diagnostic: &ValidationDiagnostic) -> String {
+    let mut message = format!("{} [{}]", diagnostic.message, diagnostic.code);
+    if !diagnostic.path.is_empty() {
+        message.push_str(&format!(" at {}", diagnostic.path));
+    }
+    if let Some(node_id) = diagnostic.node_id.as_deref() {
+        message.push_str(&format!(" (node {node_id})"));
+    }
+    if let Some(action) = diagnostic.action.as_deref() {
+        message.push_str(&format!(" (action {action})"));
+    }
+    message
 }
 
 fn print_human(
     source: &str,
     path: &str,
+    semantic: &[ValidationDiagnostic],
     warnings: &[LoadWarning],
     projection_warnings: &[ProjectionWarning],
     quiet: bool,
 ) {
-    if warnings.is_empty() && projection_warnings.is_empty() {
+    if !semantic.is_empty() {
+        let mut buf = String::new();
+        for diagnostic in semantic {
+            let severity = match diagnostic.severity {
+                ValidationSeverity::Error => Severity::Error,
+                ValidationSeverity::Warning => Severity::Warning,
+            };
+            push_diagnostic(
+                &mut buf,
+                source,
+                path,
+                severity,
+                &semantic_message(diagnostic),
+                Some(Span::NONE),
+                Style::auto_stderr(),
+            );
+        }
+        eprint!("{buf}");
+    }
+    if semantic.is_empty() && warnings.is_empty() && projection_warnings.is_empty() {
         if !quiet {
             println!("jian check: {} — OK, no diagnostics", path);
         }
         return;
     }
+    if warnings.is_empty() && projection_warnings.is_empty() {
+        return;
+    }
     // Warnings and errors are always printed; `--quiet` only silences
     // the success-line noise floor so scripts using `check` as a
     // gating step still see the actionable output on a non-zero exit.
+    let total = warnings.len() + projection_warnings.len();
     println!(
         "jian check: {} — {} diagnostic{}",
         path,
-        warnings.len() + projection_warnings.len(),
-        if warnings.len() + projection_warnings.len() == 1 {
-            ""
-        } else {
-            "s"
-        }
+        total,
+        if total == 1 { "" } else { "s" }
     );
     let mut buf = String::new();
     render_warnings(&mut buf, source, path, warnings, Style::auto());
@@ -138,7 +178,36 @@ fn print_human(
     print!("{}", buf);
 }
 
-fn print_json(warnings: &[LoadWarning], projection_warnings: &[ProjectionWarning]) {
+fn print_json(
+    semantic: &[ValidationDiagnostic],
+    warnings: &[LoadWarning],
+    projection_warnings: &[ProjectionWarning],
+) {
+    for diagnostic in semantic {
+        let severity = match diagnostic.severity {
+            ValidationSeverity::Error => "error",
+            ValidationSeverity::Warning => "warning",
+        };
+        let mut detail = serde_json::Map::new();
+        detail.insert("code".into(), serde_json::json!(diagnostic.code));
+        detail.insert("path".into(), serde_json::json!(diagnostic.path));
+        detail.insert("message".into(), serde_json::json!(diagnostic.message));
+        if let Some(node_id) = diagnostic.node_id.as_deref() {
+            detail.insert("node_id".into(), serde_json::json!(node_id));
+        }
+        if let Some(action) = diagnostic.action.as_deref() {
+            detail.insert("action".into(), serde_json::json!(action));
+        }
+        if let Some(field) = diagnostic.field.as_deref() {
+            detail.insert("field".into(), serde_json::json!(field));
+        }
+        let line = serde_json::json!({
+            "severity": severity,
+            "kind": "semantic",
+            "detail": serde_json::Value::Object(detail),
+        });
+        println!("{line}");
+    }
     for w in warnings {
         let (kind, detail) = warning_tuple(w);
         let line = serde_json::json!({
@@ -146,7 +215,7 @@ fn print_json(warnings: &[LoadWarning], projection_warnings: &[ProjectionWarning
             "kind": kind,
             "detail": detail,
         });
-        println!("{}", line);
+        println!("{line}");
     }
     for warning in projection_warnings {
         let (kind, detail) = projection_warning_tuple(warning);
@@ -155,7 +224,7 @@ fn print_json(warnings: &[LoadWarning], projection_warnings: &[ProjectionWarning
             "kind": kind,
             "detail": detail,
         });
-        println!("{}", line);
+        println!("{line}");
     }
 }
 

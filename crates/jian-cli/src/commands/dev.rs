@@ -60,8 +60,16 @@ pub fn run(args: DevArgs) -> Result<ExitCode> {
     // Runtime constructor takes ownership.
     let icon = crate::icon_loader::resolve_app_icon(&args.path, args.icon.as_deref(), &schema);
 
+    let trust_policy = crate::desktop_services::trusted_local_source_policy(&schema);
+    let initial_storage = crate::desktop_services::prepare_initial_storage_with_trust(
+        &path,
+        jian_host_desktop::services::StorageMode::Dev,
+        &schema,
+        &trust_policy,
+    );
     let mut rt = Runtime::new_from_document_with_viewport(schema, (w, h))
         .with_context(|| format!("build runtime from {}", path.display()))?;
+    crate::desktop_services::install_initial_storage(&mut rt, initial_storage.as_ref());
     rt.build_layout((w, h)).with_context(|| "layout")?;
     rt.rebuild_spatial();
 
@@ -149,6 +157,7 @@ pub fn run(args: DevArgs) -> Result<ExitCode> {
         .with_default_menu()
         .with_reloader(rx);
     host = install_updater_from_doc(host);
+    host = crate::desktop_services::finalize_desktop_services(host, initial_storage);
 
     // `--mcp`: spawn an rmcp stdio server on a worker thread, hand
     // its `Drain` to the host so `about_to_wait` services bridge

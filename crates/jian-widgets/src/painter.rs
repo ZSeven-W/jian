@@ -86,6 +86,14 @@ pub trait Painter {
         }
     }
     fn fill_round_rect(&mut self, rect: Rect, radius: f32, color: Color);
+    /// Paint a same-color run in order, under the current clip and transform.
+    /// Radii are per rectangle. Painters without native batching retain the
+    /// single-shape path, including alpha blending for overlaps.
+    fn fill_round_rects(&mut self, items: &[(Rect, f32)], color: Color) {
+        for &(rect, radius) in items {
+            self.fill_round_rect(rect, radius, color);
+        }
+    }
     fn stroke_round_rect(&mut self, rect: Rect, radius: f32, color: Color, width: f32);
     fn fill_round_rect_per_corner(&mut self, rect: Rect, radii: [f32; 4], color: Color) {
         self.fill_round_rect(rect, radii[0], color);

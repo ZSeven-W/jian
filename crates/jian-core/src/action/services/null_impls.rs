@@ -19,6 +19,10 @@ impl NetworkClient for NullNetworkClient {
     async fn request(&self, _req: HttpRequest) -> Result<HttpResponse, String> {
         Err("NullNetworkClient: network not available".into())
     }
+
+    fn is_placeholder(&self) -> bool {
+        true
+    }
 }
 
 pub struct NullStorageBackend;
@@ -26,20 +30,24 @@ pub struct NullStorageBackend;
 #[async_trait(?Send)]
 impl StorageBackend for NullStorageBackend {
     async fn get(&self, _: &str) -> Result<Option<Value>, ServiceError> {
-        Ok(None)
+        Err(storage_unavailable())
     }
     async fn set(&self, _: &str, _: Value) -> Result<(), ServiceError> {
-        Ok(())
+        Err(storage_unavailable())
     }
     async fn delete(&self, _: &str) -> Result<(), ServiceError> {
-        Ok(())
+        Err(storage_unavailable())
     }
     async fn clear(&self) -> Result<(), ServiceError> {
-        Ok(())
+        Err(storage_unavailable())
     }
     async fn keys(&self) -> Result<Vec<String>, ServiceError> {
-        Ok(Vec::new())
+        Err(storage_unavailable())
     }
+}
+
+fn storage_unavailable() -> ServiceError {
+    ServiceError("storage_unavailable: no storage backend installed".into())
 }
 
 pub struct NullRouter;
@@ -64,12 +72,21 @@ pub struct NullFeedback;
 impl FeedbackSink for NullFeedback {
     fn toast(&self, _: &str, _: FeedbackLevel, _: u32) {}
     fn alert(&self, _: &str, _: &str) {}
+    fn is_placeholder(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait(?Send)]
 impl AsyncFeedback for NullFeedback {
     async fn confirm(&self, _: &str, _: &str) -> bool {
         false
+    }
+    async fn confirm_with_status(&self, _: &str, _: &str) -> super::feedback::ConfirmOutcome {
+        super::feedback::ConfirmOutcome::Unavailable
+    }
+    fn is_placeholder(&self) -> bool {
+        true
     }
 }
 
@@ -82,6 +99,9 @@ impl ClipboardService for NullClipboard {
     }
     async fn write_text(&self, _: &str) -> Result<(), ServiceError> {
         Err(ServiceError("clipboard unavailable".into()))
+    }
+    fn is_placeholder(&self) -> bool {
+        true
     }
 }
 
@@ -105,10 +125,13 @@ mod tests {
     }
 
     #[test]
-    fn null_storage_empty() {
+    fn null_storage_unavailable() {
         let s = NullStorageBackend;
-        assert!(block_on(s.get("x")).unwrap().is_none());
-        assert!(block_on(s.keys()).unwrap().is_empty());
+        assert!(block_on(s.get("x")).is_err());
+        assert!(block_on(s.set("x", Value::Null)).is_err());
+        assert!(block_on(s.delete("x")).is_err());
+        assert!(block_on(s.clear()).is_err());
+        assert!(block_on(s.keys()).is_err());
     }
 
     #[test]

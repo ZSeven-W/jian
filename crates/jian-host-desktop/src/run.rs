@@ -10,6 +10,7 @@
 
 use crate::pointer::PointerTranslator;
 use crate::scene::collect_draws_with_state;
+use crate::wake::WakeCoalescer;
 use crate::wgpu_presenter::WgpuDesktopPresenter;
 use crate::DesktopHost;
 use jian_core::geometry::{point, rect};
@@ -19,8 +20,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
+
+pub(crate) enum DesktopUserEvent {
+    Wake,
+}
 
 /// Dev-mode poll interval (~5 Hz) when hot-reload, MCP, ASP, or deep-links are active.
 const RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -81,21 +86,46 @@ pub(crate) fn fullscreen_for_config(on: bool) -> Option<winit::window::Fullscree
     }
 }
 
+/// Initial control flow before the first frame: block in `Wait` when no
+/// polling source exists, otherwise wake on the reload poll interval.
+pub(crate) fn initial_control_flow(needs_polling: bool) -> ControlFlow {
+    if needs_polling {
+        ControlFlow::WaitUntil(Instant::now() + RELOAD_POLL_INTERVAL)
+    } else {
+        ControlFlow::Wait
+    }
+}
+
+/// Choose the next wake-up: block indefinitely in `Wait` when idle, or
+/// `WaitUntil` the earliest known polling/wake deadline.
+pub(crate) fn next_control_flow(poll: Option<Instant>, wake: Option<Instant>) -> ControlFlow {
+    poll.into_iter()
+        .chain(wake)
+        .min()
+        .map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+}
+
 impl DesktopHost {
     /// Open a window and run the event loop until the user closes it.
     pub fn run(self) -> Result<(), winit::error::EventLoopError> {
-        let event_loop = EventLoop::new()?;
+        let event_loop: EventLoop<DesktopUserEvent> = EventLoop::with_user_event().build()?;
+        let proxy: EventLoopProxy<DesktopUserEvent> = event_loop.create_proxy();
+        let wake = WakeCoalescer::new(move || {
+            let _ = proxy.send_event(DesktopUserEvent::Wake);
+        });
         let needs_polling = self.reload_rx.is_some()
             || self.has_mcp_drain()
             || self.has_asp_drain()
             || self.pending_deeplinks.is_some();
-        let initial_flow = if needs_polling {
-            ControlFlow::WaitUntil(Instant::now() + RELOAD_POLL_INTERVAL)
-        } else {
-            ControlFlow::Wait
-        };
-        event_loop.set_control_flow(initial_flow);
-        let mut app = RunApp::new(self);
+        event_loop.set_control_flow(initial_control_flow(needs_polling));
+        let mut app = RunApp::new(self, Some(wake));
+        if let Some(wake) = app.wake.as_ref() {
+            let notifier = wake.runtime_notifier();
+            if let Some(policy) = app.host.trust_policy.as_ref() {
+                policy.wake_on_revoke(&notifier);
+            }
+            app.host.runtime.set_wake_notifier(Some(notifier));
+        }
         event_loop.run_app(&mut app)
     }
 
@@ -130,12 +160,15 @@ pub(crate) struct RunApp {
     #[cfg(feature = "menus")]
     menu: Option<muda::Menu>,
     pending_visual_stage: bool,
+    overlay_revision: u64,
+    pub(crate) wake: Option<WakeCoalescer>,
 }
 
 impl RunApp {
-    fn new(host: DesktopHost) -> Self {
+    fn new(host: DesktopHost, wake: Option<WakeCoalescer>) -> Self {
         let initial = host.config.initial_size;
         let pending_visual_stage = !host.startup_report.phases.is_empty();
+        let overlay_revision = host.confirm_overlay.revision();
         Self {
             host,
             translator: PointerTranslator::new(),
@@ -149,6 +182,8 @@ impl RunApp {
             #[cfg(feature = "menus")]
             menu: None,
             pending_visual_stage,
+            overlay_revision,
+            wake,
         }
     }
 
@@ -218,6 +253,7 @@ impl RunApp {
         };
         let debug_overlay = self.host.config.debug_overlay;
         let confirm_ops = self.host.confirm_overlay.draw_ops(w as f32, h as f32);
+        let toast_ops = self.host.confirm_overlay.toast_ops(w as f32, h as f32);
         let backend_generation = self.host.backend_generation;
         let window_ref = self.window.as_deref();
         let runtime = &mut self.host.runtime;
@@ -249,6 +285,9 @@ impl RunApp {
             for op in &confirm_ops {
                 backend.draw(op);
             }
+            for op in &toast_ops {
+                backend.draw(op);
+            }
         });
         self.wgpu = Some(presenter);
         match result {
@@ -261,7 +300,35 @@ impl RunApp {
     }
 }
 
-impl ApplicationHandler for RunApp {
+/// Consume pending overlay state changes once per event-loop turn so a
+/// delayed confirm or toast appearing without input requests exactly one
+/// repaint, while an idle overlay never keeps repainting.
+pub(crate) fn consume_overlay_change(
+    overlay: &crate::confirm_overlay::ConfirmOverlay,
+    seen: &mut u64,
+) -> bool {
+    let revision = overlay.revision();
+    if revision == *seen {
+        false
+    } else {
+        *seen = revision;
+        true
+    }
+}
+
+impl ApplicationHandler<DesktopUserEvent> for RunApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: DesktopUserEvent) {
+        match event {
+            DesktopUserEvent::Wake => {
+                if let Some(wake) = self.wake.as_ref() {
+                    wake.take();
+                }
+                // Window may already be gone after a close; waking the loop
+                // is harmless and must never panic.
+            }
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -383,6 +450,8 @@ impl ApplicationHandler for RunApp {
         }
         match &event {
             WindowEvent::CloseRequested => {
+                self.host.invalidate_trusted_input();
+                self.host.dismiss_feedback_for_close();
                 if let Some(presenter) = self.wgpu.as_mut() {
                     presenter.detach();
                 }
@@ -390,7 +459,11 @@ impl ApplicationHandler for RunApp {
                 event_loop.exit();
                 return;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } if event.state.is_pressed() => {
                 use winit::keyboard::{Key, NamedKey};
                 let key = match &event.logical_key {
                     Key::Named(NamedKey::Enter) => Some("Enter"),
@@ -398,10 +471,19 @@ impl ApplicationHandler for RunApp {
                     _ => None,
                 };
                 if key.is_some_and(|key| self.host.confirm_overlay.handle_key(key)) {
+                    self.host.invalidate_trusted_input();
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }
                     return;
+                }
+                if let Some(kind) = crate::trusted_input::classify_key_press(
+                    event.state,
+                    event.repeat,
+                    *is_synthetic,
+                ) {
+                    let now = self.host.launch_epoch.elapsed().as_millis() as u64;
+                    self.host.certify_user_input(kind, now);
                 }
             }
             WindowEvent::Resized(new) => {
@@ -436,6 +518,11 @@ impl ApplicationHandler for RunApp {
                 self.host
                     .runtime
                     .set_standalone_reduce_motion(crate::reduced_motion::system_reduced_motion());
+            }
+            WindowEvent::Focused(false)
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::Occluded(true) => {
+                self.host.invalidate_trusted_input();
             }
             WindowEvent::RedrawRequested => {
                 let now = self.host.launch_epoch.elapsed().as_millis() as u64;
@@ -488,7 +575,8 @@ impl ApplicationHandler for RunApp {
         }
 
         if matches!(&event, WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } if state.is_pressed())
-            && self.host.confirm_overlay.is_active()
+            && (self.host.confirm_overlay.is_active()
+                || self.host.confirm_overlay.is_alert_active())
         {
             let position = self
                 .translator
@@ -518,6 +606,9 @@ impl ApplicationHandler for RunApp {
                     pe.phase, pe.kind, pe.position.x, pe.position.y, pe.buttons
                 );
             }
+            if let Some(kind) = crate::trusted_input::trusted_input_kind(&event) {
+                self.host.certify_user_input(kind, pe.t_ms);
+            }
             let emitted = self.host.runtime.dispatch_standalone_pointer(pe);
             if trace && !emitted.is_empty() {
                 eprintln!("  emitted {} semantic events:", emitted.len());
@@ -537,6 +628,12 @@ impl ApplicationHandler for RunApp {
             .runtime
             .pump(self.host.launch_epoch.elapsed().as_millis() as u64);
         let mut needs_redraw = directive.needs_paint;
+        if self.host.drain_desktop_effects() {
+            needs_redraw = true;
+        }
+        if self.host.confirm_overlay.tick_toast() {
+            needs_redraw = true;
+        }
 
         if let Some(queue) = self.host.pending_deeplinks.clone() {
             let drained: Vec<crate::deeplink::JianUrl> = queue.borrow_mut().drain(..).collect();
@@ -595,6 +692,12 @@ impl ApplicationHandler for RunApp {
             needs_redraw = true;
         }
 
+        let now = self.host.launch_epoch.elapsed().as_millis() as u64;
+        if self.host.desktop_diagnostics_enabled() {
+            for line in self.host.drain_desktop_diagnostics(now) {
+                eprintln!("{line}");
+            }
+        }
         let needs_polling = self.host.reload_rx.is_some()
             || self.has_mcp_drain()
             || self.has_asp_drain()
@@ -605,12 +708,20 @@ impl ApplicationHandler for RunApp {
                 .launch_epoch
                 .checked_add(Duration::from_millis(ms))
         });
-        event_loop.set_control_flow(
-            poll.into_iter()
-                .chain(wake)
-                .min()
-                .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
-        );
+        let toast_wake = self
+            .host
+            .confirm_overlay
+            .toast_deadline_ms()
+            .map(|deadline| {
+                let remaining = deadline.saturating_sub(crate::confirm_overlay::desktop_now_ms());
+                Instant::now() + Duration::from_millis(remaining)
+            });
+        let scheduled = poll.into_iter().chain(wake).min();
+        event_loop.set_control_flow(next_control_flow(scheduled, toast_wake));
+
+        if consume_overlay_change(&self.host.confirm_overlay, &mut self.overlay_revision) {
+            needs_redraw = true;
+        }
 
         if needs_redraw {
             if let Some(w) = self.window.as_ref() {
@@ -624,6 +735,12 @@ impl ApplicationHandler for RunApp {
             presenter.detach();
         }
         self.wgpu = None;
+        if self.host.desktop_diagnostics_enabled() {
+            let now = self.host.launch_epoch.elapsed().as_millis() as u64;
+            for line in self.host.drain_desktop_diagnostics(now) {
+                eprintln!("{line}");
+            }
+        }
         if let Some(hook) = self.host.shutdown_hook.take() {
             hook(&mut self.host.runtime);
         }

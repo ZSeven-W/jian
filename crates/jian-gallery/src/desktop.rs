@@ -58,7 +58,19 @@ pub fn run_mochi() -> Result<(), winit::error::EventLoopError> {
     event_loop.run_app(&mut app)
 }
 
+/// Launch an application root with the same desktop integration as Gallery.
+pub fn run_view(
+    title: impl Into<String>,
+    mount: fn(&mut WgpuWindowHost),
+) -> Result<(), winit::error::EventLoopError> {
+    let mut app = DesktopGallery::new(None);
+    app.custom = Some((title.into(), mount));
+    EventLoop::new()?.run_app(&mut app)
+}
+type CustomRoot = (String, fn(&mut WgpuWindowHost));
+
 struct DesktopGallery {
+    custom: Option<CustomRoot>,
     mochi: Option<(Instant, Option<Entity<crate::mochi::Mochi>>)>,
     island: Option<(Instant, Option<Entity<crate::island::Island>>)>,
     model_file: Option<std::path::PathBuf>,
@@ -79,6 +91,7 @@ impl DesktopGallery {
         Self {
             host: None,
             island: None,
+            custom: None,
             mochi: None,
             model_file: None,
             model_modified: None,
@@ -119,7 +132,9 @@ impl DesktopGallery {
         let mut config = GpuConfig::headless();
         config.label = "jian-gallery2-wgpu".to_owned();
         let mut host = WgpuWindowHost::new_native(config, width, height, scale)?;
-        if let Some((_, demo)) = self.mochi.as_mut() {
+        if let Some((_, mount)) = &self.custom {
+            mount(&mut host);
+        } else if let Some((_, demo)) = self.mochi.as_mut() {
             let root = host.new_entity(|_| crate::mochi::Mochi::default());
             host.mount_root_view(&root);
             *demo = Some(root);
@@ -236,7 +251,11 @@ impl ApplicationHandler for DesktopGallery {
             return;
         }
         event_loop.set_control_flow(ControlFlow::Wait);
-        let attrs = if self.mochi.is_some() {
+        let attrs = if let Some((title, _)) = &self.custom {
+            Window::default_attributes()
+                .with_title(title)
+                .with_inner_size(LogicalSize::new(900., 640.))
+        } else if self.mochi.is_some() {
             Window::default_attributes()
                 .with_title("跳跳云朵岛 · Jian UI")
                 .with_min_inner_size(LogicalSize::new(830., 540.))

@@ -9,6 +9,7 @@ use jian_core::spatial::NodeBBox;
 use jian_core::startup::StartupReport;
 use jian_core::Runtime;
 use jian_ops_schema::document::PenDocument;
+use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
@@ -16,8 +17,6 @@ use std::time::Instant;
 use jian_action_surface::mcp::Drain as McpDrain;
 #[cfg(feature = "mcp")]
 use jian_action_surface::{ActionAuditLog, ActionSurface, BuildSalt};
-#[cfg(feature = "mcp")]
-use std::rc::Rc;
 
 /// Channel that delivers new `.op` schemas to a running host (`jian dev`).
 pub type ReloadRx = Receiver<PenDocument>;
@@ -80,6 +79,11 @@ pub struct DesktopHost {
     pub startup_report: StartupReport,
     pub pending_hidden_bboxes: Option<Vec<NodeBBox>>,
     pub launch_epoch: Instant,
+    pub desktop_diagnostics: Option<crate::diagnostics::DesktopDiagnostics>,
+    pub trust_policy: Option<Rc<crate::trust::HostTrustPolicy>>,
+    pub trusted_input: crate::trusted_input::TrustedInputManager,
+    pub(crate) desktop_effect_queue: Option<crate::services::effect_sink::DesktopEffectQueue>,
+    pub storage_session: Option<crate::storage_session::DesktopStorageSession>,
     pub pending_deeplinks: Option<
         std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::deeplink::JianUrl>>>,
     >,
@@ -117,13 +121,20 @@ impl DesktopHost {
         runtime.set_standalone_reduce_motion(crate::reduced_motion::system_reduced_motion());
         let confirm_overlay = crate::confirm_overlay::ConfirmOverlay::default();
         #[cfg(feature = "feedback")]
-        {
-            let feedback = std::rc::Rc::new(crate::services::DesktopFeedback::with_overlay(
+        if runtime.feedback.is_placeholder() && runtime.async_feedback.is_placeholder() {
+            let feedback = Rc::new(crate::services::DesktopFeedback::with_overlay(
                 confirm_overlay.clone(),
             ));
             runtime.feedback = feedback.clone();
             runtime.async_feedback = feedback;
         }
+        let desktop_effect_queue = if runtime.effect_sink.is_placeholder() {
+            let (sink, queue) = crate::services::DesktopEffectSink::new();
+            runtime.effect_sink = Rc::new(sink);
+            Some(queue)
+        } else {
+            None
+        };
         Self {
             runtime,
             confirm_overlay,
@@ -156,6 +167,11 @@ impl DesktopHost {
             startup_report: StartupReport::default(),
             pending_hidden_bboxes: None,
             launch_epoch: Instant::now(),
+            desktop_diagnostics: None,
+            trust_policy: None,
+            trusted_input: crate::trusted_input::TrustedInputManager::default(),
+            desktop_effect_queue,
+            storage_session: None,
             pending_deeplinks: None,
         }
     }
@@ -166,13 +182,20 @@ impl DesktopHost {
         runtime.set_standalone_reduce_motion(crate::reduced_motion::system_reduced_motion());
         let confirm_overlay = crate::confirm_overlay::ConfirmOverlay::default();
         #[cfg(feature = "feedback")]
-        {
-            let feedback = std::rc::Rc::new(crate::services::DesktopFeedback::with_overlay(
+        if runtime.feedback.is_placeholder() && runtime.async_feedback.is_placeholder() {
+            let feedback = Rc::new(crate::services::DesktopFeedback::with_overlay(
                 confirm_overlay.clone(),
             ));
             runtime.feedback = feedback.clone();
             runtime.async_feedback = feedback;
         }
+        let desktop_effect_queue = if runtime.effect_sink.is_placeholder() {
+            let (sink, queue) = crate::services::DesktopEffectSink::new();
+            runtime.effect_sink = Rc::new(sink);
+            Some(queue)
+        } else {
+            None
+        };
         Self {
             runtime,
             confirm_overlay,
@@ -202,6 +225,11 @@ impl DesktopHost {
             startup_report: StartupReport::default(),
             pending_hidden_bboxes: None,
             launch_epoch: Instant::now(),
+            desktop_diagnostics: None,
+            trust_policy: None,
+            trusted_input: crate::trusted_input::TrustedInputManager::default(),
+            desktop_effect_queue,
+            storage_session: None,
             pending_deeplinks: None,
         }
     }
@@ -252,9 +280,409 @@ impl DesktopHost {
         self
     }
 
+    pub fn desktop_effect_sink_installed(&self) -> bool {
+        self.desktop_effect_queue.is_some()
+    }
+
+    pub fn clear_pending_desktop_effects(&self) {
+        if let Some(queue) = self.desktop_effect_queue.as_ref() {
+            queue.borrow_mut().clear();
+        }
+    }
+
+    /// Dismiss overlay/effect state when closing the window or after a
+    /// successful document replacement; failures must call this only after
+    /// validation/commit.
+    pub fn dismiss_feedback_for_close(&mut self) {
+        self.confirm_overlay.cancel_active();
+        self.confirm_overlay.dismiss_alert();
+        self.clear_pending_desktop_effects();
+    }
+
+    /// Apply queued desktop focus/blur/dismiss requests on the main thread.
+    pub fn drain_desktop_effects(&mut self) -> bool {
+        let Some(queue) = self.desktop_effect_queue.clone() else {
+            return false;
+        };
+        let pending: Vec<jian_core::action::services::effect_sink::EffectRequest> =
+            queue.borrow_mut().drain(..).collect();
+        let mut changed = false;
+        for request in pending {
+            use jian_core::action::services::effect_sink::EffectRequest;
+            match request {
+                EffectRequest::FocusNode { node_id } => {
+                    let key = self
+                        .runtime
+                        .document
+                        .as_ref()
+                        .and_then(|document| document.tree.get(&node_id));
+                    if let Some(key) = key {
+                        let _ = self.runtime.focus_request(key);
+                        changed = true;
+                    } else {
+                        self.runtime
+                            .push_load_warning("focus: target node not found");
+                        changed = true;
+                    }
+                }
+                EffectRequest::BlurFocus => {
+                    let _ = self.runtime.focus_clear();
+                    changed = true;
+                }
+                EffectRequest::DismissKeyboard => {
+                    let mut handled = false;
+                    if let Some(request_id) = self.runtime.pending_variant_ime_request() {
+                        let _ = self.runtime.confirm_ime_cancel(request_id);
+                        handled = true;
+                    }
+                    if let Some(snapshot) = self.runtime.focused_ime_snapshot() {
+                        if self.runtime.cancel_ime_snapshot_locally(&snapshot) {
+                            handled = true;
+                        }
+                    }
+                    if !handled {
+                        self.runtime.push_load_warning(
+                            "dismiss_keyboard: desktop host has no software keyboard",
+                        );
+                    }
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            self.runtime.mark_dirty();
+        }
+        changed
+    }
+
     pub fn with_updater(mut self, updater: Box<dyn crate::updater::Updater>) -> Self {
         self.updater = Some(updater);
         self
+    }
+
+    /// Enable rate-limited, payload-safe consumption of runtime diagnostics
+    /// in the desktop event loop. Callers normally also enable action
+    /// reporting on the runtime (the shared CLI service assembly does both).
+    pub fn install_desktop_storage(
+        &mut self,
+        session: crate::storage_session::DesktopStorageSession,
+        snapshot: &crate::services::StorageSnapshot,
+    ) {
+        session.attach_runtime(&mut self.runtime);
+        crate::storage_session::DesktopStorageSession::seed_snapshot(&mut self.runtime, snapshot);
+        self.associate_storage_session(session);
+    }
+
+    pub fn desktop_storage_active(&self) -> bool {
+        self.storage_session
+            .as_ref()
+            .is_some_and(crate::storage_session::DesktopStorageSession::is_active)
+    }
+
+    pub fn associate_storage_session(
+        &mut self,
+        session: crate::storage_session::DesktopStorageSession,
+    ) {
+        if let (Some(policy), Some(backend)) = (&self.trust_policy, &session.backend) {
+            policy.track_storage(backend);
+        }
+        self.storage_session = Some(session);
+    }
+
+    pub fn install_storage_metadata(
+        &mut self,
+        session: crate::storage_session::DesktopStorageSession,
+    ) {
+        if self.storage_session.is_none() {
+            self.associate_storage_session(session);
+        }
+    }
+
+    /// Replace the document atomically while honoring desktop storage
+    /// lifecycle rules. Validation, document staging, and layout staging all
+    /// complete before any live document, state, service, overlay, or lock is
+    /// changed; failures keep the old document, data, and partition usable.
+    ///
+    /// Same-id reloads reuse the backend/lock and queue an asynchronous FIFO
+    /// boundary resync. Changed ids are rejected. Revocation closes the
+    /// backend and releases the lock. Grant/regrant opens, seeds, and stages
+    /// layout before committing.
+    pub fn replace_document_with_desktop_storage(
+        &mut self,
+        schema: jian_ops_schema::document::PenDocument,
+    ) -> Result<(), String> {
+        use jian_ops_schema::app::Capability as SchemaCapability;
+        let declared = schema
+            .app
+            .as_ref()
+            .and_then(|app| app.capabilities.as_ref())
+            .is_some_and(|caps| caps.contains(&SchemaCapability::Storage));
+        let app_id = schema
+            .app
+            .as_ref()
+            .map(|app| app.id.trim().to_owned())
+            .unwrap_or_default();
+        let trust_warning = self.trust_denied_warning(&schema);
+        let storage_trust_denied = declared
+            && !app_id.is_empty()
+            && self.trust_policy.as_ref().is_some_and(|policy| {
+                !policy.authorizes(jian_core::capability::Capability::Storage)
+            });
+        let Some(session) = self.storage_session.as_ref() else {
+            self.runtime
+                .replace_document_and_relayout(schema)
+                .map_err(|error| format!("{error:?}"))?;
+            if let Some(warning) = trust_warning.as_deref() {
+                self.runtime.push_load_warning(warning);
+            }
+            self.invalidate_trusted_input();
+            self.runtime.rebuild_spatial();
+            return Ok(());
+        };
+
+        if declared && !app_id.is_empty() && !storage_trust_denied {
+            if !session.app_id.is_empty() && app_id != session.app_id {
+                return Err(format!(
+                    "storage app.id changed from `{}` to `{}`; restart the document to use a different storage partition",
+                    session.app_id, app_id
+                ));
+            }
+            if session.is_active() {
+                self.runtime
+                    .replace_document_and_relayout(schema)
+                    .map_err(|error| format!("{error:?}"))?;
+                if let Some(warning) = trust_warning.as_deref() {
+                    self.runtime.push_load_warning(warning);
+                }
+                self.invalidate_trusted_input();
+                self.runtime.set_full_storage_mirror(true);
+                self.runtime.rebuild_spatial();
+                self.runtime.request_storage_resync();
+                return Ok(());
+            }
+            match session.reopen(&app_id) {
+                Ok((new_session, snapshot)) => {
+                    let prev_entries = self.runtime.state.storage_snapshot();
+                    let prev_mirror = self.runtime.state.full_storage_mirror();
+                    let prev_storage = self.runtime.storage.clone();
+                    self.runtime.state.replace_storage(&snapshot.entries);
+                    self.runtime
+                        .state
+                        .storage_cache
+                        .replace_all(&snapshot.entries);
+                    self.runtime.set_full_storage_mirror(true);
+                    match self.runtime.replace_document_and_relayout(schema) {
+                        Ok(()) => {
+                            new_session.attach_runtime(&mut self.runtime);
+                            crate::storage_session::DesktopStorageSession::seed_snapshot(
+                                &mut self.runtime,
+                                &snapshot,
+                            );
+                            self.runtime.set_full_storage_mirror(true);
+                            self.associate_storage_session(new_session);
+                            if let Some(warning) = trust_warning.as_deref() {
+                                self.runtime.push_load_warning(warning);
+                            }
+                            self.invalidate_trusted_input();
+                            self.runtime.rebuild_spatial();
+                            self.runtime.request_storage_resync();
+                            Ok(())
+                        }
+                        Err(error) => {
+                            self.runtime.state.replace_storage(&prev_entries);
+                            if prev_entries.is_empty() {
+                                self.runtime.state.storage_cache.purge();
+                            }
+                            self.runtime.set_full_storage_mirror(prev_mirror);
+                            self.runtime.storage = prev_storage;
+                            if let Some(backend) = new_session.backend.as_ref() {
+                                backend.close();
+                            }
+                            Err(format!("{error:?}"))
+                        }
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    self.runtime
+                        .replace_document_and_relayout(schema)
+                        .map_err(|error| format!("{error:?}"))?;
+                    self.runtime
+                        .state
+                        .replace_storage(&std::collections::BTreeMap::new());
+                    self.runtime.state.storage_cache.purge();
+                    self.runtime.storage =
+                        Rc::new(crate::services::UnavailableStorage::new(message.clone()));
+                    self.runtime.set_full_storage_mirror(false);
+                    if let Some(session) = self.storage_session.as_mut() {
+                        session.backend = None;
+                        session.app_id.clear();
+                    }
+                    if let Some(warning) = trust_warning.as_deref() {
+                        self.runtime.push_load_warning(warning);
+                    }
+                    self.invalidate_trusted_input();
+                    self.runtime.rebuild_spatial();
+                    self.runtime
+                        .push_load_warning(format!("storage unavailable: {message}"));
+                    eprintln!("jian: storage unavailable: {message}");
+                    Ok(())
+                }
+            }
+        } else {
+            let missing_id = declared && app_id.is_empty();
+            let storage_denied = storage_trust_denied;
+            let preclear = missing_id || storage_denied;
+            let prev_entries = self.runtime.state.storage_snapshot();
+            let prev_mirror = self.runtime.state.full_storage_mirror();
+            let prev_storage = self.runtime.storage.clone();
+            if preclear {
+                self.runtime
+                    .state
+                    .replace_storage(&std::collections::BTreeMap::new());
+                self.runtime.state.storage_cache.purge();
+                self.runtime.set_full_storage_mirror(false);
+            }
+            match self.runtime.replace_document_and_relayout(schema) {
+                Ok(()) => {
+                    self.runtime
+                        .state
+                        .replace_storage(&std::collections::BTreeMap::new());
+                    self.runtime.state.storage_cache.purge();
+                    self.runtime.storage = Rc::new(jian_core::action::services::NullStorageBackend);
+                    self.runtime.set_full_storage_mirror(false);
+                    if let Some(session) = self.storage_session.as_mut() {
+                        if let Some(backend) = session.backend.take() {
+                            backend.close();
+                        }
+                        session.app_id.clear();
+                    }
+                    if let Some(warning) = trust_warning.as_deref() {
+                        self.runtime.push_load_warning(warning);
+                    }
+                    if missing_id {
+                        self.runtime.push_load_warning(
+                            "storage disabled: storage requires a non-empty app.id",
+                        );
+                    }
+                    self.invalidate_trusted_input();
+                    self.runtime.rebuild_spatial();
+                    Ok(())
+                }
+                Err(error) => {
+                    if preclear {
+                        self.runtime.state.replace_storage(&prev_entries);
+                        self.runtime.set_full_storage_mirror(prev_mirror);
+                        self.runtime.storage = prev_storage;
+                    }
+                    Err(format!("{error:?}"))
+                }
+            }
+        }
+    }
+
+    /// Public reload helper used by tests and hosts that do not own a window
+    /// size; the atomic reload installs layout and spatial at the current
+    /// runtime viewport.
+    pub fn reload_document(
+        &mut self,
+        schema: jian_ops_schema::document::PenDocument,
+    ) -> Result<(), String> {
+        self.replace_document_with_desktop_storage(schema)
+    }
+
+    pub fn with_desktop_diagnostics(mut self) -> Self {
+        self.desktop_diagnostics = Some(crate::diagnostics::DesktopDiagnostics::new());
+        self
+    }
+
+    pub fn desktop_diagnostics_enabled(&self) -> bool {
+        self.desktop_diagnostics.is_some()
+    }
+
+    /// Drain pending runtime diagnostics for host display.
+    pub fn drain_desktop_diagnostics(&mut self, now_ms: u64) -> Vec<String> {
+        let Some(state) = self.desktop_diagnostics.as_mut() else {
+            return Vec::new();
+        };
+        state.drain(&mut self.runtime, now_ms)
+    }
+
+    /// Install the host trust allowlist and compose it with the runtime's
+    /// document-declared capability gate.
+    pub fn set_trust_policy(&mut self, policy: Rc<crate::trust::HostTrustPolicy>) {
+        if let Some(backend) = self
+            .storage_session
+            .as_ref()
+            .and_then(|s| s.backend.as_ref())
+        {
+            policy.track_storage(backend);
+        }
+        let trust: Rc<dyn jian_core::capability::CapabilityTrust> = policy.clone();
+        self.runtime.set_capability_trust(trust);
+        self.trust_policy = Some(policy);
+    }
+
+    pub fn trust_policy(&self) -> Option<Rc<crate::trust::HostTrustPolicy>> {
+        self.trust_policy.clone()
+    }
+
+    /// Explicit host/user grant for capabilities; subsequent reloads keep
+    /// these authorized without implicitly granting anything else.
+    pub fn authorize_capabilities(
+        &self,
+        capabilities: impl IntoIterator<Item = jian_core::capability::Capability>,
+    ) {
+        if let Some(policy) = self.trust_policy.as_ref() {
+            policy.authorize(capabilities);
+        }
+    }
+
+    /// Human-readable warning for capabilities declared by a reloaded
+    /// document but denied by the host trust policy.
+    pub fn trust_denied_warning(
+        &self,
+        schema: &jian_ops_schema::document::PenDocument,
+    ) -> Option<String> {
+        let policy = self.trust_policy.as_ref()?;
+        let denied = policy.denied_for_schema(schema);
+        if denied.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = denied
+            .iter()
+            .map(|capability| crate::trust::capability_name(*capability))
+            .collect();
+        Some(format!(
+            "host trust policy denied capabilities: {}",
+            names.join(", ")
+        ))
+    }
+
+    /// Shared trusted-input grant manager used by the run loop and desktop
+    /// clipboard/open-url services.
+    pub fn trusted_input(&self) -> crate::trusted_input::TrustedInputManager {
+        self.trusted_input.clone()
+    }
+
+    /// Certify a meaningful native input point and arm one fresh activation
+    /// grant for the next synchronous action chain.
+    pub fn certify_user_input(
+        &mut self,
+        kind: crate::trusted_input::TrustedInputKind,
+        now_ms: u64,
+    ) {
+        self.runtime.note_time(now_ms);
+        let generation = self.runtime.document_generation();
+        let id = self.trusted_input.issue_for_input(kind, generation, now_ms);
+        self.runtime.set_activation(Some(id));
+    }
+
+    /// Drop any unused interaction grant and pending runtime activation.
+    pub fn invalidate_trusted_input(&mut self) {
+        self.trusted_input.invalidate_all();
+        self.runtime.set_activation(None);
     }
 
     /// Open a `.op` file from disk, replacing the active document while
@@ -264,33 +692,22 @@ impl DesktopHost {
         path: impl AsRef<std::path::Path>,
     ) -> Result<std::path::PathBuf, String> {
         let path = path.as_ref();
+        if let Some(session) = &self.storage_session {
+            let source = path
+                .canonicalize()
+                .map_err(|error| format!("resolve source: {error}"))?;
+            if source != session.source {
+                return Err("open the new source in a separate desktop session".into());
+            }
+        }
         let src =
             std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
         let schema = jian_ops_schema::load_str(&src)
             .map_err(|e| format!("parse {}: {}", path.display(), e))?
             .value;
 
-        let prev_schema = self.runtime.document.as_ref().map(|d| d.schema.clone());
-        let viewport = self.runtime.viewport.size;
-        let viewport_pair = (viewport.width, viewport.height);
-
-        self.runtime
-            .replace_document(schema)
-            .map_err(|e| format!("apply {}: {:?}", path.display(), e))?;
-        if let Err(e) = self.runtime.build_layout(viewport_pair) {
-            match prev_schema {
-                Some(prev) => {
-                    let _ = self.runtime.replace_document(prev);
-                    let _ = self.runtime.build_layout(viewport_pair);
-                    self.runtime.rebuild_spatial();
-                }
-                None => {
-                    self.runtime.document = None;
-                }
-            }
-            return Err(format!("layout {}: {:?}", path.display(), e));
-        }
-        self.runtime.rebuild_spatial();
+        self.replace_document_with_desktop_storage(schema)?;
+        self.dismiss_feedback_for_close();
         Ok(path.to_path_buf())
     }
 

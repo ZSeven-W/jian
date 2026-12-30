@@ -3,8 +3,14 @@
 pub use crate::texture3d::{Texture3d, Wrap3d};
 use crate::{Color, Point2D, Rect};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, Vec4};
+mod bounds;
 mod dual;
+mod optics;
+pub use optics::SurfaceOptics;
 mod fibers;
+mod loft;
+mod radiance;
+pub use radiance::RadianceViews;
 mod shadow;
 pub use shadow::stable_shadow_volume;
 mod skin;
@@ -139,6 +145,7 @@ type GpuPose = (Arc<[VertexWeights]>, Arc<[Mat4]>);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh3d {
     gpu_pose: Option<GpuPose>,
+    bounds: (Vec3, Vec3),
     positions: Arc<[[f32; 3]]>,
     indices: Arc<[u32]>,
     uvs: Option<Arc<[[f32; 2]]>>,
@@ -146,9 +153,15 @@ pub struct Mesh3d {
     texture: Option<Texture3d>,
     finish: Option<Finish3d>,
     reflectance: Reflectance3d,
+    diffusion: f32,
+    optics: SurfaceOptics,
+    radiance_gain: bool,
     occlusion: Option<Arc<[f32]>>,
     colors: Option<Arc<[[u8; 4]]>>,
+    has_strands: bool,
+    alpha_core: bool,
     radiance: Option<Arc<[[u8; 4]]>>,
+    views: Option<RadianceViews>,
 }
 
 impl Mesh3d {
@@ -166,6 +179,7 @@ impl Mesh3d {
         }
         Ok(Self {
             gpu_pose: None,
+            bounds: bounds::local(&positions),
             positions: positions.into(),
             indices: indices.into(),
             uvs: None,
@@ -173,10 +187,41 @@ impl Mesh3d {
             texture: None,
             finish: None,
             reflectance: Reflectance3d::default(),
+            diffusion: 0.,
+            optics: SurfaceOptics::default(),
+            radiance_gain: false,
             occlusion: None,
             colors: None,
+            has_strands: false,
+            alpha_core: false,
             radiance: None,
+            views: None,
         })
+    }
+
+    /// Blend a broad, softly scattering dielectric response into studio
+    /// lighting. Zero keeps the original opaque material response.
+    pub fn with_diffusion(mut self, value: f32) -> Result<Self, &'static str> {
+        if !(0.0..=1.).contains(&value) {
+            return Err("diffusion must lie in 0..1");
+        }
+        self.diffusion = value;
+        Ok(self)
+    }
+
+    pub fn diffusion(&self) -> f32 {
+        self.diffusion
+    }
+
+    /// Interpret the optional radiance ring as relative display-space
+    /// gain (128 is unity). The underlying material remains fully lit.
+    pub fn with_radiance_gain(mut self, enabled: bool) -> Self {
+        self.radiance_gain = enabled;
+        self
+    }
+
+    pub fn radiance_gain(&self) -> bool {
+        self.radiance_gain
     }
 
     pub fn reflectance(&self) -> Reflectance3d {
@@ -254,6 +299,11 @@ impl Mesh3d {
     pub fn joints(&self) -> Option<(&[VertexWeights], &[Mat4])> {
         self.gpu_pose.as_ref().map(|(b, p)| (&**b, &**p))
     }
+    /// Local center and half-extents, before any GPU skinning.
+    pub fn local_bounds(&self) -> (Vec3, Vec3) {
+        self.bounds
+    }
+
     pub fn positions(&self) -> &[[f32; 3]] {
         &self.positions
     }
@@ -308,6 +358,7 @@ impl Mesh3d {
         if samples.len() != self.positions.len() {
             return Err("expected one radiance sample per vertex");
         }
+        self.views = None;
         self.radiance = Some(samples.into());
         Ok(self)
     }
@@ -325,8 +376,14 @@ impl Mesh3d {
         if colors.len() != self.positions.len() {
             return Err("expected one color per vertex");
         }
+        self.has_strands = colors.iter().any(|c| c[3] != 0);
         self.colors = Some(colors.into());
         Ok(self)
+    }
+    /// Cached when authoring the immutable tint stream, so a viewport
+    /// never has to walk all vertices to decide its sampling density.
+    pub fn has_strands(&self) -> bool {
+        self.has_strands
     }
     pub fn colors(&self) -> Option<&[[u8; 4]]> {
         self.colors.as_deref()
@@ -368,6 +425,7 @@ impl Mesh3d {
         {
             return Err("invalid deformed positions");
         }
+        self.bounds = bounds::local(&positions);
         self.positions = positions.into();
         Ok(self)
     }
@@ -403,6 +461,9 @@ impl Mesh3d {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Object3d {
     pub id: u64,
+    /// Transparent fragments of the same layer share a sort depth.
+    /// Draw order within the group follows scene order. Opaque meshes ignore it.
+    pub blend_group: Option<u64>,
     pub mesh: Mesh3d,
     pub transform: Mat4,
     /// RGB albedo. Alpha is ignored. Hide objects by removing them from the scene.
@@ -413,6 +474,7 @@ impl Object3d {
     pub fn new(id: u64, mesh: Mesh3d, transform: Mat4, color: Color) -> Self {
         Self {
             id,
+            blend_group: None,
             mesh,
             transform,
             color,
@@ -453,6 +515,9 @@ pub struct Scene3d {
     pub ambient: f32,
     /// Use a broad key and two soft edge lights on PBR surfaces.
     pub softbox: bool,
+    /// Preview geometry with neutral diffuse lighting, independent of the paint.
+    /// Mesh opacity, cut-out coverage, skinning and ambient occlusion remain active.
+    pub clay: bool,
     /// Optional fixed directional-light shadow volume (world center, half width).
     /// Opaque meshes cast shadows. Cutout meshes receive them but do not cast.
     pub shadow: Option<(Vec3, f32)>,
@@ -468,6 +533,7 @@ impl Default for Scene3d {
             light_direction: Vec3::new(-0.45, 1., 0.6),
             ambient: 0.52,
             softbox: false,
+            clay: false,
             shadow: None,
             fog: None,
             objects: Vec::new(),
@@ -505,15 +571,19 @@ impl Scene3d {
             // Picking happens on demand. Preserve rest geometry for the render
             // cache while testing the exact pose drawn by the vertex shader.
             let posed;
-            let positions = if let Some((weights, palette)) = object.mesh.joints() {
+            let mesh = if let Some((weights, palette)) = object.mesh.joints() {
                 let Ok(p) = object.mesh.skinned(weights, palette) else {
                     continue;
                 };
                 posed = p;
-                posed.positions()
+                &posed
             } else {
-                object.mesh.positions()
+                &object.mesh
             };
+            if !bounds::intersects(mesh.local_bounds(), object.transform, start, ray, closest) {
+                continue;
+            }
+            let positions = mesh.positions();
             let vertex = |i: u32| {
                 object
                     .transform
@@ -565,6 +635,39 @@ impl Scene3d {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_diffusion_is_bounded_and_uses_shared_geometry() {
+        let base = Mesh3d::cube();
+        assert_eq!(base.diffusion(), 0.);
+        let soft = base.clone().with_diffusion(0.93).unwrap();
+        assert_eq!(soft.diffusion(), 0.93);
+        assert_eq!(soft.positions().as_ptr(), base.positions().as_ptr());
+        for x in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            assert!(base.clone().with_diffusion(x).is_err());
+        }
+    }
+
+    #[test]
+    fn strand_flag_tracks_replacement_and_radiance() {
+        let base = Mesh3d::cube();
+        let n = base.positions().len();
+        assert!(!base.has_strands());
+        let mut tint = vec![[120, 90, 70, 0]; n];
+        tint[n - 1][3] = 255;
+        let m = base
+            .with_colors(tint)
+            .unwrap()
+            .with_radiance(vec![[0; 4]; n])
+            .unwrap();
+        assert!(m.has_strands());
+        assert!(!m
+            .clone()
+            .with_colors(vec![[0; 4]; n])
+            .unwrap()
+            .has_strands());
+        assert!(m.has_strands());
+    }
 
     #[test]
     fn calibrated_radiance_keeps_geometry_and_base_colors_intact() {

@@ -12,13 +12,10 @@ use crate::action::services::effect_sink::{EffectOutcome, EffectRequest};
 use async_trait::async_trait;
 use serde_json::Value;
 
-fn warn_stub(ctx: &ActionContext, name: &str, body: &Value) {
+fn warn_stub(ctx: &ActionContext, name: &str) {
     ctx.warn(crate::expression::Diagnostic {
         kind: crate::expression::DiagKind::RuntimeWarning,
-        message: format!(
-            "{}: no adapter installed; stub invoked with body={}",
-            name, body
-        ),
+        message: format!("{}: no adapter installed", name),
         span: crate::expression::Span::zero(),
     });
 }
@@ -49,15 +46,16 @@ impl ActionImpl for Stub {
             let ectx = EffectRequestContext {
                 handler: ctx.handler.clone(),
                 node_id: ctx.node_id.clone(),
-                activation: ctx.activation,
+                activation: ctx.effective_activation(),
+                document_generation: ctx.document_generation,
                 at_ms: ctx.now_ms(),
             };
             match ctx.effect_sink.request(&ectx, &request) {
                 EffectOutcome::Accepted | EffectOutcome::AcceptedWithCompletion(_) => return Ok(()),
-                EffectOutcome::Rejected(detail) => {
+                EffectOutcome::Rejected(_detail) => {
                     ctx.warn(crate::expression::Diagnostic {
                         kind: crate::expression::DiagKind::RuntimeWarning,
-                        message: format!("{}: {detail}", self.name_),
+                        message: format!("{}: host rejected effect", self.name_),
                         span: crate::expression::Span::zero(),
                     });
                     return Ok(());
@@ -65,7 +63,7 @@ impl ActionImpl for Stub {
                 EffectOutcome::Unsupported => {}
             }
         }
-        warn_stub(ctx, self.name_, &self.body);
+        warn_stub(ctx, self.name_);
         Ok(())
     }
 }

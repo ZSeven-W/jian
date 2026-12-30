@@ -49,6 +49,7 @@ impl ActionChain {
                 // list.
                 if let Some(policy) = &ctx.policy {
                     if let Err(error) = policy.check(act.name()) {
+                        ctx.observer.policy_rejected(act.name(), ctx);
                         ctx.warn(crate::expression::Diagnostic {
                             kind: crate::expression::DiagKind::RuntimeWarning,
                             message: error.to_string(),

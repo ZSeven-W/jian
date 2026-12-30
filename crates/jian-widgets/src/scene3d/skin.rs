@@ -70,6 +70,7 @@ impl Mesh3d {
     pub fn in_pose_of(&self, posed: &Self) -> Self {
         Self {
             gpu_pose: None,
+            bounds: posed.bounds,
             positions: posed.positions.clone(),
             normals: posed.normals.clone(),
             ..self.clone()
@@ -138,6 +139,7 @@ impl Mesh3d {
         }
         Ok(Self {
             gpu_pose: None,
+            bounds: super::bounds::local(&positions),
             positions,
             normals,
             ..self.clone()

@@ -4,7 +4,6 @@ options:
   bundleIdPrefix: dev.jian
   deploymentTarget:
     iOS: "15.0"
-  xcodeVersion: "26.4"
 
 settings:
   base:

@@ -77,6 +77,10 @@ pub struct FontFaceInfo {
 }
 
 /// Pure-Rust font database and fallback resolver.
+///
+/// Clones reuse the discovered platform catalog and copy the local registration
+/// state. Registering a face on a clone does not affect the original.
+#[derive(Clone)]
 pub struct FontSystem {
     context: FontContext,
     system_fonts_enabled: bool,

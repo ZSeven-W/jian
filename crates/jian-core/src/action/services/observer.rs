@@ -12,6 +12,10 @@ pub trait ActionObserver {
         context: &ActionContext,
         result: &ActionResult,
     );
+
+    /// Called when the action policy rejects an action before execution.
+    /// Default no-op so existing observers keep their exact behavior.
+    fn policy_rejected(&self, _action: &'static str, _context: &ActionContext) {}
 }
 
 pub struct NullActionObserver;

@@ -19,6 +19,11 @@ pub enum SceneOp {
 
     // Tier-1 primitives
     SdfQuad(SdfQuadPrimitive),
+    /// Contiguous solid primitives sharing paint and drawing state.
+    SolidRects {
+        items: std::sync::Arc<[(jian_widgets::Rect, f32)]>,
+        color: Color4,
+    },
     AnalyticShadow(ShadowPrimitive),
     AtlasSprite(AtlasSpritePrimitive),
     ImageQuad(ImageQuadPrimitive),

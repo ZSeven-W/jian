@@ -58,6 +58,23 @@ pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLa
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FragmentMode {
+    Color,
+    Clay,
+    Optical,
+}
+
+impl FragmentMode {
+    pub(super) fn for_scene(clay: bool) -> Self {
+        if clay {
+            Self::Clay
+        } else {
+            Self::Color
+        }
+    }
+}
+
 pub(super) fn create_pipeline(
     device: &wgpu::Device,
     samples: u32,
@@ -65,10 +82,12 @@ pub(super) fn create_pipeline(
     blend: bool,
     opaque: bool,
     rig: bool,
+    mode: FragmentMode,
 ) -> wgpu::RenderPipeline {
     // Pack occlusion with the normal to keep locations 14 and 15 for skinning.
-    const VERTEX: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x4,13 => Unorm8x4,8 => Unorm8x4];
-    const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,10=>Float32,11=>Float32x4,12=>Float32x2];
+    const VERTEX: &[wgpu::VertexAttribute] =
+        &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x4,13 => Unorm8x4];
+    const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x3];
     const RIG: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![14=>Uint8x4,15=>Float32x4];
     let depth = layout.is_none();
     let mut buffers = vec![
@@ -83,6 +102,17 @@ pub(super) fn create_pipeline(
             attributes: INSTANCE,
         },
     ];
+    if !depth {
+        const FIRST: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![8 => Unorm8x4];
+        const SECOND: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![10 => Unorm8x4];
+        for attributes in [FIRST, SECOND] {
+            buffers.push(wgpu::VertexBufferLayout {
+                array_stride: 4,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes,
+            });
+        }
+    }
     if rig {
         buffers.push(wgpu::VertexBufferLayout {
             array_stride: 20,
@@ -100,6 +130,19 @@ pub(super) fn create_pipeline(
         label: Some("jian-3d-shader"),
         source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/viewport3d.wgsl").into()),
     });
+    // Keep shader expression budgets independent. Each surface mode
+    // uses the exact same projection, rig, depth pass and bindings.
+    let fragment = match mode {
+        FragmentMode::Clay => Some(("jian-3d-clay", include_str!("../shaders/clay3d.wgsl"))),
+        FragmentMode::Optical => Some(("jian-3d-optics", include_str!("../shaders/optics3d.wgsl"))),
+        FragmentMode::Color => None,
+    }
+    .map(|(label, code)| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(code.into()),
+        })
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("jian-3d-pipeline"),
         layout,
@@ -110,7 +153,7 @@ pub(super) fn create_pipeline(
             buffers: &buffers,
         },
         fragment: (!depth).then_some(wgpu::FragmentState {
-            module: &shader,
+            module: fragment.as_ref().unwrap_or(&shader),
             entry_point: Some("fs_main"),
             // Specialize away discard on opaque draws. Alpha-tested or blended
             // textures still use the full shader.
@@ -143,4 +186,59 @@ pub(super) fn create_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+// Lazy per-mode color pipelines. Both modes use a single depth pipeline
+// so cached shadow bind groups remain compatible between viewport toggles.
+#[derive(Default)]
+pub(super) struct SurfacePipelines {
+    pub(super) optical: OpticalPipelines,
+    pub(super) opaque_pipe: Option<wgpu::RenderPipeline>,
+    pub(super) pipeline: Option<wgpu::RenderPipeline>,
+    pub(super) rig: Option<super::skin::Pipelines>,
+    pub(super) blend_pipeline: Option<wgpu::RenderPipeline>,
+}
+
+/// Created only when at least one instance selects a specialty finish.
+/// Keep ordinary and skinned layouts separate for each depth-write mode.
+#[derive(Default)]
+pub(super) struct OpticalPipelines {
+    variants: [[Option<wgpu::RenderPipeline>; 2]; 2],
+}
+
+impl OpticalPipelines {
+    pub(super) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        samples: u32,
+        layout: &wgpu::PipelineLayout,
+        rig: Option<&super::skin::Pipelines>,
+        batches: &[super::Batch],
+    ) {
+        for batch in batches.iter().filter(|batch| batch.optical) {
+            let skin = batch.pose.is_some();
+            self.variants[usize::from(skin)][usize::from(batch.blend)].get_or_insert_with(|| {
+                let active = if skin {
+                    &rig.expect("active rig").layout
+                } else {
+                    layout
+                };
+                create_pipeline(
+                    device,
+                    samples,
+                    Some(active),
+                    batch.blend,
+                    false,
+                    skin,
+                    FragmentMode::Optical,
+                )
+            });
+        }
+    }
+
+    pub(super) fn get(&self, skin: bool, blend: bool) -> &wgpu::RenderPipeline {
+        self.variants[usize::from(skin)][usize::from(blend)]
+            .as_ref()
+            .expect("optics prepared")
+    }
 }

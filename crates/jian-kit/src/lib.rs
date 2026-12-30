@@ -17,7 +17,7 @@
 //! 22. [`ScrollArea`]  23. [`Markdown`]  24. [`CanvasSurface`]  25. [`TimelineView`]
 //!
 //! # Additional Atomic Primitives & Painter Bridge
-//! - [`Switch`], [`Checkbox`], [`RadioGroup`], [`Slider`], [`SegmentedControl`],
+//! - [`Switch`], [`Checkbox`], [`RadioGroup`], [`Slider`], [`Stepper`], [`SegmentedControl`],
 //!   [`Badge`], [`Toolbar`], [`StatusBar`], [`Avatar`], [`Progress`], [`Separator`]
 //! - [`paint_element_into`], [`paint_element_with_app`], [`paint_view_into`]
 
@@ -32,8 +32,12 @@ pub mod navigation;
 pub mod overlays;
 pub mod paint_bridge;
 pub mod pickers;
+mod segmented_control;
+pub mod stepper;
 pub mod text_inputs;
 pub mod theme;
+#[cfg(feature = "design-tokens")]
+pub mod tokens;
 pub mod virtualized;
 
 pub use canvas_and_timeline::{
@@ -61,6 +65,7 @@ pub use paint_bridge::{
     paint_element_into, paint_element_with_app, paint_view_into, PaintBridgeOutput,
 };
 pub use pickers::{ColorPicker, ColorPickerState, Combobox, Select, SelectOption, SelectState};
+pub use stepper::Stepper;
 pub use text_inputs::{Input, InputState, ScrubInput, ScrubInputState, TextArea, TextAreaState};
 pub use theme::{
     Density, Theme, ThemeMode, DESKTOP_HANDLE_RADIUS_PX, TOUCH_HANDLE_RADIUS_PX,
@@ -83,9 +88,9 @@ pub mod prelude {
         RadioOption, SafeAreaView, ScrollArea, ScrollAreaState, ScrubInput, ScrubInputState,
         SegmentItem, SegmentedControl, Select, SelectOption, SelectState, Separator,
         SeparatorOrientation, Sheet, SheetSide, Slider, SliderState, SplitAxis, SplitPane,
-        SplitPaneState, StatusBar, Switch, TabItem, Tabs, TabsState, TextArea, TextAreaState,
-        Theme, ThemeMode, TimelineState, TimelineTrack, TimelineView, Toast, ToastKind, ToastStack,
-        ToastStackState, Toolbar, Tooltip, TreeNode, VScroll, VirtualList, VirtualListState,
-        VirtualTree, VirtualTreeState,
+        SplitPaneState, StatusBar, Stepper, Switch, TabItem, Tabs, TabsState, TextArea,
+        TextAreaState, Theme, ThemeMode, TimelineState, TimelineTrack, TimelineView, Toast,
+        ToastKind, ToastStack, ToastStackState, Toolbar, Tooltip, TreeNode, VScroll, VirtualList,
+        VirtualListState, VirtualTree, VirtualTreeState,
     };
 }

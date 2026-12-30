@@ -125,12 +125,16 @@ impl ActionImpl for OpenUrl {
             ctx.warn(w);
         }
         let url = v.as_str().unwrap_or("");
+        crate::action::services::validate_open_url(url).map_err(|error| {
+            ActionError::Custom(format!("open_url: invalid url ({})", error.code()))
+        })?;
         // R3: the host sink owns the effect; the legacy platform service
         // stays the fallback for runtimes without a sink.
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::OpenUrl {
@@ -141,21 +145,23 @@ impl ActionImpl for OpenUrl {
             EffectOutcome::Rejected(detail) => {
                 ctx.warn(crate::expression::Diagnostic {
                     kind: crate::expression::DiagKind::RuntimeWarning,
-                    message: format!("open_url: {detail}"),
+                    message: format!("open_url: host rejected: {detail}"),
                     span: crate::expression::Span::zero(),
                 });
                 return Ok(());
             }
             EffectOutcome::Unsupported => {}
         }
-        if let Err(error) = ctx.platform.open_url(url) {
-            ctx.warn(crate::expression::Diagnostic {
-                kind: crate::expression::DiagKind::RuntimeWarning,
-                message: format!("open_url: {error}"),
-                span: crate::expression::Span::zero(),
-            });
+        use crate::action::services::OpenUrlOutcome;
+        match ctx.platform.request_open_url(&ectx, url) {
+            OpenUrlOutcome::Accepted => Ok(()),
+            OpenUrlOutcome::Rejected => Err(ActionError::Custom("open_url: host rejected".into())),
+            OpenUrlOutcome::Cancelled => Err(ActionError::Aborted),
+            OpenUrlOutcome::Unavailable => Err(ActionError::Custom("open_url: unavailable".into())),
+            OpenUrlOutcome::Failed => {
+                Err(ActionError::Custom("open_url: system open failed".into()))
+            }
         }
-        Ok(())
     }
 }
 

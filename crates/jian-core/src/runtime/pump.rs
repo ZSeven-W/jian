@@ -24,6 +24,11 @@ impl Runtime {
         self.now_ms
     }
 
+    /// Monotonic document generation bumped on every document replacement.
+    pub fn document_generation(&self) -> u64 {
+        self.document_generation
+    }
+
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
     }
@@ -78,6 +83,64 @@ impl Runtime {
         self.dirty = false;
     }
 
+    /// Install a thread-safe callback fired when a background task wakes.
+    /// Hosts (for example the desktop event loop) use it to schedule a pump
+    /// without input; leaving it unset preserves core poll-on-demand behavior.
+    pub fn set_wake_notifier(&mut self, notifier: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        self.task_queue.set_wake_notifier(notifier);
+    }
+
+    /// Compose a host trust policy with the current capability gate and keep
+    /// it across subsequent document replacements.
+    pub fn set_capability_trust(&mut self, trust: Rc<dyn crate::capability::CapabilityTrust>) {
+        self.capability_trust = Some(trust.clone());
+        let base: Rc<dyn crate::capability::CapabilityGate> = self.capabilities.clone();
+        self.capabilities = Rc::new(crate::capability::TrustedCapabilityGate::new(base, trust));
+    }
+
+    /// Opt into full storage mirroring for ordinary (non-responsive) docs.
+    /// Desktop hosts with a durable backend enable this; other hosts keep the
+    /// legacy behavior unless they opt in.
+    pub fn set_full_storage_mirror(&mut self, enabled: bool) {
+        self.state.set_full_storage_mirror(enabled);
+    }
+
+    /// Queue an asynchronous storage resync against the current backend.
+    /// FIFO backend ordering makes the read a boundary after accepted writes;
+    /// canceled queued writes are skipped before commit, and the snapshot
+    /// updates the mirror/cache without blocking the UI thread.
+    pub fn request_storage_resync(&mut self) {
+        let backend = self.storage.clone();
+        let state = self.state.clone();
+        self.task_queue.spawn_future(
+            async move {
+                let mut warnings = Vec::new();
+                match crate::action::services::storage::read_all_entries(backend.as_ref(), &state)
+                    .await
+                {
+                    Ok(entries) => {
+                        if state.storage_mirror_enabled() {
+                            state.replace_storage(&entries);
+                        } else {
+                            state.storage_cache.replace_all(&entries);
+                        }
+                    }
+                    Err(_) => warnings.push(crate::expression::Diagnostic {
+                        kind: crate::expression::DiagKind::RuntimeWarning,
+                        message: "storage read failed during resync".into(),
+                        span: crate::expression::Span::zero(),
+                    }),
+                }
+                crate::action::ExecOutcome {
+                    result: Ok(()),
+                    warnings,
+                }
+            },
+            self.document_generation,
+            Some("storage:resync".to_owned()),
+        );
+    }
+
     pub fn debug_action_task_count(&self) -> usize {
         self.task_queue.len()
     }
@@ -93,6 +156,14 @@ impl Runtime {
     pub fn pump(&mut self, now_ms: u64) -> FrameDirective {
         self.note_time(now_ms);
         self.task_clock.advance_to(self.now_ms);
+        if self.storage.is_closed() {
+            self.storage = Rc::new(crate::action::services::NullStorageBackend);
+            self.state.replace_storage(&Default::default());
+            self.state.storage_cache.purge();
+            self.set_full_storage_mirror(false);
+            self.scheduler.flush();
+            self.mark_dirty();
+        }
         self.dispatch_image_requests();
         for (key, generation) in self.state.storage_cache.take_requests() {
             if !self.capabilities.check(
@@ -100,22 +171,18 @@ impl Runtime {
                 "storage_hydrate",
                 self.now_ms,
             ) {
-                self.state.storage_cache.complete(
-                    &key,
-                    generation,
-                    Err("storage capability denied".into()),
-                );
+                self.state.complete_storage_read_denied(&key, generation);
                 self.load_warnings
-                    .push(format!("storage hydration denied for `{key}`"));
+                    .push("storage hydration denied".to_owned());
                 continue;
             }
             let backend = self.storage.clone();
-            let cache = self.state.storage_cache.clone();
+            let state = self.state.clone();
             let source = format!("storage:hydrate:{key}");
             self.task_queue.spawn_future(
                 async move {
                     let result = backend.get(&key).await.map_err(|error| error.to_string());
-                    cache.complete(&key, generation, result);
+                    state.complete_storage_read(&key, generation, result);
                     crate::action::ExecOutcome {
                         result: Ok(()),
                         warnings: Vec::new(),
@@ -143,6 +210,12 @@ impl Runtime {
         if self.collect_task_outcomes() {
             self.scheduler.flush();
             self.mark_dirty();
+        }
+        let storage_failures = self.state.storage_cache.take_failure_notifications();
+        if storage_failures > 0 {
+            for _ in 0..storage_failures.min(32) {
+                self.load_warnings.push("storage read failed".to_owned());
+            }
         }
         // AFTER the poll above, which is what resumes a resolver future and
         // pushes its completion. Draining earlier would leave the bytes for

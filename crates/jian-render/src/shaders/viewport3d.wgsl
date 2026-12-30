@@ -6,7 +6,7 @@ struct Camera {
     eye: vec4<f32>,
     sun: mat4x4<f32>,
     fog: vec4<f32>,
-    fog_end: vec4<f32>, // end distance, softbox enable, normal bias in world units, orthographic
+    fog_end: vec4<f32>, // end distance, softbox, normal bias in world units, orthographic
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -17,14 +17,19 @@ struct Camera {
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 
+fn affine(x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> mat4x4<f32> {
+    return mat4x4<f32>(vec4<f32>(x.xyz,0.), vec4<f32>(y.xyz,0.),
+                       vec4<f32>(z.xyz,0.), vec4<f32>(x.w,y.w,z.w,1.));
+}
+
 @vertex
 fn vs_shadow(@location(0) p: vec3<f32>,
              @location(1) x: vec4<f32>, @location(2) y: vec4<f32>,
-             @location(3) z: vec4<f32>, @location(4) t: vec4<f32>) -> @builtin(position) vec4<f32> {
-    return camera.sun * mat4x4<f32>(x,y,z,t) * vec4<f32>(p, 1.0);
+             @location(3) z: vec4<f32>) -> @builtin(position) vec4<f32> {
+    return camera.sun * affine(x,y,z) * vec4<f32>(p, 1.0);
 }
 
-fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>) -> f32 {
+fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>, captured: bool) -> f32 {
     // Receiver displacement uses the geometric normal so fine normal-map
     // details cannot shift the silhouette. Remove its depth component.
     let l = camera.light.xyz;
@@ -49,7 +54,25 @@ fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>) -> f32 {
     let ab=textureSampleCompareLevel(shadow_tex,shadow_sampler,vec2<f32>(a.x,b.y),z);
     let ba=textureSampleCompareLevel(shadow_tex,shadow_sampler,vec2<f32>(b.x,a.y),z);
     let bb=textureSampleCompareLevel(shadow_tex,shadow_sampler,b,z);
-    return ((aa*wa.x+ba*wb.x)*wa.y+(ab*wa.x+bb*wb.x)*wb.y)/9.;
+    let contact = ((aa*wa.x+ba*wb.x)*wa.y+(ab*wa.x+bb*wb.x)*wb.y)/9.;
+    if (!captured) { return contact; }
+    // A measured surface already includes broad studio illumination.
+    // Keep a tight contact core and widen the penumbra as the blocker
+    // moves away. The light has an orthographic depth span of four
+    // radii for two radii in its image, hence the factor of two.
+    let pixel = clamp(vec2<i32>(uv*size), vec2<i32>(0), vec2<i32>(size)-vec2<i32>(1));
+    let blocker = textureLoad(shadow_tex, pixel, 0);
+    let width = clamp(2.0*size.x*max(z-blocker, 0.0)*0.39, 2.4, 14.0);
+    var disk = 0.0;
+    // Deterministic symmetric pairs avoid temporal noise on thin folds.
+    var dir = vec2<f32>(1.0, 0.0);
+    for (var k=0; k<8; k+=1) {
+        let ray = dir * sqrt((f32(k)+0.5)/8.0) * width / size;
+        disk += textureSampleCompareLevel(shadow_tex, shadow_sampler, uv+ray, z);
+        disk += textureSampleCompareLevel(shadow_tex, shadow_sampler, uv-ray, z);
+        dir = vec2<f32>(-0.73737*dir.x-0.67549*dir.y, 0.67549*dir.x-0.73737*dir.y);
+    }
+    return mix(contact, disk * 0.0625, 0.74);
 }
 
 struct Fragment {
@@ -62,9 +85,10 @@ struct Fragment {
     @location(5) finish: vec4<f32>,
     @location(6) opacity: f32,
     @location(7) layer: vec4<f32>, // specular, coat weight, coat roughness, sheen weight
-    @location(8) fabric: vec2<f32>, // sheen roughness, anisotropy
+    @location(8) fabric: vec4<f32>, // sheen roughness, anisotropy, diffuse wrap, gain mode
     @location(9) tint: vec4<f32>, // vertex color, strand coat
     @location(10) radiance: vec4<f32>, // display RGB, capture weight
+    @location(11) @interpolate(flat) optics: u32,
 }
 
 // Rigid meshes keep their original vertex layout. Animated draws bind a
@@ -90,9 +114,9 @@ fn transformed_normal(b: mat3x3<f32>, n: vec3<f32>) -> vec3<f32> {
 @vertex
 fn vs_shadow_skin(@location(0) p: vec3<f32>, @location(1) x: vec4<f32>,
                   @location(2) y: vec4<f32>, @location(3) z: vec4<f32>,
-                  @location(4) t: vec4<f32>, s: Skin) -> @builtin(position) vec4<f32> {
+                  s: Skin) -> @builtin(position) vec4<f32> {
     let pos = skin_matrix(s) * vec4<f32>(p, 1.);
-    return camera.sun * mat4x4<f32>(x,y,z,t) * vec4<f32>(pos.xyz, 1.);
+    return camera.sun * affine(x,y,z) * vec4<f32>(pos.xyz, 1.);
 }
 
 struct Vertex {
@@ -100,23 +124,39 @@ struct Vertex {
     @location(1) x: vec4<f32>,
     @location(2) y: vec4<f32>,
     @location(3) z: vec4<f32>,
-    @location(4) t: vec4<f32>,
+    @location(4) params: vec4<f32>,
     @location(5) color: vec4<f32>,
     @location(6) uv: vec2<f32>,
     @location(7) normal_occlusion: vec4<f32>,
     @location(8) radiance: vec4<f32>,
     @location(9) finish: vec4<f32>,
-    @location(10) opacity: f32,
+    @location(10) next_view: vec4<f32>,
     @location(11) layer: vec4<f32>,
-    @location(12) fabric: vec2<f32>,
+    @location(12) fabric: vec3<f32>,
     @location(13) tint: vec4<f32>,
 }
 
+// Blend in display space, before rasterization. Quantize to the same
+// RGBA8 precision as a precomputed single-view map.
+fn capture(v: Vertex) -> vec4<f32> {
+    if (v.params.x < -1.5) { return vec4<f32>(0.); }
+    if (v.params.x < 0.) { return v.radiance; }
+    let a = v.radiance;
+    let b = v.next_view;
+    let wa = (1. - v.params.x) * (0.24 + 0.76 * a.a);
+    let wb = v.params.x * (0.24 + 0.76 * b.a);
+    let rgb = (wa * a.rgb + wb * b.rgb) / (wa + wb);
+    return vec4<f32>(floor(rgb * 255. + 0.5) / 255., v.params.y);
+}
+
 fn project(v: Vertex, position: vec3<f32>, normal: vec3<f32>) -> Fragment {
-    let world = mat4x4<f32>(v.x, v.y, v.z, v.t) * vec4<f32>(position, 1.);
+    let world = affine(v.x, v.y, v.z) * vec4<f32>(position, 1.);
     let n = transformed_normal(mat3x3<f32>(v.x.xyz, v.y.xyz, v.z.xyz), normal);
+    let gain = v.params.w < 0.;
+    let wrap = select(v.params.w, -1. - v.params.w, gain);
     return Fragment(camera.view_projection * world, world.xyz, v.color, v.uv, n,
-                    v.normal_occlusion.w, v.finish, v.opacity, v.layer, v.fabric, v.tint, v.radiance);
+                    v.normal_occlusion.w, v.finish, v.params.z, v.layer, vec4<f32>(v.fabric.xy, wrap, select(0., 1., gain)),
+                    v.tint, capture(v), u32(v.fabric.z));
 }
 
 @vertex
@@ -142,7 +182,8 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     let py = dpdy(in.world);
     let tx = dpdx(in.uv);
     let ty = dpdy(in.uv);
-    let bump = textureSample(detail_map, tex_sampler, in.uv).xyz*2.0-1.0;
+    var bump = textureSample(detail_map, tex_sampler, in.uv).xyz*2.0-1.0;
+    var pore = 0.0;
     let face = cross(px,py);
     let n = normalize(select(face, in.normal, dot(in.normal,in.normal)>1e-16));
     // A negative instance value encodes an unlit texture and its cutoff.
@@ -167,6 +208,25 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         -vec3<f32>(vp[0].z,vp[1].z,vp[2].z), parallel));
     let facing = dot(n, toward);
     var normal = select(-n, n, facing >= 0.0);
+    // A posed, closed surface can have interpolated normals that turn
+    // behind its visible tangent plane. A two-sided sign flip across that
+    // line produces a dark island on thin skin folds. Roll toward the
+    // visible geometric normal instead, only for scattering materials.
+    if (in.fabric.z > 0.0 && facing < 0.18) {
+        var geometric = toward;
+        if (dot(face,face) > 1e-18) {
+            geometric = normalize(select(-face, face, dot(face,toward) >= 0.0));
+        }
+        let horizon = 1.0-smoothstep(-0.37,0.18,facing);
+        let lift = max(0.0, 0.062-facing)*horizon;
+        let curved = n + toward*lift;
+        let bend = 1.0-smoothstep(-0.85,0.025,facing);
+        let safe = mix(curved, geometric, bend);
+        if (dot(safe, safe) > 1e-16) {
+            normal = normalize(safe);
+        }
+    }
+    let shadow_axis = select(select(-n,n,facing>=0.),normal,in.fabric.z > 0.0);
     if (in.tint.a > 0.0) {
         // A strand has no back. Mirroring would light the far rim of a coat
         // from below and outline it in black, so ease the normal round to
@@ -186,8 +246,24 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     if (in.finish.w > 0.0 && dot(tangent,tangent)>1e-18) {
         let t = normalize(tangent);
         let b = cross(normal,t)*sign(dot(cross(normal,t),raw_b));
-        // Suppress shimmer as the texel footprint gets smaller than a pixel.
-        let footprint = max(length(tx),length(ty))*f32(textureDimensions(detail_map).x);
+        // Measure both differential vectors in texels. UVs are normalized
+        // independently on the two axes, including on packed strip atlases.
+        let extent = vec2<f32>(textureDimensions(detail_map));
+        let footprint = max(length(tx * extent), length(ty * extent));
+        if (in.fabric.z > 0.0 && camera.fog_end.y > 0.5) {
+            // Keep dimples on the bind UVs. Jitter each cell centre and
+            // taper to zero inside the cell, before the wrap seam.
+            let grid = round(extent * clamp(1056.0/max(extent.x, extent.y), 1.0, 7.0));
+            let p = fract(in.uv)*grid;
+            let seed = sin(dot(floor(p), vec2<f32>(14.67, 71.551)));
+            let jitter = fract(seed * vec2<f32>(2176.43, 7291.13)) - 0.5;
+            let offset = fract(p) - 0.5 + 0.44*jitter;
+            let relief = max(0.0, 1.0 - 19.0*dot(offset,offset));
+            let spread = max(length(tx*grid), length(ty*grid));
+            let weight = in.fabric.z*(1.0-smoothstep(0.16,0.97,spread))*relief;
+            bump = vec3<f32>(bump.xy - 1.31*weight*offset, bump.z);
+            pore = -weight*relief*clamp(in.finish.w,0.0,1.0);
+        }
         let strength = in.finish.w/(1.0+0.12*footprint);
         normal = normalize(normal*max(bump.z,0.15)+(t*bump.x+b*bump.y)*strength);
     }
@@ -195,8 +271,11 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     var light = vec3<f32>(mix(diffuse, 1.0, camera.light.w));
     var sunlight = 1.0;
     if (camera.eye.w > 0.0) {
-        let lit = visibility(in.world,diffuse,select(-n,n,facing>=0.));
-        sunlight = lit;
+        let measured = camera.fog_end.y > 0.5 && in.radiance.a > 0.0;
+        let lit = visibility(in.world, diffuse, shadow_axis, measured);
+        // Avoid multiplying the baked fill by the new direct-light shadow.
+        let protection = select(0.0, in.radiance.a, measured);
+        sunlight = mix(lit, 1.0, protection * mix(0.54, 0.87, in.fabric.z));
         let fill = vec3<f32>(0.87,0.91,1.0) * camera.light.w;
         light = mix(fill,light,lit);
         let view = toward;
@@ -212,7 +291,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let V = toward;
         let L = camera.light.xyz;
         let H = normalize(V+L);
-        let nv = max(dot(normal,V),0.001);
+        // The lifted strand normal can coincide with V. Round-off above
+        // one would give the softbox fringe a negative base for pow.
+        let nv = clamp(dot(normal,V),0.001,1.0);
         let nh = max(dot(normal,H),0.0);
         let hv = max(dot(H,V),0.0);
         let base = pow(max(surface*texel.rgb,vec3<f32>(0.0)),vec3<f32>(2.2));
@@ -249,6 +330,26 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let satin = pow(nh, mix(90.0,5.0,rough))*(0.004+0.34*velvet);
             let bounce = vec3<f32>(0.85,0.92,1.0)*max(edge,0.0)*velvet;
             var soft = base*light_field + satin*sunlight*specularWeight + bounce + bounce_key*bounce_key*velvet*0.19;
+            if (in.fabric.z > 0.0) {
+                // Approximate a wide source beneath a translucent dielectric.
+                // Scatter red further into shadow, then cap the additive
+                // grazing term. A white edge on every curved plane otherwise
+                // overwhelms the albedo and the underlying cheek contour.
+                let wrapRGB = smoothstep(vec3<f32>(-1.10,-0.89,-0.78),
+                                         vec3<f32>(1.19,1.17,1.14),vec3<f32>(ndl));
+                let skyFill = camera.light.w*(0.76+0.095*normal.y+0.095*nv);
+                let shadeLight = mix(sunlight, 1., 0.16*(1.-sunlight));
+                let scatter = vec3<f32>(skyFill)+shadeLight*(0.091+0.581*wrapRGB);
+                let fresnel = pow(1.-clamp(nv,0.,1.),4.);
+                let highlight = pow(nh, mix(88.,7.,rough));
+                let glint = specularWeight*(0.19*highlight*sunlight + fresnel*0.042);
+                let spill = base*max(0.,0.048*side+0.017*normal.y);
+                // Micro-occlusion is applied to diffuse light before the
+                // specular response. The sheen remains view dependent.
+                let transmission = vec3<f32>(1.0) + pore * vec3<f32>(0.118,0.158,0.163);
+                let skin = base * scatter * transmission + spill + vec3<f32>(glint);
+                soft = mix(soft, skin, in.fabric.z);
+            }
             // A directional highlight follows the UV weave on polished cloth.
             // Smooth beads without a tangent receive a round light and an iridescent rim.
             let gloss = specularWeight * (1.0 - smoothstep(0.17,0.38,rough));
@@ -283,7 +384,16 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let hx = dot(fiberT,H)/stretch;
             let hy = dot(fiberB,H)*sqrt(stretch);
             let lobe = exp(-(hx*hx+hy*hy)/max(0.004,rough*rough*0.65))*nh;
-            energy += (0.12+3.6*f0)*mix(specularWeight,1.0,m)*in.fabric.y*lobe*sunlight*ao;
+            let fabric_spec = (0.12+3.6*f0)*mix(specularWeight,1.0,m)*lobe;
+            // On paired longitudinal ribbons the tangent follows the
+            // filament. Use a shifted, two-lobe cylindrical reflection.
+            let th = dot(fiberT, H);
+            let sigma = max(0.085, rough*0.35);
+            let p = (th-0.080)/sigma;
+            let s = (th+0.182)/(1.45*sigma);
+            let strand_spec = specularWeight*(0.2+0.8*nh)*
+                (vec3<f32>(0.33)*exp(-p*p)+sqrt(base)*0.38*exp(-s*s));
+            energy += mix(fabric_spec, strand_spec, in.tint.a)*in.fabric.y*sunlight*ao;
         }
         if (in.layer.w>0.0) {
             let nap = in.fabric.x;
@@ -328,8 +438,16 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     }
     // Calibrated colours describe outgoing light. Mixing before the BRDF
     // would double-light highlights and turn the shadowed lining opaque.
-    rgb = mix(rgb, in.radiance.rgb * in.color.rgb, in.radiance.a);
-    if (camera.fog_end.y > 0.5) {
+    // Relative capture only changes exposure. It preserves paint,
+    // dynamic lighting, tangent-space detail and the physical silhouette.
+    let cast_weight = select(1.0, mix(0.71, 1.0, sunlight),
+                      camera.eye.w > 0.0 && camera.fog_end.y > 0.5);
+    let captured = select(in.radiance.rgb * in.color.rgb * cast_weight,
+                          rgb * in.radiance.rgb * (255. / 128.), in.fabric.w > 0.5);
+    rgb = mix(rgb, captured, in.radiance.a);
+    // The woven-cloth grain is unrelated to a strand's material. Keep
+    // captured strand radiance intact, even for highly anisotropic hair.
+    if (camera.fog_end.y > 0.5 && in.tint.a == 0.0 && in.fabric.z <= 0.0) {
         // Subtle matte grain. Pixel-locked to avoid noise flicker at rest.
         var seed = vec2<u32>(in.clip.xy);
         seed = ((seed >> vec2<u32>(4u)) ^ seed.yx) * vec2<u32>(2246822519u,3266489917u);
@@ -346,7 +464,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let yarn = (sin(thread)*amplitude*0.01686+grain*0.060)*(0.43+0.57*clamp(rgb.r*2.318,0.,1.45));
         let fibers = smoothstep(0.44,0.60,in.fabric.y)*smoothstep(0.1,0.24,in.layer.w);
         rgb += mix(vec3<f32>((dither-0.5)*(0.014+weaveNoise)),
-            vec3<f32>(1.,0.66,0.8)*fibers*yarn,in.radiance.a);
+            vec3<f32>(1.,0.66,0.8)*fibers*yarn,in.radiance.a*(1.-in.fabric.w));
     }
     if (camera.fog_end.x > camera.fog.w) {
         let depth = distance(camera.eye.xyz,in.world);

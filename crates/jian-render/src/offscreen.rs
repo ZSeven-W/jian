@@ -137,6 +137,12 @@ impl OffscreenRenderer {
         self
     }
 
+    /// Synchronize the adapter with this device before recording retained layers.
+    pub fn prepare_layers(&self, adapter: &mut PainterSceneAdapter) {
+        adapter.set_resident_cached_layers(self.renderer.cached_layer_keys());
+        adapter.set_max_cached_layer_edge_px(self.renderer.max_cached_layer_edge_px(&self.ctx));
+    }
+
     pub fn context(&self) -> &GpuContext {
         &self.ctx
     }
@@ -187,20 +193,21 @@ impl OffscreenRenderer {
         }
 
         let target = self.cached_target.as_ref().expect("target ensured");
-        if (config.dpr - 1.0).abs() > 1e-4 {
+        let pixels = if (config.dpr - 1.0).abs() > 1e-4 {
             let mut scaled = RenderScene::new(scene.clear_color);
             scaled.save();
             scaled.concat_transform(Affine2D::scale(config.dpr, config.dpr));
             scaled.ops.extend(scene.ops.iter().cloned());
             scaled.restore();
             self.renderer
-                .render_to_offscreen(&self.ctx, target, &scaled)?;
+                .capture_offscreen(&self.ctx, target, &scaled)?
         } else {
-            self.renderer
-                .render_to_offscreen(&self.ctx, target, scene)?;
-        }
-
-        let rgba8 = target.readback_rgba8(&self.ctx)?;
+            self.renderer.capture_offscreen(&self.ctx, target, scene)?
+        };
+        let rgba8 = match pixels {
+            jian_gpu::offscreen::CaptureFrame::Owned(bytes) => bytes,
+            frame => frame.to_vec(),
+        };
         Ok(OffscreenFrame {
             width: pw,
             height: ph,

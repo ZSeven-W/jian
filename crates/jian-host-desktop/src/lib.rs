@@ -18,6 +18,7 @@ pub mod app_icon;
 pub mod apple_event_receiver;
 pub mod confirm_overlay;
 pub mod deeplink;
+pub mod diagnostics;
 pub mod host;
 #[cfg(test)]
 mod host_tests;
@@ -29,7 +30,11 @@ pub mod services;
 pub mod startup;
 #[path = "startup_visual_wgpu.rs"]
 pub mod startup_visual;
+pub mod storage_session;
+pub mod trust;
+pub mod trusted_input;
 pub mod updater;
+pub mod wake;
 pub mod wgpu_presenter;
 #[cfg(target_os = "windows")]
 pub mod win_deeplink;
@@ -46,5 +51,6 @@ mod run_tests;
 pub use host::DesktopHost;
 pub use menus::{MenuItem, MenuSpec};
 pub use scene::collect_draws;
+pub use storage_session::DesktopStorageSession;
 
 mod reduced_motion;

@@ -47,7 +47,8 @@ impl ActionImpl for Toast {
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::Toast {
@@ -140,7 +141,8 @@ impl ActionImpl for Alert {
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::Alert {
@@ -225,7 +227,8 @@ impl ActionImpl for Confirm {
         let ectx = EffectRequestContext {
             handler: ctx.handler.clone(),
             node_id: ctx.node_id.clone(),
-            activation: ctx.activation,
+            activation: ctx.effective_activation(),
+            document_generation: ctx.document_generation,
             at_ms: ctx.now_ms(),
         };
         let request = EffectRequest::Confirm {
@@ -255,16 +258,25 @@ impl ActionImpl for Confirm {
             }
             EffectOutcome::Unsupported => {}
         }
-        let ok = ctx
+        use crate::action::services::ConfirmOutcome;
+        match ctx
             .async_fb
-            .confirm(t.as_str().unwrap_or(""), m.as_str().unwrap_or(""))
-            .await;
-        if ok {
-            if let Some(ref c) = self.on_confirm {
-                c.run_serial(ctx).await?;
+            .confirm_with_status(t.as_str().unwrap_or(""), m.as_str().unwrap_or(""))
+            .await
+        {
+            ConfirmOutcome::Confirmed => {
+                if let Some(ref c) = self.on_confirm {
+                    c.run_serial(ctx).await?;
+                }
             }
-        } else if let Some(ref c) = self.on_cancel {
-            c.run_serial(ctx).await?;
+            ConfirmOutcome::Cancelled => {
+                if let Some(ref c) = self.on_cancel {
+                    c.run_serial(ctx).await?;
+                }
+            }
+            ConfirmOutcome::Unavailable => {
+                return Err(ActionError::Custom("confirm: feedback unavailable".into()));
+            }
         }
         Ok(())
     }

@@ -154,6 +154,20 @@ impl Runtime {
                 .get(&key)
                 .cloned()
                 .unwrap_or_else(|| key.clone());
+            let remote =
+                request_source.starts_with("http://") || request_source.starts_with("https://");
+            if remote
+                && !self.capabilities.check(
+                    crate::action::Capability::Network,
+                    "image_resolve",
+                    self.now_ms,
+                )
+            {
+                self.image_store.fail(&key, "network capability denied");
+                self.load_warnings
+                    .push(format!("image `{key}`: network capability denied"));
+                continue;
+            }
             let task_id = self.task_queue.spawn_future(
                 async move {
                     let result = resolver.resolve(&request_source).await;
