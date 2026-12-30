@@ -347,6 +347,16 @@ impl SurfaceSlot {
             usage |= wgpu::TextureUsages::COPY_SRC;
         }
 
+        // Software Vulkan can upload a fully composited UI frame without
+        // compiling the general MSAA pipelines on the first interaction.
+        if self.event_driven
+            && ctx.capabilities().backend == wgpu::Backend::Vulkan
+            && ctx.capabilities().device_type == wgpu::DeviceType::Cpu
+            && caps.usages.contains(wgpu::TextureUsages::COPY_DST)
+        {
+            usage |= wgpu::TextureUsages::COPY_DST;
+        }
+
         let config = wgpu::SurfaceConfiguration {
             usage,
             format: surface_format,

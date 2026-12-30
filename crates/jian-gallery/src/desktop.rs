@@ -234,7 +234,9 @@ impl DesktopGallery {
             return Ok(());
         }
 
+        let init = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| Instant::now());
         let mut host = self.create_host(width, height, scale)?;
+        let ready = init.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         // Reuse unchanged layout nodes by default. Custom roots can opt out at mount.
         host.window_mut().set_incremental_layout(true);
         if let Some((_, mount)) = &self.custom {
@@ -281,6 +283,13 @@ impl DesktopGallery {
             // before the first draw. Our window owns its CAMetalLayer.
             self.metal_transactions =
                 self.event_driven() && unsafe { host.enable_metal_transactions() };
+        }
+        if let Some(t) = init {
+            let elapsed = t.elapsed().as_micros();
+            eprintln!(
+                "jian-init host_us={ready} mount_attach_us={} total_us={elapsed}",
+                elapsed - ready
+            );
         }
         self.host = Some(host);
         Ok(())

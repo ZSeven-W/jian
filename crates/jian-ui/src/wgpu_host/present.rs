@@ -1,6 +1,13 @@
 //! Surface acquisition and presentation on the window thread.
 use super::{FrameReport, GpuError, WgpuHostError, WgpuHostResult, WgpuWindowHost};
 
+// The timer is entirely dormant outside explicitly instrumented native runs.
+fn trace_start() -> Option<std::time::Instant> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    (*ENABLED.get_or_init(|| std::env::var_os("JIAN_TRACE_PRESENT").is_some()))
+        .then(std::time::Instant::now)
+}
+
 impl WgpuWindowHost {
     /// Opt an event-driven macOS window into Core Animation transaction presentation.
     /// Continuous animation and other hosts can keep wgpu's default behavior.
@@ -53,6 +60,7 @@ impl WgpuWindowHost {
         &mut self,
         pre_present_notify: impl FnOnce(),
     ) -> WgpuHostResult<Option<(usize, bool)>> {
+        let start = trace_start();
         if !self.surface_slot.is_attached() {
             return Err(WgpuHostError::SurfaceNotAttached);
         }
@@ -81,7 +89,9 @@ impl WgpuWindowHost {
         let Some(frame) = frame else {
             return Ok(None);
         };
+        let acquired = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         let (scene, portals) = self.record_scene()?;
+        let recorded = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
 
         let ctx = self.gpu.as_ref().ok_or(WgpuHostError::GpuNotInitialized)?;
         let renderer = self
@@ -112,8 +122,19 @@ impl WgpuWindowHost {
             self.surface_slot.sample_count(),
             scene,
         )?;
+        let submitted = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         pre_present_notify();
         frame.present();
+        if let Some(t) = start {
+            let elapsed = t.elapsed().as_micros();
+            let path = if renderer.last_present_was_upload() {
+                "upload"
+            } else {
+                "render"
+            };
+            eprintln!("jian-present frame={} path={path} acquire_us={acquired} record_us={} submit_us={} present_us={} total_us={elapsed}",
+                self.frame_count,recorded-acquired,submitted-recorded,elapsed-submitted);
+        }
         Ok(Some((portals, recovered)))
     }
 }

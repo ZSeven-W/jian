@@ -163,6 +163,17 @@ impl GpuRenderer {
         samples: u32,
         scene: RenderScene,
     ) -> Result<(), RenderError> {
+        self.sync_epoch(ctx);
+        if ctx.capabilities().device_type == wgpu::DeviceType::Cpu
+            && ctx.capabilities().backend == wgpu::Backend::Vulkan
+            && self.software.upload(ctx, texture, size, format, &scene)
+        {
+            // We bypassed the multisample attachment. It must not be
+            // used for a partial update on the next general-purpose pass.
+            self.forget_frame();
+            self.software.submitted = true;
+            return Ok(());
+        }
         self.retained(
             ctx,
             texture,
@@ -208,6 +219,7 @@ impl GpuRenderer {
 
     /// Invalidate preserved contents after an external write or detachment.
     pub fn forget_frame(&mut self) {
+        self.software.submitted = false;
         self.history = None;
         self.last_damage = None;
     }

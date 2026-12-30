@@ -27,6 +27,19 @@ def matches(data, width, purple):
     return True
 
 
+def check_labels(data, width):
+    # Check glyph ink separately on the same observed image. Sampling the
+    # centre avoids confusing the light gutters with a rendered number.
+    for row in range(10):
+        for col in range(10):
+            cx, cy = 90 + col * 80, 77 + row * 54
+            if not any(min(data[i:i+3]) >= 185
+                       for y in range(cy-12, cy+13)
+                       for x in range(cx-20, cx+21)
+                       for i in [4*(y*width+x)]):
+                raise RuntimeError(f"No label in cell {row},{col}")
+
+
 def quantiles(values):
     ordered = sorted(values)
     return {f"p{q}": round(ordered[math.ceil(q * len(values) / 100) - 1], 3)
@@ -72,7 +85,9 @@ def trial(binary):
                 check(t0, "purple cells" if purple else "green cells")
                 data = window.get_image(0, 0, 900, 560, X.ZPixmap, 0xffffffff).data
                 if matches(data, 900, purple):
-                    return (time.monotonic() - t0) * 1000
+                    elapsed = (time.monotonic() - t0) * 1000
+                    check_labels(data, 900)
+                    return elapsed
                 time.sleep(.001)
 
         grid_ms = observe(start, False)
@@ -119,13 +134,23 @@ def main():
         "grid_visible_ms": quantiles([t["grid_ms"] for t in trials]),
         "key_to_grid_ms": quantiles([ms for t in trials for ms in t["keys_ms"]]),
     }
+    result["targets"] = {
+        "first_grid_under_350ms": trials[0]["grid_ms"] < 350,
+        "all_grids_under_350ms": max(t["grid_ms"] for t in trials) < 350,
+        "key_p50_under_10ms": result["summary"]["key_to_grid_ms"]["p50"] < 10,
+        "key_p95_under_16_67ms": result["summary"]["key_to_grid_ms"]["p95"] < 16.67,
+    }
     path.write_text(json.dumps(result, indent=2))
     print(result["summary"])
+    print(result["targets"])
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print("### Xvfb / Vulkan software rendering (3 launches, 60 keys)\n", file=out)
         print("Metric (ms) | P50 | P95\n---|---:|---:", file=out)
         for name, metrics in result["summary"].items():
             print(f"{name} | {metrics['p50']} | {metrics['p95']}", file=out)
+        print(f"\nFirst launch to full grid: {trials[0]['grid_ms']:.3f} ms.", file=out)
+        for name, met in result["targets"].items():
+            print(f"- {name}: {'pass' if met else 'miss'}", file=out)
         print("\nIncludes X11 readback. Not a physical display latency measurement.", file=out)
 
 

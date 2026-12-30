@@ -4,6 +4,7 @@
 pub(crate) mod batching;
 mod capture;
 mod damage;
+mod software;
 use std::collections::HashMap;
 
 use jian_gpu::{
@@ -41,6 +42,7 @@ pub(crate) use layers::{ActiveLayer, ActiveLayerKind, StencilClipEntry};
 /// swapchain targets.
 pub struct GpuRenderer {
     history: Option<damage::History>,
+    software: software::FlatFrame,
     last_damage: Option<(u32, u32, u32, u32)>,
     missing_glyph: bool,
     spare_draws: Vec<PendingDraw>,
@@ -98,6 +100,7 @@ impl GpuRenderer {
             cached_bgs: None,
             pending_root_clear: None,
             history: None,
+            software: Default::default(),
             last_damage: None,
             missing_glyph: false,
             spare_draws: Vec::new(),
