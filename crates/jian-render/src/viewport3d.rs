@@ -31,8 +31,8 @@ struct Batch {
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-/// Position, UV, normal, visibility, then the packed tint.
-const VERTEX_BYTES: u64 = 40;
+/// Position, UV, normal, visibility, then packed tint and weighted radiance.
+const VERTEX_BYTES: u64 = 44;
 const INSTANCE_BYTES: u64 = 31 * 4;
 
 #[derive(Default)]
@@ -369,7 +369,7 @@ impl Viewports {
                         usage,
                     })
                 };
-                let vertices: Vec<[u32; 10]> = mesh
+                let vertices: Vec<[u32; 11]> = mesh
                     .positions()
                     .iter()
                     .enumerate()
@@ -378,11 +378,12 @@ impl Viewports {
                         let [a, b, c] = mesh.normals().map_or([0.; 3], |n| n[i]);
                         let shade = mesh.occlusion().map_or(1., |s| s[i]);
                         let tint = mesh.colors().map_or([255, 255, 255, 0], |c| c[i]);
-                        let mut row = [0; 10];
+                        let mut row = [0; 11];
                         row[..9]
                             .copy_from_slice(&[x, y, z, u, v, a, b, c, shade].map(f32::to_bits));
                         // Bytes keep their order on either endianness.
                         row[9] = u32::from_ne_bytes(tint);
+                        row[10] = mesh.radiance().map_or(0, |c| u32::from_ne_bytes(c[i]));
                         row
                     })
                     .collect();
@@ -554,7 +555,11 @@ impl Viewports {
                 scene.shadow.map_or(0., |(_, radius)| {
                     0.66 * radius / device.limits().max_texture_dimension_2d.min(2048) as f32
                 }),
-                0.,
+                if scene.camera.orthographic_height.is_some() {
+                    1.
+                } else {
+                    0.
+                },
             ],
         ];
         ctx.queue()
