@@ -8,6 +8,8 @@ use jian_ui::accesskit::Role;
 use jian_ui::prelude::*;
 
 use crate::theme::Theme;
+mod rows;
+use rows::{RowWindow, TreeIndex};
 
 /// O(visible) windowed scroll & selection state for [`VirtualList`] (Component 20).
 #[derive(Debug, Clone)]
@@ -52,19 +54,21 @@ impl VirtualListState {
 
     /// Compute the exact O(visible) index range rendered for `viewport_height`.
     pub fn visible_range(&self, viewport_height: f32) -> Range<usize> {
-        if self.item_count == 0 || viewport_height <= 0.0 {
-            return 0..0;
-        }
-        let first_visible = (self.scroll_y / self.item_height).floor().max(0.0) as usize;
-        let visible_rows = (viewport_height / self.item_height).ceil().max(1.0) as usize;
-        let start = first_visible
-            .saturating_sub(self.overscan)
-            .min(self.item_count);
-        let end = (first_visible + visible_rows + self.overscan).min(self.item_count);
-        start..end
+        self.rows(viewport_height).range
+    }
+
+    fn rows(&self, height: f32) -> RowWindow {
+        RowWindow::new(
+            self.item_count,
+            self.item_height,
+            self.scroll_y,
+            height,
+            self.overscan,
+        )
     }
 }
 
+type Prefetch = Rc<dyn Fn(Range<usize>, &mut App)>;
 type ItemBuilderFn = Rc<dyn Fn(usize, bool, &Theme) -> AnyElement>;
 
 /// Component 20: O(visible) virtualized list scaling smoothly to 100,000+ rows.
@@ -73,6 +77,7 @@ pub struct VirtualList {
     state: Entity<VirtualListState>,
     viewport_height: f32,
     render_item: ItemBuilderFn,
+    prefetch: Option<Prefetch>,
     theme: Theme,
 }
 
@@ -88,8 +93,16 @@ impl VirtualList {
             state,
             viewport_height: viewport_height.max(16.0),
             render_item: Rc::new(render_item),
+            prefetch: None,
             theme: Theme::default(),
         }
+    }
+
+    /// Queue data for the next viewport in the scroll direction. Keep the
+    /// callback non-blocking. The range excludes already mounted rows.
+    pub fn on_prefetch(mut self, callback: impl Fn(Range<usize>, &mut App) + 'static) -> Self {
+        self.prefetch = Some(Rc::new(callback));
+        self
     }
 
     pub fn theme(mut self, theme: Theme) -> Self {
@@ -101,7 +114,8 @@ impl VirtualList {
 impl RenderOnce for VirtualList {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let snap = self.state.read(cx).clone();
-        let range = snap.visible_range(self.viewport_height);
+        let rows = snap.rows(self.viewport_height);
+        let prefetch = self.prefetch;
         let st_wheel = self.state.clone();
         let vh = self.viewport_height;
 
@@ -116,20 +130,40 @@ impl RenderOnce for VirtualList {
             .overflow_hidden()
             .a11y_role(Role::List)
             .on_scroll_wheel(move |ev, _, app| {
-                st_wheel.update(app, |s, scx| {
+                let (moved, next) = st_wheel.update(app, |s, scx| {
+                    let old = s.scroll_y;
+                    let previous = s.visible_range(vh);
                     s.scroll_by(-ev.delta_y, vh);
+                    if old == s.scroll_y {
+                        return (false, 0..0);
+                    }
                     scx.notify();
+                    let rows = s.rows(vh);
+                    let next = if prefetch.is_some() && previous != rows.range {
+                        rows.ahead(s.scroll_y > old)
+                    } else {
+                        0..0
+                    };
+                    (true, next)
                 });
-                true
+                if let Some(cb) = &prefetch {
+                    if !next.is_empty() {
+                        cb(next, app);
+                    }
+                }
+                moved
             });
 
-        for idx in range {
+        for idx in rows.range.clone() {
             let selected = snap.selected_index == Some(idx);
             let st_click = self.state.clone();
             let row_child = (self.render_item)(idx, selected, &self.theme);
             list = list.child(
                 h_flex()
                     .id(("vlist-row", idx))
+                    .absolute()
+                    .top(rows.top(idx))
+                    .left(0.)
                     .w_full()
                     .h(snap.item_height)
                     .items_center()
@@ -201,6 +235,7 @@ pub struct FlatTreeRow {
 #[derive(Debug, Clone)]
 pub struct VirtualTreeState {
     roots: Vec<TreeNode>,
+    index: std::cell::OnceCell<TreeIndex>,
     expanded: HashSet<String>,
     selected_id: Option<String>,
     pub row_height: f32,
@@ -212,6 +247,7 @@ impl VirtualTreeState {
     pub fn new(roots: Vec<TreeNode>, row_height: f32) -> Self {
         Self {
             roots,
+            index: Default::default(),
             expanded: HashSet::new(),
             selected_id: None,
             row_height: row_height.max(16.0),
@@ -221,14 +257,17 @@ impl VirtualTreeState {
     }
 
     pub fn expand(&mut self, id: impl Into<String>) {
+        self.index.take();
         self.expanded.insert(id.into());
     }
 
     pub fn collapse(&mut self, id: &str) {
+        self.index.take();
         self.expanded.remove(id);
     }
 
     pub fn toggle_expand(&mut self, id: &str) {
+        self.index.take();
         if self.expanded.contains(id) {
             self.expanded.remove(id);
         } else {
@@ -249,49 +288,31 @@ impl VirtualTreeState {
     }
 
     pub fn flattened_visible(&self) -> Vec<FlatTreeRow> {
-        let mut out = Vec::new();
-        fn walk(
-            nodes: &[TreeNode],
-            depth: usize,
-            expanded: &HashSet<String>,
-            out: &mut Vec<FlatTreeRow>,
-        ) {
-            for node in nodes {
-                let has_children = !node.children.is_empty();
-                let is_open = has_children && expanded.contains(&node.id);
-                out.push(FlatTreeRow {
-                    id: node.id.clone(),
-                    label: node.label.clone(),
-                    depth,
-                    has_children,
-                    expanded: is_open,
-                });
-                if is_open {
-                    walk(&node.children, depth + 1, expanded, out);
-                }
-            }
-        }
-        walk(&self.roots, 0, &self.expanded, &mut out);
-        out
+        self.index().rows(self, 0..self.index().len)
     }
 
     pub fn scroll_by(&mut self, delta_y: f32, viewport_height: f32) {
-        let total = self.flattened_visible().len() as f32 * self.row_height;
-        let max_scroll = (total - viewport_height).max(0.0);
-        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
+        let total = self.index().len as f32 * self.row_height;
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, (total - viewport_height).max(0.0));
+    }
+
+    fn index(&self) -> &TreeIndex {
+        self.index.get_or_init(|| TreeIndex::build(self))
+    }
+
+    fn rows(&self, height: f32) -> RowWindow {
+        RowWindow::new(
+            self.index().len,
+            self.row_height,
+            self.scroll_y,
+            height,
+            self.overscan,
+        )
     }
 
     pub fn visible_slice(&self, viewport_height: f32) -> (Vec<FlatTreeRow>, usize) {
-        let all = self.flattened_visible();
-        let total = all.len();
-        if total == 0 || viewport_height <= 0.0 {
-            return (Vec::new(), 0);
-        }
-        let first = (self.scroll_y / self.row_height).floor().max(0.0) as usize;
-        let rows = (viewport_height / self.row_height).ceil().max(1.0) as usize;
-        let start = first.saturating_sub(self.overscan).min(total);
-        let end = (first + rows + self.overscan).min(total);
-        (all[start..end].to_vec(), total)
+        let rows = self.rows(viewport_height);
+        (self.index().rows(self, rows.range), self.index().len)
     }
 }
 
@@ -325,8 +346,9 @@ impl VirtualTree {
 
 impl RenderOnce for VirtualTree {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let snap = self.state.read(cx).clone();
-        let (rows, _total) = snap.visible_slice(self.viewport_height);
+        let snap = self.state.read(cx);
+        let positions = snap.rows(self.viewport_height);
+        let rows = snap.index().rows(snap, positions.range.clone());
         let st_wheel = self.state.clone();
         let vh = self.viewport_height;
 
@@ -342,13 +364,17 @@ impl RenderOnce for VirtualTree {
             .a11y_role(Role::Tree)
             .on_scroll_wheel(move |ev, _, app| {
                 st_wheel.update(app, |s, scx| {
+                    let old = s.scroll_y;
                     s.scroll_by(-ev.delta_y, vh);
+                    if old == s.scroll_y {
+                        return false;
+                    }
                     scx.notify();
-                });
-                true
+                    true
+                })
             });
 
-        for row in rows {
+        for (idx, row) in positions.range.clone().zip(rows) {
             let is_sel = snap.selected_id.as_deref() == Some(row.id.as_str());
             let indent = (row.depth as f32) * 16.0 + 8.0;
             let toggle_id = row.id.clone();
@@ -366,6 +392,9 @@ impl RenderOnce for VirtualTree {
             container = container.child(
                 h_flex()
                     .id(format!("vtree-{}", row.id))
+                    .absolute()
+                    .top(positions.top(idx))
+                    .left(0.)
                     .w_full()
                     .h(snap.row_height)
                     .pl(indent)
@@ -390,6 +419,7 @@ impl RenderOnce for VirtualTree {
                             .on_click(move |_, _, app| {
                                 st_toggle.update(app, |s, scx| {
                                     s.toggle_expand(&toggle_id);
+                                    s.scroll_by(0., vh);
                                     scx.notify();
                                 });
                             })

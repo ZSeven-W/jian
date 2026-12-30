@@ -1,0 +1,88 @@
+//! Device and font preparation independent of the OS window and UI thread.
+use super::{GpuConfig, GpuContext, GpuError, GpuRenderer, WgpuWindowHost};
+use jian_render::JianTextEngine;
+use std::sync::Arc;
+
+/// A device, its renderer and its font caches, prepared without any UI objects.
+/// Used by native hosts that select their adapter before attaching a surface.
+/// A backend requiring a surface for adapter selection should instead use
+/// [WgpuWindowHost::new_with_raw_surface_async].
+pub struct PreparedWindow {
+    gpu: GpuContext,
+    renderer: GpuRenderer,
+    fonts: Arc<JianTextEngine>,
+}
+
+impl PreparedWindow {
+    /// Prepare once per window. On macOS the Metal device and CoreText font
+    /// collection can be created while AppKit initializes the event loop.
+    pub fn new(config: GpuConfig) -> Result<Self, GpuError> {
+        Self::prepare(config, None, None)
+    }
+
+    /// Prewarm text and shape pipelines for a likely surface format. The
+    /// actual window still negotiates its own supported format on attachment.
+    pub fn for_surface(
+        config: GpuConfig,
+        format: jian_gpu::SurfaceFormat,
+    ) -> Result<Self, GpuError> {
+        Self::prepare(config, Some(format), None)
+    }
+
+    /// Prepare another window in the same font domain. Only CPU typography
+    /// resources are shared. Each window owns its surface, device and focus.
+    pub fn with_text_engine(
+        config: GpuConfig,
+        fonts: Arc<JianTextEngine>,
+    ) -> Result<Self, GpuError> {
+        Self::prepare(config, None, Some(fonts))
+    }
+
+    fn prepare(
+        config: GpuConfig,
+        format: Option<jian_gpu::SurfaceFormat>,
+        shared: Option<Arc<JianTextEngine>>,
+    ) -> Result<Self, GpuError> {
+        // Font discovery may run concurrently. GPU initialization stays
+        // on the calling thread even for backends with thread affinity.
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let discovery = shared
+            .is_none()
+            .then(|| {
+                std::thread::Builder::new()
+                    .name("jian-font-discovery".into())
+                    .spawn(|| Arc::new(JianTextEngine::new()))
+                    .ok()
+            })
+            .flatten();
+
+        let device = GpuContext::new_headless(config).map(|gpu| {
+            let mut renderer = GpuRenderer::new(&gpu);
+            if let Some(format) = format {
+                renderer.prewarm_ui(&gpu, format);
+            }
+            (gpu, renderer)
+        });
+        // Join on both success and failure so no worker outlives this call.
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let fonts = shared.or_else(|| discovery.and_then(|worker| worker.join().ok()));
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        let fonts = shared;
+        let (gpu, renderer) = device?;
+        let fonts = fonts.unwrap_or_else(|| Arc::new(JianTextEngine::new()));
+        Ok(Self {
+            gpu,
+            renderer,
+            fonts,
+        })
+    }
+
+    /// Consume the resources on the UI thread after the real window size and
+    /// scale are known. The painter and the window share a single font cache.
+    pub fn into_host(self, width: u32, height: u32, scale: f32) -> WgpuWindowHost {
+        let mut host = WgpuWindowHost::scene_with_fonts(width, height, scale, Some(self.fonts));
+        host.gpu = Some(self.gpu);
+        host.renderer = Some(self.renderer);
+        host
+    }
+}

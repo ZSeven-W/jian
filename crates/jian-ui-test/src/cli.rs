@@ -101,6 +101,13 @@ enum Command {
         #[arg(long)]
         font: Vec<PathBuf>,
     },
+    /// Exercise scrolling, composition, shared text and optional GPU scenes without a desktop.
+    Stress {
+        #[arg(long, default_value_t = 20)]
+        runs: usize,
+        #[arg(long)]
+        gpu: bool,
+    },
     /// Validate and repair a copy of an absolute-layout document.
     FixOp {
         source: PathBuf,
@@ -301,6 +308,7 @@ fn execute(command: Command) -> Result<Option<Value>, String> {
             gpu: png,
         }
         .run()?,
+        Command::Stress { runs, gpu } => jian_ui_test::tools::stress::run(runs, gpu)?,
         Command::Profile { runs, gpu, font } => {
             let fonts = fonts(&font)?;
             let mut workloads = vec![];

@@ -2,6 +2,7 @@
 
 use jian_a11y::accesskit::Role;
 use jian_widgets::{Color, Painter, Point2D, Rect, TextLayout};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::element::{AnyElement, Element, ElementId, IntoElement, LayoutId};
 use crate::entity::App;
@@ -147,17 +148,15 @@ fn truncate_to_width(
     if max_width <= ellipsis_w {
         return String::new();
     }
-    let boundaries: Vec<usize> = content.char_indices().map(|(i, _)| i).collect();
+    let mut boundaries: Vec<usize> = content.grapheme_indices(true).map(|(i, _)| i).collect();
+    let mut candidate = String::with_capacity(content.len() + ellipsis.len());
     let mut lo = 0usize;
     let mut hi = boundaries.len();
+    boundaries.push(content.len());
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        let byte_end = if mid == boundaries.len() {
-            content.len()
-        } else {
-            boundaries[mid]
-        };
-        let mut candidate = String::with_capacity(byte_end + ellipsis.len());
+        let byte_end = boundaries[mid];
+        candidate.clear();
         candidate.push_str(&content[..byte_end]);
         candidate.push_str(ellipsis);
         let cw = painter.measure_text_family_styled(
@@ -173,16 +172,10 @@ fn truncate_to_width(
             hi = mid - 1;
         }
     }
-    if lo == 0 {
-        ellipsis.to_string()
-    } else {
-        let byte_end = if lo == boundaries.len() {
-            content.len()
-        } else {
-            boundaries[lo]
-        };
-        format!("{}{ellipsis}", &content[..byte_end])
-    }
+    candidate.clear();
+    candidate.push_str(&content[..boundaries[lo]]);
+    candidate.push_str(ellipsis);
+    candidate
 }
 
 impl Element for TextElement {

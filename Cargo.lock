@@ -2874,6 +2874,8 @@ dependencies = [
  "jian-render",
  "jian-ui",
  "jian-widgets",
+ "objc2-app-kit 0.2.2",
+ "objc2-quartz-core 0.3.2",
  "serde_json",
  "thiserror 1.0.69",
  "winit",
@@ -3112,6 +3114,7 @@ dependencies = [
  "serde_json",
  "taffy",
  "thiserror 1.0.69",
+ "unicode-segmentation",
 ]
 
 [[package]]

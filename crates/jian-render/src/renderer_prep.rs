@@ -600,26 +600,37 @@ pub(crate) fn push_solid_rects(
     items: &[(jian_widgets::Rect, f32)],
     color: crate::types::Color4,
     ids: [u32; 4],
+    viewport: Option<[f32; 4]>,
 ) {
     if items.is_empty() {
         return;
     }
-    let mut instances = items.iter().map(|(rect, radius)| SdfQuadInstance {
-        bounds: RectF::from_widget(*rect).to_array(),
-        radii: [*radius; 4],
-        fill_color: color.to_array(),
-        stroke_color: [0.; 4],
-        stroke_params: [0., 0., 0., 1.],
-        grad_params: [0.; 4],
-        ids,
-    });
+    let mut instances = items
+        .iter()
+        .filter(|(rect, _)| {
+            viewport.is_none_or(|v| {
+                crate::renderer::batching::visible(RectF::from_widget(*rect).to_array(), v, 0.)
+            })
+        })
+        .map(|(rect, radius)| SdfQuadInstance {
+            bounds: RectF::from_widget(*rect).to_array(),
+            radii: [*radius; 4],
+            fill_color: color.to_array(),
+            stroke_color: [0.; 4],
+            stroke_params: [0., 0., 0., 1.],
+            grad_params: [0.; 4],
+            ids,
+        });
     if let Some(PendingDraw::SdfQuads(previous)) = pending.last_mut() {
         if previous.last().is_some_and(|p| p.ids[2..] == ids[2..]) {
             previous.extend(&mut instances);
             return;
         }
     }
-    pending.push(PendingDraw::SdfQuads(instances.collect()));
+    let list: Vec<_> = instances.collect();
+    if !list.is_empty() {
+        pending.push(PendingDraw::SdfQuads(list));
+    }
 }
 
 /// An initial opaque, square-cornered fill that covers the attachment can be

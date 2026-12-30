@@ -1,0 +1,52 @@
+name: Hosted window regression
+
+on:
+  push:
+    branches: [main, 'perf/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hosted-window-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  x11:
+    name: Jian desktop grid (Xvfb, Vulkan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      WGPU_BACKEND: vulkan
+      WINIT_X11_SCALE_FACTOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev fonts-dejavu-core mesa-vulkan-drivers libvulkan1 xvfb xauth python3-xlib
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: hosted-window-release
+      - run: cargo build --release --locked -p jian-gallery --example ci_window
+      - name: Measure only the spawned grid in a private display
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          unset WAYLAND_DISPLAY DISPLAY
+          timeout 180s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+            sh -ec 'export JIAN_CI_DISPLAY="$DISPLAY"; exec /usr/bin/python3 .github/scripts/window_perf.py'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-perf-${{ github.sha }}
+          path: window-perf.json
+          if-no-files-found: warn

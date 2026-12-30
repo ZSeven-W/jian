@@ -1,0 +1,78 @@
+//! Hosted Xvfb regression fixture. Refuse to create a local window.
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "desktop"))]
+fn main() {
+    let display = std::env::var("DISPLAY").expect("dedicated display");
+    assert!(
+        std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && std::env::var("JIAN_CI_DISPLAY").as_deref() == Ok(display.as_str())
+            && display.starts_with(':')
+            && display != ":0",
+        "requires hosted Xvfb"
+    );
+    grid::run();
+}
+
+#[cfg(not(all(target_os = "linux", not(target_env = "ohos"), feature = "desktop")))]
+fn main() {
+    eprintln!("The window probe requires the hosted Linux desktop job.");
+    std::process::exit(77);
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "desktop"))]
+mod grid {
+    use jian_ui::prelude::*;
+    struct Grid(bool);
+    impl Render for Grid {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let handle = cx.entity();
+            let bg = if self.0 {
+                Color::rgb_u8(137, 48, 203)
+            } else {
+                Color::rgb_u8(16, 135, 87)
+            };
+            let mut content = v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(10.)
+                .bg(Color::rgb_u8(243, 245, 247))
+                .on_key_down(move |event, _, app| {
+                    if !event.repeat && matches!(event.keystroke.key.as_str(), "enter" | "return") {
+                        handle.update(app, |grid, cx| {
+                            grid.0 = !grid.0;
+                            cx.notify()
+                        });
+                        true
+                    } else {
+                        false
+                    }
+                });
+            for row in 0..10 {
+                let mut r = h_flex().gap(8.);
+                for col in 0..10 {
+                    let n = (if self.0 { 200 } else { 100 }) + row * 10 + col;
+                    r = r.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(72.)
+                            .h(44.)
+                            .bg(bg)
+                            .child(text(n.to_string()).size(16.).color(Color::WHITE)),
+                    );
+                }
+                content = content.child(r);
+            }
+            content
+        }
+    }
+    pub fn run() {
+        jian_gallery::desktop::run_view("JianHostedGrid", |host| {
+            let root = host.new_entity(|_| Grid(false));
+            host.mount_root_view(&root);
+        })
+        .unwrap();
+    }
+}

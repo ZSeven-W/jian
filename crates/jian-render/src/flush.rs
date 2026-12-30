@@ -17,8 +17,8 @@ use crate::gradient_atlas::GradientRampAtlas;
 use crate::image_cache::GpuImageCache;
 use crate::path_cache::PathMeshCache;
 use crate::pipelines::{
-    ImageUniform, LineInstance, MeshUniform, MeshVertex, PathUniform, PipelineSet, SdfQuadInstance,
-    ShadowInstance, SpriteInstance, ViewportUniform,
+    DrawPipelines, ImageUniform, LineInstance, MeshUniform, MeshVertex, PathUniform,
+    SdfQuadInstance, ShadowInstance, SpriteInstance, ViewportUniform,
 };
 use crate::render_pass_graph::BlitMode;
 use crate::tables::{ClipScopeTable, TransformTable};
@@ -117,7 +117,7 @@ pub(crate) struct FlushContext<'a> {
     pub backdrop_view: Option<&'a wgpu::TextureView>,
     pub arena: &'a mut FrameBufferArena,
     pub cached_bgs: &'a mut Option<CachedFrameBindGroups>,
-    pub pipelines: &'a PipelineSet,
+    pub pipelines: &'a DrawPipelines,
     /// Whether `VectorPathBatch` should engage the `1px` analytical AA Fringe fallback.
     pub use_aa_fringe: bool,
 }

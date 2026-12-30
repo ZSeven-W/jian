@@ -107,6 +107,15 @@ jobs:
           "$tool" run @embedded
           "$tool" run packaging/harmony-pc/examples/counter.json --op packaging/harmony-pc/examples/counter.op
           "$tool" matrix --out "$work/semantic" > "$work/semantic.json"
+      - name: Headless performance invariants
+        if: matrix.name == 'linux-x86_64'
+        run: target/${{ matrix.target }}/debug/jian-ui-test stress --runs 8 --gpu > headless-perf.json
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'linux-x86_64'
+        with:
+          name: headless-perf
+          path: headless-perf.json
+          if-no-files-found: error
       - name: Compare fixed-font visual fixtures on the same adapter
         if: matrix.name == 'linux-x86_64'
         shell: bash

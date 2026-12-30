@@ -15,7 +15,7 @@ use jian_gpu::wgpu;
 
 use crate::atlas::GlyphAndIconAtlas;
 use crate::gradient_atlas::GradientRampAtlas;
-use crate::pipelines::PipelineSet;
+use crate::pipelines::DrawPipelines;
 use crate::tables::{ClipScopeTable, TransformTable};
 
 /// Dynamic uniform slot stride (aligned to 256 bytes, large enough for every
@@ -246,7 +246,7 @@ impl CachedFrameBindGroups {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
-        pipelines: &PipelineSet,
+        pipelines: &DrawPipelines,
         custom_frame_bgl: &wgpu::BindGroupLayout,
         arena: &FrameBufferArena,
         transform_table: &TransformTable,

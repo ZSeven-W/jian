@@ -129,13 +129,13 @@ impl TaffyLayoutTree {
     }
 
     pub fn request_layout(&mut self, style: taffy::Style, children: &[LayoutId]) -> LayoutId {
-        let child_ids: Vec<NodeId> = children.iter().map(|c| c.0).collect();
+        let child_ids = children.iter().map(|c| c.0);
         let slot = self.cursor;
         self.cursor += 1;
         // Layout requests are post-order. A changed edge retires the suffix.
         // Keep the prefix alive for this frame and compact on the next one.
         if let Some((id, previous)) = self.slots.get(slot) {
-            if *previous == child_ids {
+            if previous.iter().copied().eq(child_ids.clone()) {
                 if self.tree.style(*id).is_ok_and(|s| s == &style) {
                     self.reused += 1;
                 } else {
@@ -146,6 +146,7 @@ impl TaffyLayoutTree {
             self.slots.truncate(slot);
             self.rebuild = true;
         }
+        let child_ids: Vec<NodeId> = child_ids.collect();
         let node = if child_ids.is_empty() {
             self.tree
                 .new_leaf(style)

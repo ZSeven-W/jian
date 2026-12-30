@@ -123,26 +123,26 @@ impl FocusTracker {
     /// Returns the active [`KeyContext`] stack for the currently focused element
     /// (ordered root -> focused leaf).
     pub fn active_context_stack(&self) -> Vec<KeyContext> {
-        let Some(focused) = self.focused else {
-            return Vec::new();
-        };
-        self.nodes
-            .iter()
-            .find(|n| n.id == focused)
-            .map(|n| n.context_stack.clone())
-            .unwrap_or_default()
+        self.active_contexts().to_vec()
+    }
+
+    pub(crate) fn active_contexts(&self) -> &[KeyContext] {
+        self.active_node().map_or(&[], |node| &node.context_stack)
     }
 
     /// Returns the focus path from root to the focused node (inclusive).
     pub fn focused_path(&self) -> Vec<FocusId> {
-        let Some(focused) = self.focused else {
-            return Vec::new();
-        };
-        self.nodes
-            .iter()
-            .find(|n| n.id == focused)
-            .map(|n| n.focus_path.clone())
-            .unwrap_or_else(|| vec![focused])
+        self.focus_path().to_vec()
+    }
+
+    pub(crate) fn focus_path(&self) -> &[FocusId] {
+        self.active_node()
+            .map_or(self.focused.as_slice(), |node| &node.focus_path)
+    }
+
+    fn active_node(&self) -> Option<&RegisteredFocusNode> {
+        let id = self.focused?;
+        self.nodes.iter().find(|node| node.id == id)
     }
 
     /// Compute the tab-ordered list of eligible focusable nodes (respecting any active

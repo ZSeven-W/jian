@@ -33,6 +33,13 @@ use crate::window::{
     Window,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::PreparedWindow;
+
+mod present;
+
 /// Structured error enum for [`WgpuWindowHost`].
 #[derive(Debug, Error)]
 pub enum WgpuHostError {
@@ -103,11 +110,33 @@ impl WgpuWindowHost {
     /// allowing full `jian-ui` layout, input dispatch, `RenderScene` recording,
     /// and `accesskit::TreeUpdate` emission before or alongside async WebGPU init.
     pub fn new_scene_only(physical_width: u32, physical_height: u32, scale_factor: f32) -> Self {
+        Self::scene_with_fonts(physical_width, physical_height, scale_factor, None)
+    }
+
+    /// Share a typography cache across independent scene-only windows.
+    pub fn new_scene_with_text_engine(
+        width: u32,
+        height: u32,
+        scale: f32,
+        fonts: Arc<jian_render::JianTextEngine>,
+    ) -> Self {
+        Self::scene_with_fonts(width, height, scale, Some(fonts))
+    }
+
+    fn scene_with_fonts(
+        physical_width: u32,
+        physical_height: u32,
+        scale_factor: f32,
+        fonts: Option<Arc<jian_render::JianTextEngine>>,
+    ) -> Self {
         let clamped_scale = scale_factor.max(0.25);
         let size = PhysicalSize::new(physical_width.max(1), physical_height.max(1));
         let logical_w = size.width as f32 / clamped_scale;
         let logical_h = size.height as f32 / clamped_scale;
-        let window = Window::new(logical_w, logical_h, clamped_scale);
+        let mut window = Window::new(logical_w, logical_h, clamped_scale);
+        if let Some(fonts) = fonts {
+            window.set_text_engine(fonts);
+        }
         let painter = PainterSceneAdapter::with_shared_text_engine(
             size.width,
             size.height,
@@ -189,12 +218,7 @@ impl WgpuWindowHost {
         physical_height: u32,
         scale_factor: f32,
     ) -> WgpuHostResult<Self> {
-        let ctx = GpuContext::new_headless(config)?;
-        let renderer = GpuRenderer::new(&ctx);
-        let mut host = Self::new_scene_only(physical_width, physical_height, scale_factor);
-        host.gpu = Some(ctx);
-        host.renderer = Some(renderer);
-        Ok(host)
+        Ok(PreparedWindow::new(config)?.into_host(physical_width, physical_height, scale_factor))
     }
 
     /// Synchronously initialize a headless offscreen `wgpu` host for deterministic
@@ -373,6 +397,9 @@ impl WgpuWindowHost {
 
     /// Detach the active swapchain surface while keeping the underlying [`GpuContext`] alive.
     pub fn detach_surface(&mut self) {
+        if let Some(r) = &mut self.renderer {
+            r.forget_frame();
+        }
         self.surface_slot.detach_surface();
     }
 
@@ -386,6 +413,14 @@ impl WgpuWindowHost {
     ) -> WgpuHostResult<()> {
         let clamped_scale = scale_factor.max(0.25);
         let size = PhysicalSize::new(physical_width.max(1), physical_height.max(1));
+        // Window creation and display transitions often emit duplicate resizes.
+        // Lost/outdated swapchains reconfigure through SurfaceSlot directly.
+        if size == self.physical_size
+            && clamped_scale == self.scale_factor
+            && !self.is_device_lost()
+        {
+            return Ok(());
+        }
         if self.surface_slot.is_attached() {
             if let Some(ctx) = self.gpu.as_ref() {
                 self.surface_slot.resize(ctx, size, clamped_scale)?;
@@ -429,6 +464,20 @@ impl WgpuWindowHost {
             },
             &mut self.app,
         )
+    }
+
+    /// Dispatch a pointer move and report whether hover or a listener may
+    /// have changed the image. A listener may mutate state even when bubbling.
+    pub fn pointer_moved(&mut self, position: Point2D, modifiers: Modifiers) -> bool {
+        self.window
+            .move_and_damage(
+                MouseMoveEvent {
+                    position,
+                    modifiers,
+                },
+                &mut self.app,
+            )
+            .1
     }
 
     pub fn mouse_down(
@@ -596,6 +645,11 @@ impl WgpuWindowHost {
     /// Run `jian-ui`'s 3-phase pipeline (`request_layout -> prepaint -> paint`)
     /// into a [`RenderScene`] and return the scene plus [`FrameReport`].
     pub fn render_scene(&mut self) -> WgpuHostResult<(RenderScene, FrameReport)> {
+        let (scene, portals) = self.record_scene()?;
+        Ok((scene, self.frame_report(portals, false)))
+    }
+
+    fn record_scene(&mut self) -> WgpuHostResult<(RenderScene, usize)> {
         if let (Some(renderer), Some(gpu)) = (&self.renderer, &self.gpu) {
             self.painter
                 .set_resident_cached_layers(renderer.cached_layer_keys());
@@ -611,86 +665,19 @@ impl WgpuWindowHost {
         // Views lay out and paint in logical px; the targets are physical.
         let scene = self.painter.take_scene().into_dpi_scaled(self.scale_factor);
         self.frame_count += 1;
-        let report = FrameReport {
+        Ok((scene, deferred_portal_count))
+    }
+
+    fn frame_report(&self, deferred_portal_count: usize, recovered_device: bool) -> FrameReport {
+        FrameReport {
             frame_index: self.frame_count,
             physical_size: self.physical_size,
             scale_factor: self.scale_factor,
             deferred_portal_count,
             device_epoch: self.device_epoch(),
-            recovered_device: false,
+            recovered_device,
             a11y_tree: self.window.build_a11y_tree_update(),
-        };
-        Ok((scene, report))
-    }
-
-    /// Render the mounted root view and present it to the attached [`SurfaceSlot`].
-    ///
-    /// Automatically reconfigures on `SurfaceOutdated` and recovers on `DeviceLost`
-    /// (on native platforms) before re-rendering.
-    pub fn present_surface_frame(
-        &mut self,
-        pre_present_notify: impl FnOnce(),
-    ) -> WgpuHostResult<FrameReport> {
-        if !self.surface_slot.is_attached() {
-            return Err(WgpuHostError::SurfaceNotAttached);
         }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        let recovered = if self.is_device_lost() {
-            let _ = self.recover_device()?;
-            true
-        } else {
-            false
-        };
-        #[cfg(target_arch = "wasm32")]
-        let recovered = false;
-
-        let (scene, mut report) = self.render_scene()?;
-        report.recovered_device = recovered;
-        report.device_epoch = self.device_epoch();
-
-        let ctx = self.gpu.as_ref().ok_or(WgpuHostError::GpuNotInitialized)?;
-        let renderer = self
-            .renderer
-            .as_mut()
-            .ok_or(WgpuHostError::GpuNotInitialized)?;
-
-        let frame = match self.surface_slot.acquire_frame(ctx) {
-            Ok(f) => f,
-            Err(GpuError::SurfaceOutdated | GpuError::SurfaceLost) => {
-                self.surface_slot
-                    .resize(ctx, self.physical_size, self.scale_factor)?;
-                self.surface_slot.acquire_frame(ctx)?
-            }
-            Err(err) => return Err(WgpuHostError::Gpu(err)),
-        };
-
-        let render_view = self.surface_slot.msaa_view().unwrap_or(&frame.color_view);
-        let resolve_view = if self.surface_slot.msaa_view().is_some() {
-            Some(&frame.color_view)
-        } else {
-            None
-        };
-        let ds_view = self
-            .surface_slot
-            .depth_stencil_view()
-            .ok_or(WgpuHostError::SurfaceNotAttached)?;
-
-        renderer.render_to_views(
-            ctx,
-            &frame.output.texture,
-            &frame.color_view,
-            render_view,
-            resolve_view,
-            ds_view,
-            (frame.physical_size.width, frame.physical_size.height),
-            frame.view_format.to_wgpu(),
-            self.surface_slot.sample_count(),
-            &scene,
-        )?;
-        pre_present_notify();
-        frame.present();
-        Ok(report)
     }
 
     /// Render an entire 3D view with no 2D overlay. Keep the
@@ -755,7 +742,7 @@ impl WgpuWindowHost {
             .as_ref()
             .ok_or(WgpuHostError::OffscreenNotInitialized)?;
 
-        let rgba8 = renderer.capture_offscreen(ctx, target, &scene)?;
+        let rgba8 = renderer.capture_ui(ctx, target, scene)?;
         Ok((report, rgba8))
     }
 }

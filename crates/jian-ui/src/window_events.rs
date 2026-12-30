@@ -13,9 +13,8 @@ use crate::action::{Action, Modifiers};
 use crate::entity::App;
 use crate::window::{
     ActionListener, ClickEvent, ClickListener, Hitbox, HitboxBehavior, HitboxId, KeyDownEvent,
-    KeyDownListener, MouseButton, MouseDownEvent, MouseDownListener, MouseMoveEvent,
-    MouseMoveListener, MouseUpEvent, MouseUpListener, ScrollWheelEvent, ScrollWheelListener,
-    TouchPhase, Window,
+    MouseButton, MouseDownEvent, MouseDownListener, MouseMoveEvent, MouseMoveListener,
+    MouseUpEvent, MouseUpListener, ScrollWheelEvent, ScrollWheelListener, TouchPhase, Window,
 };
 
 impl Window {
@@ -40,20 +39,38 @@ impl Window {
         out
     }
 
-    pub(crate) fn refresh_hovered_elements(&mut self) {
+    pub(crate) fn refresh_hovered_elements(&mut self) -> Vec<Hitbox> {
+        let hits = self.hit_test(self.mouse_position);
         self.hovered_elements.clear();
-        for hb in self.hit_test(self.mouse_position) {
-            if let Some(id) = hb.element_id {
-                self.hovered_elements.insert(id);
-            }
-        }
+        self.hovered_elements
+            .extend(hits.iter().filter_map(|hb| hb.element_id.clone()));
+        hits
     }
 
     /// Dispatch a pointer move event, updating hover state and invoking matching listeners.
     pub fn dispatch_mouse_move(&mut self, event: MouseMoveEvent, cx: &mut App) -> bool {
+        self.move_and_damage(event, cx).0
+    }
+
+    pub(crate) fn move_and_damage(&mut self, event: MouseMoveEvent, cx: &mut App) -> (bool, bool) {
         self.mouse_position = event.position;
-        self.refresh_hovered_elements();
         let hits = self.hit_test(event.position);
+        let mut changed = false;
+        let mut count = 0;
+        for id in hits.iter().filter_map(|hit| hit.element_id.as_ref()) {
+            count += 1;
+            changed |= !self.hovered_elements.contains(id);
+        }
+        changed |= count != self.hovered_elements.len();
+        if changed {
+            self.hovered_elements.clear();
+            self.hovered_elements
+                .extend(hits.iter().filter_map(|hit| hit.element_id.clone()));
+        }
+        if self.mouse_move_listeners.is_empty() {
+            cx.flush_effects();
+            return (false, changed);
+        }
         let hit_ids: HashSet<HitboxId> = hits.iter().map(|h| h.id).collect();
         let mut listeners: Vec<(i32, u64, MouseMoveListener)> = self
             .mouse_move_listeners
@@ -63,6 +80,7 @@ impl Window {
             .collect();
         listeners.sort_by_key(|entry| Reverse((entry.0, entry.1)));
 
+        changed |= !listeners.is_empty();
         let mut handled = false;
         for (_, _, handler) in listeners {
             if handler(&event, self, cx) {
@@ -71,15 +89,14 @@ impl Window {
             }
         }
         cx.flush_effects();
-        handled
+        (handled, changed)
     }
 
     /// Dispatch a pointer button down event in Portal-priority reverse paint order.
     pub fn dispatch_mouse_down(&mut self, event: MouseDownEvent, cx: &mut App) -> bool {
         self.reset_window_caret();
         self.mouse_position = event.position;
-        self.refresh_hovered_elements();
-        let hits = self.hit_test(event.position);
+        let hits = self.refresh_hovered_elements();
         self.active_hitbox = hits.first().map(|h| h.id);
         self.active_element = hits.iter().find_map(|h| h.element_id.clone());
 
@@ -117,8 +134,7 @@ impl Window {
     /// Dispatch a pointer button up event; fires `on_click` on the topmost matching hitbox.
     pub fn dispatch_mouse_up(&mut self, event: MouseUpEvent, cx: &mut App) -> bool {
         self.mouse_position = event.position;
-        self.refresh_hovered_elements();
-        let hits = self.hit_test(event.position);
+        let hits = self.refresh_hovered_elements();
         let hit_ids: HashSet<HitboxId> = hits.iter().map(|h| h.id).collect();
 
         let mut up_listeners: Vec<(i32, u64, MouseUpListener)> = self
@@ -284,6 +300,32 @@ impl Window {
         }
     }
 
+    fn bubble_key(&mut self, event: &KeyDownEvent, cx: &mut App) -> bool {
+        // Most windows have only one eligible listener. Snapshot the handlers
+        // before calling user code, but allocate a list only if it can bubble.
+        let path = self.focus_tracker.focus_path();
+        let mut eligible = self.key_down_listeners.iter().filter_map(|listener| {
+            let depth = match listener.focus_id {
+                Some(id) => path.iter().position(|&node| node == id)? + 1,
+                None => 0,
+            };
+            Some((depth, listener.paint_order, Rc::clone(&listener.handler)))
+        });
+        let Some(first) = eligible.next() else {
+            return false;
+        };
+        let Some(second) = eligible.next() else {
+            let (_, _, handler) = first;
+            return handler(event, self, cx);
+        };
+        let mut candidates = vec![first, second];
+        candidates.extend(eligible);
+        candidates.sort_unstable_by_key(|entry| Reverse((entry.0, entry.1)));
+        candidates
+            .into_iter()
+            .any(|(_, _, handler)| handler(event, self, cx))
+    }
+
     /// Dispatch a keyboard key-down event:
     /// 1. Bubble through `on_key_down` listeners along the active focus chain.
     /// 2. Resolve `(keystroke, active_context_stack)` through [`App::keymap`] and
@@ -291,31 +333,13 @@ impl Window {
     /// 3. Handle built-in `Tab` / `Shift-Tab` focus traversal if still unconsumed.
     pub fn dispatch_key_down(&mut self, event: KeyDownEvent, cx: &mut App) -> bool {
         self.reset_window_caret();
-        let focus_path = self.focus_tracker.focused_path();
-        let mut candidates: Vec<(usize, u64, KeyDownListener)> = Vec::new();
-        for l in &self.key_down_listeners {
-            let depth = match l.focus_id {
-                Some(fid) => {
-                    let Some(pos) = focus_path.iter().position(|id| *id == fid) else {
-                        continue;
-                    };
-                    pos + 1
-                }
-                None => 0,
-            };
-            candidates.push((depth, l.paint_order, Rc::clone(&l.handler)));
-        }
-        candidates.sort_by_key(|entry| Reverse((entry.0, entry.1)));
-
-        for (_, _, handler) in candidates {
-            if handler(&event, self, cx) {
-                cx.flush_effects();
-                return true;
-            }
+        if self.bubble_key(&event, cx) {
+            cx.flush_effects();
+            return true;
         }
 
-        let contexts = self.focus_tracker.active_context_stack();
-        if let Some(action) = cx.keymap().resolve(&event.keystroke, &contexts) {
+        let contexts = self.focus_tracker.active_contexts();
+        if let Some(action) = cx.keymap().resolve(&event.keystroke, contexts) {
             if self.dispatch_action(action.as_ref(), cx) {
                 return true;
             }
@@ -375,7 +399,7 @@ impl Window {
     /// Dispatch a typed [`Action`] from the focused element up the focus chain to global handlers.
     pub fn dispatch_action(&mut self, action: &dyn Action, cx: &mut App) -> bool {
         let target_type = action.as_any().type_id();
-        let focus_path = self.focus_tracker.focused_path();
+        let focus_path = self.focus_tracker.focus_path();
         let mut candidates: Vec<(usize, u64, ActionListener)> = Vec::new();
         for l in &self.action_listeners {
             if l.action_type != target_type {

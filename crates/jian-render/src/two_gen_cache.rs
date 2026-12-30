@@ -44,7 +44,8 @@ impl<K: Eq + Hash, V: Clone> TwoGenCache<K, V> {
 
     pub(crate) fn insert(&mut self, key: K, value: V) {
         if self.hot.len() >= self.cap && !self.hot.contains_key(&key) {
-            self.cold = std::mem::take(&mut self.hot);
+            self.cold.clear();
+            std::mem::swap(&mut self.hot, &mut self.cold);
         }
         self.hot.insert(key, value);
     }

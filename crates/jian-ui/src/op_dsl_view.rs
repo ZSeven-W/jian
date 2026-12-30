@@ -30,6 +30,7 @@ use crate::window::{EmbeddedA11ySubtree, HitboxBehavior, MouseButton, Window};
 /// Standard `jian-ui` [`crate::Render`] view wrapping a live `.op` [`jian_core::Runtime`].
 pub struct OpDslView {
     runtime: Runtime,
+    last_source: Option<Box<str>>,
     focus_handle: FocusHandle,
     last_layout_size: (f32, f32),
     last_directive: FrameDirective,
@@ -46,7 +47,9 @@ impl OpDslView {
     pub fn from_source(src: &str) -> UiResult<Self> {
         let mut runtime = Runtime::new();
         runtime.load_str(src)?;
-        Ok(Self::from_runtime(runtime))
+        let mut view = Self::from_runtime(runtime);
+        view.remember_source(src);
+        Ok(view)
     }
 
     /// Wrap an already-initialized [`jian_core::Runtime`] in an `OpDslView`.
@@ -54,6 +57,7 @@ impl OpDslView {
         let last_mutation_counter = runtime.mutation_counter();
         Self {
             runtime,
+            last_source: None,
             focus_handle: FocusHandle::new(),
             last_layout_size: (0.0, 0.0),
             last_directive: FrameDirective {
@@ -93,6 +97,7 @@ impl OpDslView {
     /// Mutable access to the underlying `.op` [`Runtime`]; callers mutating runtime state
     /// should call [`Self::sync_dirty_to_notify`] afterwards.
     pub fn runtime_mut(&mut self) -> &mut Runtime {
+        self.last_source = None;
         &mut self.runtime
     }
 
@@ -108,14 +113,26 @@ impl OpDslView {
 
     /// Hot-reload `.op` source while preserving live `$state.*` values in `StateGraph`.
     pub fn hot_reload_str(&mut self, src: &str, cx: &mut Context<Self>) -> UiResult<()> {
+        if self.last_source.as_deref() == Some(src) {
+            return Ok(());
+        }
+        self.last_source = None;
         self.runtime.load_str_and_relayout(src)?;
+        self.remember_source(src);
         self.last_layout_size = (0.0, 0.0);
         self.bridge_notify(cx);
         Ok(())
     }
 
+    // Skip identical editor/agent updates with exact equality. Bound retained
+    // source memory and invalidate before any access that can replace the document.
+    fn remember_source(&mut self, src: &str) {
+        self.last_source = (src.len() <= 512 * 1024).then(|| src.into());
+    }
+
     /// Hot-swap the parsed [`PenDocument`] while preserving live `StateGraph` entries.
     pub fn replace_document(&mut self, doc: PenDocument, cx: &mut Context<Self>) -> UiResult<()> {
+        self.last_source = None;
         self.runtime.replace_document(doc)?;
         self.last_layout_size = (0.0, 0.0);
         self.bridge_notify(cx);

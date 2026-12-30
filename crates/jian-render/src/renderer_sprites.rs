@@ -93,13 +93,7 @@ impl GpuRenderer {
                 stencil_depth,
             ],
         };
-        if let Some(PendingDraw::Sprites(list)) = pending.last_mut() {
-            if list.last().map(|s| s.ids[3]) == Some(inst.ids[3]) {
-                list.push(inst);
-                return Ok(true);
-            }
-        }
-        pending.push(PendingDraw::Sprites(vec![inst]));
+        crate::renderer::batching::push_sprite(pending, inst, transform);
         Ok(true)
     }
 }

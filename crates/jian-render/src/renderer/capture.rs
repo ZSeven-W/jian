@@ -1,6 +1,47 @@
-//! Capture a 3D-only viewport without an extra composition pass.
+//! GPU presentation and offscreen rendering entry points.
 use super::{wgpu, GpuContext, GpuRenderer, OffscreenTarget, RectF, RenderError, RenderScene};
 impl GpuRenderer {
+    /// Compile common UI pipelines while a native host is waiting for its
+    /// first drawable. A different format or sample count simply gets its
+    /// own entry at draw time. Effects stay lazy.
+    pub fn prewarm_ui(&mut self, ctx: &GpuContext, format: jian_gpu::SurfaceFormat) {
+        self.sync_epoch(ctx);
+        let format = format.to_wgpu();
+        let samples = jian_gpu::select_sample_count(
+            ctx.adapter(),
+            format,
+            ctx.capabilities().msaa_sample_count,
+        );
+        let pipelines = self
+            .pipelines
+            .entry((format, samples))
+            .or_insert_with(|| super::DrawPipelines::deferred(ctx.device(), format, samples));
+        let _ = pipelines.sdf_quad.pick(false);
+        let _ = pipelines.atlas_sprite.pick(false);
+    }
+
+    /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.
+    pub fn render_to_offscreen(
+        &mut self,
+        ctx: &GpuContext,
+        target: &OffscreenTarget,
+        scene: &RenderScene,
+    ) -> Result<(), RenderError> {
+        let format = jian_gpu::assert_non_srgb_format(target.format().to_wgpu())?;
+        self.render_to_views(
+            ctx,
+            target.color_texture(),
+            target.color_view(),
+            target.render_view(),
+            target.resolve_target(),
+            target.depth_stencil_view(),
+            (target.width(), target.height()),
+            format,
+            target.sample_count(),
+            scene,
+        )
+    }
+
     /// Render `scene` onto an arbitrary swapchain or offscreen target.
     #[allow(clippy::too_many_arguments)]
     pub fn render_to_views(
@@ -27,6 +68,7 @@ impl GpuRenderer {
             format,
             sample_count,
             scene,
+            None,
             |encoder| {
                 ctx.queue().submit(Some(encoder.finish()));
                 Ok(())
@@ -53,6 +95,7 @@ impl GpuRenderer {
             target.format().to_wgpu(),
             target.sample_count(),
             scene,
+            None,
             |encoder| Ok(target.submit_and_readback(ctx, encoder)?),
         )
     }

@@ -96,13 +96,15 @@ impl JianTextEngine {
     pub fn register_font_bytes(&self, bytes: Vec<u8>) {
         let shared = Arc::new(bytes);
         if let Ok(mut guard) = self.inner.lock() {
-            let _ = guard.font_system.register_font_bytes((*shared).clone());
+            let _ = guard
+                .font_system
+                .register_shared_font(Arc::clone(&shared), None);
             guard.shape_cache.clear();
             guard.glyph_cache.clear();
         }
         if let Ok(measure) = self.measure.lock() {
             measure.with_font_system_mut(|fs| {
-                let _ = fs.register_font_bytes((*shared).clone());
+                let _ = fs.register_shared_font(Arc::clone(&shared), None);
             });
         }
         if let Ok(mut caches) = self.measure_cache.lock() {
@@ -420,6 +422,8 @@ impl JianTextEngine {
                 return cached;
             }
         }
+        // Share the single-line width cache in both directions with label layout.
+        let width = self.measure_text_family_styled(text, size, family, weight, italic);
         let Ok(measure) = self.measure.lock() else {
             return TextMetrics::line_box(0.0, size);
         };
@@ -436,17 +440,6 @@ impl JianTextEngine {
             letter_spacing: 0.0,
         };
         let runs = [run];
-        let width = if text.is_empty() {
-            0.0
-        } else {
-            measure
-                .measure(&MeasureRequest {
-                    runs: &runs,
-                    max_width: None,
-                    line_height: 0.0,
-                })
-                .width
-        };
         let layout = measure.shape_paragraph(&ParagraphSpec {
             runs: &runs,
             line_height: 0.0,
@@ -551,7 +544,7 @@ impl JianTextEngine {
             0.0
         };
         let default_color = span_colors.first().copied().unwrap_or(Color4::BLACK);
-        let mut sprites = Vec::new();
+        let mut sprites = Vec::with_capacity(shaped.runs.iter().map(|r| r.glyphs.len()).sum());
 
         for shaped_run in &shaped.runs {
             let run_color = span_colors

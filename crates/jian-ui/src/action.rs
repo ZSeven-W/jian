@@ -50,7 +50,7 @@ impl Keystroke {
     /// Construct a normalized keystroke from a key name and modifiers.
     pub fn new(key: impl Into<String>, modifiers: Modifiers) -> Self {
         Self {
-            key: normalize_key_name(&key.into()),
+            key: normalize_key_name(key.into()),
             modifiers,
         }
     }
@@ -105,13 +105,19 @@ impl Keystroke {
     }
 }
 
-fn normalize_key_name(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+fn normalize_key_name(mut key: String) -> String {
+    // Keep the caller's allocation for the common, already canonical names.
+    key.make_ascii_lowercase();
+    if key == " " {
+        return "space".to_string();
+    }
+    match key.trim() {
         "esc" => "escape".to_string(),
         "return" => "enter".to_string(),
-        "spacebar" | " " => "space".to_string(),
+        "spacebar" => "space".to_string(),
         "del" => "delete".to_string(),
-        other => other.to_string(),
+        name if name.len() == key.len() => key,
+        name => name.to_string(),
     }
 }
 

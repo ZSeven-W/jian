@@ -87,7 +87,7 @@ pub struct FontSystem {
     synced_generation: u64,
     local_generation: u64,
     registered_hashes: HashSet<u64>,
-    instance_blobs: Vec<(Vec<u8>, Option<String>)>,
+    instance_blobs: Vec<(Arc<Vec<u8>>, Option<String>)>,
     /// Bytes of every face registered into `context`, for `cmap` coverage
     /// queries (fontique exposes no per-codepoint lookup of its own).
     coverage_blobs: Vec<Arc<Vec<u8>>>,
@@ -241,12 +241,21 @@ impl FontSystem {
         bytes: Vec<u8>,
         family_override: Option<&str>,
     ) -> TextResult<Vec<FontFaceInfo>> {
+        self.register_shared_font(Arc::new(bytes), family_override)
+    }
+
+    /// Share the same owned font bytes between shaping, measurement and registry rebuilds.
+    pub fn register_shared_font(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        family_override: Option<&str>,
+    ) -> TextResult<Vec<FontFaceInfo>> {
         let meta = parse_font_meta(&bytes)?;
         let hash = meta.hash;
 
         self.instance_blobs
             .push((bytes.clone(), family_override.map(str::to_string)));
-        let faces = self.register_blob_inner(Arc::new(bytes), hash, family_override);
+        let faces = self.register_blob_inner(bytes, hash, family_override);
         if faces.is_empty() {
             return Err(TextError::InvalidFontData(
                 "fontique registered zero faces from font bytes".into(),
@@ -282,7 +291,7 @@ impl FontSystem {
             let local_blobs = self.instance_blobs.clone();
             for (bytes, family_override) in local_blobs {
                 let hash = content_hash(&bytes);
-                let _ = self.register_blob_inner(Arc::new(bytes), hash, family_override.as_deref());
+                let _ = self.register_blob_inner(bytes, hash, family_override.as_deref());
             }
         }
 

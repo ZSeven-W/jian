@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use jian_gpu::{wgpu, GpuContext, TransientTexture};
 
 use crate::frame_buffers::FrameBufferArena;
-use crate::pipelines::PipelineSet;
+use crate::pipelines::DrawPipelines;
 
 /// Uniform block of `glass_refract.wgsl` (all lengths in parent pixels).
 #[repr(C)]
@@ -32,7 +32,7 @@ pub(crate) struct GlassUniform {
 pub(crate) fn run_glass_refract_pass(
     ctx: &GpuContext,
     encoder: &mut wgpu::CommandEncoder,
-    pipelines: &PipelineSet,
+    pipelines: &DrawPipelines,
     arena: &mut FrameBufferArena,
     linear_sampler: &wgpu::Sampler,
     transparent_view: &wgpu::TextureView,

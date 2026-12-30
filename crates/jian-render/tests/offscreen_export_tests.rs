@@ -642,3 +642,48 @@ fn initial_solid_fill_respects_clipping_transparency_and_draw_order() {
     assert!(frame.pixel(0, 0)[3].abs_diff(128) <= 1);
     assert_eq!(frame.pixel(25, 25), [0, 255, 0, 255]);
 }
+
+#[test]
+fn retained_damage_matches_full_redraw_after_move_removal_and_target_change() {
+    let _guard = lock_gpu();
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).unwrap();
+    let mut retained = GpuRenderer::new(&ctx);
+    let mut reference = GpuRenderer::new(&ctx);
+    for samples in [1, 4] {
+        for dpi in [1., 1.5, 2.] {
+            let target = OffscreenTarget::with_sample_count(&ctx, 320, 200, samples).unwrap();
+            let other = OffscreenTarget::with_sample_count(&ctx, 320, 200, samples).unwrap();
+            for (i, x) in [Some(42.), Some(46.5), None, Some(36.), Some(0.)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut s = RenderScene::new(Color4::new(0.2, 0.3, 0.4, 1.));
+                s.push_sdf_quad(solid_quad(RectF::new(120., 55., 24., 18.), Color4::WHITE));
+                s.save();
+                s.push_clip(ClipShape::Rect(RectF::new(0., 0., 58., 98.)));
+                if let Some(x) = x {
+                    let mut q = solid_quad(
+                        RectF::new(x, 24., 18., 16.),
+                        Color4::new(0.4, 0.2, 0.1, 0.65),
+                    );
+                    q.stroke_width = 2.;
+                    q.stroke_color = Color4::BLACK;
+                    s.push_sdf_quad(q);
+                }
+                s.restore();
+                s.push_sdf_quad(solid_quad(
+                    RectF::new(45., 32., 40., 20.),
+                    Color4::new(0.8, 0.3, 0.2, 0.4),
+                ));
+                let scene = s.into_dpi_scaled(dpi);
+                let expected = reference.capture_offscreen(&ctx, &other, &scene).unwrap();
+                let actual = retained.capture_ui(&ctx, &target, scene).unwrap();
+                assert_eq!(retained.last_damage().is_some(), (1..4).contains(&i));
+                assert!(
+                    actual.iter().eq(expected.iter()),
+                    "samples={samples} dpi={dpi} frame={i}"
+                );
+            }
+        }
+    }
+}

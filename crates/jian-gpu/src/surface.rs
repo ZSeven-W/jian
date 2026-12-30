@@ -72,6 +72,7 @@ impl SurfaceFrame {
 /// Lifecycle slot managing an optional window surface bound to a [`GpuContext`].
 pub struct SurfaceSlot {
     active: Option<ActiveSurface>,
+    event_driven: bool,
     attach_count: u64,
     detach_count: u64,
 }
@@ -81,9 +82,16 @@ impl SurfaceSlot {
     pub fn new() -> Self {
         Self {
             active: None,
+            event_driven: false,
             attach_count: 0,
             detach_count: 0,
         }
+    }
+
+    /// Choose the event-driven presentation policy at the next attachment.
+    /// Continuous rendering keeps the default two frames in flight.
+    pub fn set_event_driven(&mut self, enabled: bool) {
+        self.event_driven = enabled;
     }
 
     pub fn is_attached(&self) -> bool {
@@ -108,6 +116,28 @@ impl SurfaceSlot {
 
     pub fn view_format(&self) -> Option<SurfaceFormat> {
         self.active.as_ref().map(|a| a.view_format)
+    }
+
+    /// Have Metal submit the next drawable with the caller's Core Animation
+    /// transaction. Returns false if detached or using a different backend.
+    /// This does not change the swapchain's presentation mode or queue depth.
+    ///
+    /// # Safety
+    /// Call on the AppKit main thread immediately after attaching the window,
+    /// before acquiring its first drawable. The caller must own presentation
+    /// of this layer and commit transactions on that same thread.
+    #[cfg(target_os = "macos")]
+    pub unsafe fn enable_metal_transactions(&mut self) -> bool {
+        let Some(active) = self.active.as_ref() else {
+            return false;
+        };
+        // SAFETY: the HAL guard and layer lock stay local. No raw object
+        // escapes and we neither destroy nor replace any wgpu resources.
+        let Some(metal) = (unsafe { active.surface.as_hal::<wgpu::hal::api::Metal>() }) else {
+            return false;
+        };
+        metal.render_layer().lock().setPresentsWithTransaction(true);
+        true
     }
 
     pub fn sample_count(&self) -> u32 {
@@ -234,6 +264,16 @@ impl SurfaceSlot {
     /// Acquire the next swapchain texture and construct a guaranteed non-sRGB
     /// [`wgpu::TextureView`] (`Bgra8Unorm` or `Rgba8Unorm`).
     pub fn acquire_frame(&mut self, ctx: &GpuContext) -> Result<SurfaceFrame, GpuError> {
+        self.try_acquire_frame(ctx)?
+            .ok_or_else(|| GpuError::SurfaceOther("surface occluded".to_string()))
+    }
+
+    /// Like [Self::acquire_frame], but let a window host suspend rendering
+    /// on occlusion until the next expose event, without parsing error text.
+    pub fn try_acquire_frame(
+        &mut self,
+        ctx: &GpuContext,
+    ) -> Result<Option<SurfaceFrame>, GpuError> {
         let active = self.active.as_mut().ok_or(GpuError::SurfaceDetached)?;
         if active.attached_epoch != ctx.device_epoch() {
             active.surface.configure(ctx.device(), &active.config);
@@ -246,9 +286,7 @@ impl SurfaceSlot {
             wgpu::CurrentSurfaceTexture::Lost => return Err(GpuError::SurfaceLost),
             wgpu::CurrentSurfaceTexture::Outdated => return Err(GpuError::SurfaceOutdated),
             wgpu::CurrentSurfaceTexture::Timeout => return Err(GpuError::SurfaceTimeout),
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                return Err(GpuError::SurfaceOther("surface occluded".to_string()))
-            }
+            wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err(GpuError::SurfaceOther(
                     "surface validation error".to_string(),
@@ -263,13 +301,13 @@ impl SurfaceSlot {
             ..Default::default()
         });
 
-        Ok(SurfaceFrame {
+        Ok(Some(SurfaceFrame {
             output,
             color_view,
             view_format: active.view_format,
             physical_size: active.physical_size,
             dpr: active.dpr,
-        })
+        }))
     }
 
     fn configure_and_store(
@@ -286,14 +324,11 @@ impl SurfaceSlot {
         let caps = surface.get_capabilities(ctx.adapter());
         let (surface_format, view_format, view_formats) = select_surface_format(&caps)?;
 
-        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
-            wgpu::PresentMode::Fifo
-        } else {
-            caps.present_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::PresentMode::Fifo)
-        };
+        let (present_mode, latency) = presentation(
+            ctx.adapter().get_info().backend,
+            self.event_driven,
+            &caps.present_modes,
+        );
 
         let alpha_mode = if caps
             .alpha_modes
@@ -318,7 +353,7 @@ impl SurfaceSlot {
             width,
             height,
             present_mode,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: latency,
             alpha_mode,
             view_formats,
         };
@@ -415,4 +450,42 @@ fn create_auxiliary_attachments(
     let ds_view = ds_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     (msaa_tex, msaa_view, ds_tex, ds_view)
+}
+
+// Prefer the newest completed frame without tearing on Vulkan. On DX12
+// limit queued frames for sporadic input. Metal uses transaction presentation.
+fn presentation(
+    backend: wgpu::Backend,
+    interactive: bool,
+    modes: &[wgpu::PresentMode],
+) -> (wgpu::PresentMode, u32) {
+    use wgpu::{
+        Backend,
+        PresentMode::{Fifo, Mailbox},
+    };
+    let fifo = if modes.contains(&Fifo) {
+        Fifo
+    } else {
+        modes.first().copied().unwrap_or(Fifo)
+    };
+    match (interactive, backend) {
+        (true, Backend::Vulkan) if modes.contains(&Mailbox) => (Mailbox, 2),
+        (true, Backend::Dx12) => (fifo, 1),
+        _ => (fifo, 2),
+    }
+}
+
+#[test]
+fn interactive_settings_respect_backend_and_capabilities() {
+    use wgpu::{
+        Backend::*,
+        PresentMode::{Fifo, Mailbox},
+    };
+    assert_eq!(presentation(Vulkan, true, &[Fifo, Mailbox]), (Mailbox, 2));
+    assert_eq!(presentation(Vulkan, true, &[Fifo]), (Fifo, 2));
+    assert_eq!(presentation(Dx12, true, &[Fifo]), (Fifo, 1));
+    for backend in [Dx12, Vulkan, Metal] {
+        assert_eq!(presentation(backend, false, &[Mailbox, Fifo]), (Fifo, 2));
+    }
+    assert_eq!(presentation(Metal, true, &[Mailbox, Fifo]), (Fifo, 2));
 }

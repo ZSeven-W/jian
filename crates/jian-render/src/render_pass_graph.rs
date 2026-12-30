@@ -9,6 +9,7 @@ use crate::error::RenderError;
 use crate::frame_buffers::FrameBufferArena;
 use crate::pipelines::{CompositeUniform, KawaseUniform, PipelineSet};
 use crate::types::{BlendMode, MaskMode};
+use std::borrow::Borrow;
 
 /// Hardware-accelerated fixed-function blit blend mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub enum BlitMode {
 pub fn run_dual_kawase_blur(
     ctx: &GpuContext,
     encoder: &mut wgpu::CommandEncoder,
-    pipelines: &PipelineSet,
+    pipelines: &PipelineSet<impl Sized, impl Borrow<wgpu::RenderPipeline>>,
     arena: &mut FrameBufferArena,
     pool: &mut TransientTexturePool,
     linear_sampler: &wgpu::Sampler,
@@ -58,7 +59,7 @@ pub fn run_dual_kawase_blur(
             ctx,
             encoder,
             arena,
-            &pipelines.kawase_down,
+            pipelines.kawase_down.borrow(),
             &pipelines.kawase_bgl,
             linear_sampler,
             src_v,
@@ -80,7 +81,7 @@ pub fn run_dual_kawase_blur(
             ctx,
             encoder,
             arena,
-            &pipelines.kawase_up,
+            pipelines.kawase_up.borrow(),
             &pipelines.kawase_bgl,
             linear_sampler,
             &current.color_view,
@@ -99,7 +100,7 @@ pub fn run_dual_kawase_blur(
         ctx,
         encoder,
         arena,
-        &pipelines.kawase_up,
+        pipelines.kawase_up.borrow(),
         &pipelines.kawase_bgl,
         linear_sampler,
         &current.color_view,
@@ -120,7 +121,7 @@ pub fn run_dual_kawase_blur(
 pub fn run_composite_pass(
     ctx: &GpuContext,
     encoder: &mut wgpu::CommandEncoder,
-    pipelines: &PipelineSet,
+    pipelines: &PipelineSet<impl Sized, impl Borrow<wgpu::RenderPipeline>>,
     arena: &mut FrameBufferArena,
     linear_sampler: &wgpu::Sampler,
     src_view: &wgpu::TextureView,
@@ -184,7 +185,7 @@ pub fn run_composite_pass(
         multiview_mask: None,
     });
     pass.set_viewport(0.0, 0.0, out_size.0 as f32, out_size.1 as f32, 0.0, 1.0);
-    pass.set_pipeline(&pipelines.composite_replace);
+    pass.set_pipeline(pipelines.composite_replace.borrow());
     pass.set_bind_group(0, &bg, &[]);
     pass.draw(0..6, 0..1);
 }
@@ -198,7 +199,7 @@ pub fn run_composite_pass(
 pub fn blit_layer_over_target(
     ctx: &GpuContext,
     encoder: &mut wgpu::CommandEncoder,
-    pipelines: &PipelineSet,
+    pipelines: &PipelineSet<impl Sized, impl Borrow<wgpu::RenderPipeline>>,
     arena: &mut FrameBufferArena,
     linear_sampler: &wgpu::Sampler,
     src_view: &wgpu::TextureView,
@@ -267,11 +268,11 @@ pub fn blit_layer_over_target(
     });
 
     let pipeline = match blit_mode {
-        BlitMode::Normal => &pipelines.composite_over,
-        BlitMode::Screen => &pipelines.composite_screen,
-        BlitMode::Multiply => &pipelines.composite_multiply,
-        BlitMode::Plus => &pipelines.composite_plus,
-        BlitMode::Replace => &pipelines.composite_replace_target,
+        BlitMode::Normal => pipelines.composite_over.borrow(),
+        BlitMode::Screen => pipelines.composite_screen.borrow(),
+        BlitMode::Multiply => pipelines.composite_multiply.borrow(),
+        BlitMode::Plus => pipelines.composite_plus.borrow(),
+        BlitMode::Replace => pipelines.composite_replace_target.borrow(),
     };
 
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

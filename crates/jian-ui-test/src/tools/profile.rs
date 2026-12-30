@@ -4,14 +4,14 @@ use jian_ui::Point2D;
 use serde_json::{json, Value};
 use std::time::Instant;
 
-fn summary(mut x: Vec<u64>) -> Value {
+pub(super) fn summary(mut x: Vec<u64>) -> Value {
     x.sort_unstable();
     if x.is_empty() {
         return Value::Null;
     }
     json!({"p50":x[(x.len()-1)/2],"p95":x[(x.len()*95).div_ceil(100)-1],"max":x[x.len()-1]})
 }
-fn resident_bytes() -> Option<u64> {
+pub(super) fn resident_bytes() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/self/status").ok()?;

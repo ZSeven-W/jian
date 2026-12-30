@@ -1,7 +1,9 @@
 //! `GpuRenderer` — spine coordinating Tier-1 instanced WGSL pipelines and Tier-2
 //! MSAA/Stencil/Mesh/CustomShader/RenderPassGraph execution.
 
+pub(crate) mod batching;
 mod capture;
+mod damage;
 use std::collections::HashMap;
 
 use jian_gpu::{
@@ -21,72 +23,30 @@ use crate::gradient_atlas::GradientRampAtlas;
 use crate::image_cache::GpuImageCache;
 use crate::path_aa_fringe::AaFringePolicy;
 use crate::path_cache::PathMeshCache;
-use crate::pipelines::{LineInstance, PipelineSet};
+use crate::pipelines::{DrawPipelines, LineInstance};
 use crate::renderer_layers::{
     compute_layer_bbox, fixed_function_blit_mode, DirtyState, ScratchBatch,
 };
-use crate::renderer_prep::push_sdf_quad_cmd;
 use crate::scene::{RenderScene, SceneOp};
 use crate::tables::{ClipScopeTable, TransformTable};
 use crate::types::{
     Affine2D, BlendMode, Color4, CornerRadii, FillRule, MaskMode, PathSeg, RectF, StrokeCap,
 };
 
-#[derive(Clone)]
-pub(crate) struct StencilClipEntry {
-    pub segments: Vec<PathSeg>,
-    pub fill_rule: FillRule,
-    pub transform: Affine2D,
-}
-
-#[derive(Clone)]
-struct SavedState {
-    transform: Affine2D,
-    analytic_clip: Option<(Affine2D, RectF, CornerRadii)>,
-    stencil_depth: usize,
-}
-
-pub(crate) enum ActiveLayerKind {
-    Composite {
-        opacity: f32,
-        blend_mode: BlendMode,
-    },
-    /// Top-level composite layer batched into the shared root-sized `ScratchBatch`.
-    ScratchComposite {
-        layer_rect: (u32, u32, u32, u32),
-        opacity: f32,
-        blend_mode: BlendMode,
-        scratch_dirty: DirtyState,
-    },
-    Blur {
-        sigma: f32,
-    },
-    BackdropBlur,
-    MaskSource {
-        mode: MaskMode,
-    },
-}
-
-pub(crate) struct ActiveLayer {
-    pub kind: ActiveLayerKind,
-    pub texture: TransientTexture,
-    /// Root-space pixel bounding box `(x, y, width, height)` of this layer.
-    pub bbox: (u32, u32, u32, u32),
-    /// Whether this layer's transient texture still needs a `LoadOp::Clear`.
-    pub needs_clear: bool,
-    pub saved_transform: Affine2D,
-    pub saved_stencil_stack: Vec<StencilClipEntry>,
-    pub saved_analytic_clip: Option<(Affine2D, RectF, CornerRadii)>,
-    pub saved_pending: Vec<PendingDraw>,
-    pub saved_dirty: DirtyState,
-}
+mod layers;
+use layers::SavedState;
+pub(crate) use layers::{ActiveLayer, ActiveLayerKind, StencilClipEntry};
 
 /// Unified pure-Rust GPU renderer executing [`RenderScene`] onto offscreen or
 /// swapchain targets.
 pub struct GpuRenderer {
+    history: Option<damage::History>,
+    last_damage: Option<(u32, u32, u32, u32)>,
+    missing_glyph: bool,
+    spare_draws: Vec<PendingDraw>,
     viewports: crate::viewport3d::Viewports,
     device_epoch: u64,
-    pub(crate) pipelines: HashMap<(wgpu::TextureFormat, u32), PipelineSet>,
+    pub(crate) pipelines: HashMap<(wgpu::TextureFormat, u32), DrawPipelines>,
     pub(crate) transform_table: TransformTable,
     pub(crate) clip_table: ClipScopeTable,
     pub(crate) gradient_atlas: GradientRampAtlas,
@@ -137,6 +97,10 @@ impl GpuRenderer {
             frame_arena: FrameBufferArena::new(device),
             cached_bgs: None,
             pending_root_clear: None,
+            history: None,
+            last_damage: None,
+            missing_glyph: false,
+            spare_draws: Vec::new(),
             scratch_batch: None,
             backdrop_snapshot: None,
             linear_sampler,
@@ -211,6 +175,7 @@ impl GpuRenderer {
         self.cached_layers = CachedLayerStore::default();
         self.frame_arena = FrameBufferArena::new(device);
         self.cached_bgs = None;
+        self.forget_frame();
         self.pending_root_clear = None;
         self.scratch_batch = None;
         self.backdrop_snapshot = None;
@@ -219,28 +184,6 @@ impl GpuRenderer {
         self.transparent_tex = tex;
         self.transparent_view = view;
         self.device_epoch = epoch;
-    }
-
-    /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.
-    pub fn render_to_offscreen(
-        &mut self,
-        ctx: &GpuContext,
-        target: &OffscreenTarget,
-        scene: &RenderScene,
-    ) -> Result<(), RenderError> {
-        let format = assert_non_srgb_format(target.format().to_wgpu())?;
-        self.render_to_views(
-            ctx,
-            target.color_texture(),
-            target.color_view(),
-            target.render_view(),
-            target.resolve_target(),
-            target.depth_stencil_view(),
-            (target.width(), target.height()),
-            format,
-            target.sample_count(),
-            scene,
-        )
     }
 
     // Keep the normal frame and readback paths on a single encoding path.
@@ -257,8 +200,10 @@ impl GpuRenderer {
         format: wgpu::TextureFormat,
         sample_count: u32,
         scene: &RenderScene,
+        damage: Option<&damage::Damage>,
         submit: impl FnOnce(wgpu::CommandEncoder) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
+        self.forget_frame();
         assert_non_srgb_format(format)?;
         self.sync_epoch(ctx);
         self.render_pending_layers(ctx, scene)?;
@@ -277,11 +222,12 @@ impl GpuRenderer {
         self.clip_table.reset();
         self.frame_arena.begin_frame();
         self.viewports.begin_frame();
-        self.pending_root_clear = Some(scene.clear_color);
+        self.missing_glyph = false;
+        self.pending_root_clear = damage.is_none().then_some(scene.clear_color);
 
         self.pipelines
             .entry((format, sample_count))
-            .or_insert_with(|| PipelineSet::new(device, format, sample_count));
+            .or_insert_with(|| DrawPipelines::deferred(device, format, sample_count));
 
         let (vw, vh) = (viewport_size.0.max(1), viewport_size.1.max(1));
         let mut root_is_opaque = scene.clear_color.a >= 0.999;
@@ -294,10 +240,13 @@ impl GpuRenderer {
         let mut stencil_stack: Vec<StencilClipEntry> = Vec::new();
         let mut save_stack: Vec<SavedState> = Vec::new();
         let mut layer_stack: Vec<ActiveLayer> = Vec::new();
-        let mut pending: Vec<PendingDraw> = Vec::new();
+        let mut pending = std::mem::take(&mut self.spare_draws);
+        if let Some(d) = damage {
+            pending.push(PendingDraw::SetScissor(Some(d.scissor)));
+        }
         let mut dirty = DirtyState::Empty;
 
-        for op in &scene.ops {
+        for op in damage::ops(scene, damage) {
             match op {
                 SceneOp::Save => save_stack.push(SavedState {
                     transform: cur_transform,
@@ -355,6 +304,14 @@ impl GpuRenderer {
                             continue;
                         }
                     }
+                    if layer_stack.is_empty()
+                        && scene.ops.len() < crate::tables::MAX_TABLE_ROWS / 2
+                        && batching::viewport(cur_transform, (vw, vh)).is_some_and(|v| {
+                            !batching::visible(quad.rect.to_array(), v, quad.stroke_width)
+                        })
+                    {
+                        continue;
+                    }
                     let inst = self.prepare_sdf_quad(
                         ctx,
                         &mut encoder,
@@ -372,7 +329,7 @@ impl GpuRenderer {
                         !stencil_stack.is_empty(),
                         stencil_stack.len() as u32,
                     )?;
-                    push_sdf_quad_cmd(&mut pending, inst);
+                    batching::push_quad(&mut pending, inst, cur_transform);
                     dirty.mark_full();
                 }
                 SceneOp::SolidRects { items, color } => {
@@ -382,7 +339,20 @@ impl GpuRenderer {
                         u32::from(!stencil_stack.is_empty()),
                         stencil_stack.len() as u32,
                     ];
-                    crate::renderer_prep::push_solid_rects(&mut pending, items, *color, ids);
+                    let viewport = if layer_stack.is_empty()
+                        && (ids[0] as usize) < crate::tables::MAX_TABLE_ROWS - 1
+                    {
+                        batching::viewport(cur_transform, (vw, vh))
+                    } else {
+                        None
+                    };
+                    crate::renderer_prep::push_solid_rects(
+                        &mut pending,
+                        items,
+                        *color,
+                        ids,
+                        viewport,
+                    );
                     dirty.mark_full();
                 }
                 SceneOp::AnalyticShadow(shadow) => {
@@ -405,6 +375,8 @@ impl GpuRenderer {
                         stencil_stack.len() as u32,
                     )? {
                         dirty.mark_full();
+                    } else {
+                        self.missing_glyph = true;
                     }
                 }
                 // Built before this frame by `render_pending_layers`.
@@ -790,6 +762,8 @@ impl GpuRenderer {
             sample_count,
         )?;
         self.release_pending_blits(&mut pending);
+        pending.clear();
+        self.spare_draws = pending;
         self.release_scratch_and_backdrop();
         while let Some(mut layer) = layer_stack.pop() {
             self.release_pending_blits(&mut layer.saved_pending);

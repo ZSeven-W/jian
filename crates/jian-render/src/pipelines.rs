@@ -15,7 +15,11 @@ pub use crate::pipeline_types::{
     PathUniform, SdfQuadInstance, ShadowInstance, SpriteInstance, ViewportUniform,
 };
 
+mod deferred;
+pub(crate) use deferred::DrawPipelines;
+
 /// Pair of pipelines: `plain` (no stencil test) and `tested` (`Equal` stencil test).
+#[derive(Clone)]
 pub struct StencilPair {
     pub plain: wgpu::RenderPipeline,
     pub tested: wgpu::RenderPipeline,
@@ -32,7 +36,7 @@ impl StencilPair {
 }
 
 /// All bind group layouts and compiled WGSL pipelines for one `(format, sample_count)`.
-pub struct PipelineSet {
+pub struct PipelineSet<S = StencilPair, P = wgpu::RenderPipeline> {
     pub format: wgpu::TextureFormat,
     pub sample_count: u32,
 
@@ -44,348 +48,63 @@ pub struct PipelineSet {
     pub composite_bgl: wgpu::BindGroupLayout,
     pub kawase_bgl: wgpu::BindGroupLayout,
 
-    pub sdf_quad: StencilPair,
-    pub analytic_shadow: StencilPair,
-    pub atlas_sprite: StencilPair,
-    pub image_quad: StencilPair,
-    pub crisp_line: StencilPair,
-    pub vector_path: StencilPair,
-    pub stencil_push: wgpu::RenderPipeline,
-    pub stencil_pop: wgpu::RenderPipeline,
-    pub mesh_gradient: StencilPair,
-    pub turbulence: StencilPair,
+    pub sdf_quad: S,
+    pub analytic_shadow: S,
+    pub atlas_sprite: S,
+    pub image_quad: S,
+    pub crisp_line: S,
+    pub vector_path: S,
+    pub stencil_push: P,
+    pub stencil_pop: P,
+    pub mesh_gradient: S,
+    pub turbulence: S,
 
-    pub composite_replace: wgpu::RenderPipeline,
-    pub composite_replace_target: wgpu::RenderPipeline,
-    pub composite_over: wgpu::RenderPipeline,
-    pub composite_screen: wgpu::RenderPipeline,
-    pub composite_multiply: wgpu::RenderPipeline,
-    pub composite_plus: wgpu::RenderPipeline,
-    pub kawase_down: wgpu::RenderPipeline,
-    pub kawase_up: wgpu::RenderPipeline,
+    pub composite_replace: P,
+    pub composite_replace_target: P,
+    pub composite_over: P,
+    pub composite_screen: P,
+    pub composite_multiply: P,
+    pub composite_plus: P,
+    pub kawase_down: P,
+    pub kawase_up: P,
     /// Liquid-glass refraction of a backdrop into a layer (composite bind layout).
-    pub glass_refract: wgpu::RenderPipeline,
+    pub glass_refract: P,
 }
 
 impl PipelineSet {
+    /// Construct every pipeline eagerly for callers that want to prewarm the device.
+    /// The renderer itself only builds pipelines that are actually drawn.
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count: u32) -> Self {
-        let global_bgl = create_global_bgl(device, false);
-        let global_grad_bgl = create_global_bgl(device, true);
-        let atlas_bgl = create_atlas_bgl(device);
-        let image_bgl = create_image_bgl(device);
-        let uniform_bgl = create_single_uniform_bgl(device);
-        let composite_bgl = create_composite_bgl(device);
-        let kawase_bgl = create_kawase_bgl(device);
-
-        let load = |label, src: &'static str| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(src.into()),
-            })
-        };
-
-        let sdf_quad_mod = load("jian-sdf-quad-wgsl", include_str!("shaders/sdf_quad.wgsl"));
-        let shadow_mod = load(
-            "jian-analytic-shadow-wgsl",
-            include_str!("shaders/analytic_shadow.wgsl"),
-        );
-        let sprite_mod = load(
-            "jian-atlas-sprite-wgsl",
-            include_str!("shaders/atlas_sprite.wgsl"),
-        );
-        let image_mod = load(
-            "jian-image-quad-wgsl",
-            include_str!("shaders/image_quad.wgsl"),
-        );
-        let line_mod = load(
-            "jian-crisp-line-wgsl",
-            include_str!("shaders/crisp_line.wgsl"),
-        );
-        let path_mod = load(
-            "jian-vector-path-wgsl",
-            include_str!("shaders/vector_path.wgsl"),
-        );
-        let mesh_mod = load(
-            "jian-mesh-gradient-wgsl",
-            include_str!("shaders/mesh_gradient.wgsl"),
-        );
-        let turb_mod = load(
-            "jian-turbulence-wgsl",
-            include_str!("shaders/turbulence.wgsl"),
-        );
-        let comp_mod = load(
-            "jian-composite-wgsl",
-            include_str!("shaders/composite.wgsl"),
-        );
-        let kawase_mod = load(
-            "jian-kawase-blur-wgsl",
-            include_str!("shaders/kawase_blur.wgsl"),
-        );
-        let glass_mod = load(
-            "jian-glass-refract-wgsl",
-            include_str!("shaders/glass_refract.wgsl"),
-        );
-        let glass_refract = build_fullscreen_pipeline(
-            device,
-            "glass-refract",
-            &composite_bgl,
-            &glass_mod,
-            "fs_main",
-            format,
-            sample_count,
-            None,
-            true,
-        );
-
-        let sdf_quad = build_stencil_pair(
-            device,
-            "sdf-quad",
-            &[Some(&global_grad_bgl)],
-            &sdf_quad_mod,
-            &[sdf_quad_layout()],
-            format,
-            sample_count,
-        );
-        let analytic_shadow = build_stencil_pair(
-            device,
-            "analytic-shadow",
-            &[Some(&global_bgl)],
-            &shadow_mod,
-            &[shadow_layout()],
-            format,
-            sample_count,
-        );
-        let atlas_sprite = build_stencil_pair(
-            device,
-            "atlas-sprite",
-            &[Some(&global_bgl), Some(&atlas_bgl)],
-            &sprite_mod,
-            &[sprite_layout()],
-            format,
-            sample_count,
-        );
-        let image_quad = build_stencil_pair(
-            device,
-            "image-quad",
-            &[Some(&global_bgl), Some(&image_bgl)],
-            &image_mod,
-            &[],
-            format,
-            sample_count,
-        );
-        let crisp_line = build_stencil_pair(
-            device,
-            "crisp-line",
-            &[Some(&global_bgl)],
-            &line_mod,
-            &[line_layout()],
-            format,
-            sample_count,
-        );
-        let vector_path = build_stencil_pair(
-            device,
-            "vector-path",
-            &[Some(&global_grad_bgl), Some(&uniform_bgl)],
-            &path_mod,
-            &[path_vertex_layout()],
-            format,
-            sample_count,
-        );
-        let stencil_push = build_stencil_mask_pipeline(
-            device,
-            "stencil-push",
-            &[Some(&global_grad_bgl), Some(&uniform_bgl)],
-            &path_mod,
-            format,
-            sample_count,
-            wgpu::StencilOperation::IncrementClamp,
-        );
-        let stencil_pop = build_stencil_mask_pipeline(
-            device,
-            "stencil-pop",
-            &[Some(&global_grad_bgl), Some(&uniform_bgl)],
-            &path_mod,
-            format,
-            sample_count,
-            wgpu::StencilOperation::DecrementClamp,
-        );
-        let mesh_gradient = build_stencil_pair(
-            device,
-            "mesh-gradient",
-            &[Some(&global_bgl), Some(&uniform_bgl)],
-            &mesh_mod,
-            &[mesh_vertex_layout()],
-            format,
-            sample_count,
-        );
-        let turbulence = build_stencil_pair(
-            device,
-            "turbulence",
-            &[Some(&global_bgl), Some(&uniform_bgl)],
-            &turb_mod,
-            &[],
-            format,
-            sample_count,
-        );
-
-        let composite_replace = build_fullscreen_pipeline(
-            device,
-            "composite-replace",
-            &composite_bgl,
-            &comp_mod,
-            "fs_main",
-            format,
-            1,
-            None,
-            false,
-        );
-        let composite_replace_target = build_fullscreen_pipeline(
-            device,
-            "composite-replace-target",
-            &composite_bgl,
-            &comp_mod,
-            "fs_main",
-            format,
-            sample_count,
-            None,
-            true,
-        );
-        let composite_over = build_fullscreen_pipeline(
-            device,
-            "composite-over",
-            &composite_bgl,
-            &comp_mod,
-            "fs_main",
-            format,
-            sample_count,
-            Some(PREMULTIPLIED_SRGB_BLEND),
-            true,
-        );
-        // Fixed-function Premultiplied sRGB Screen: src + (1 - src) * dst
-        let screen_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let composite_screen = build_fullscreen_pipeline(
-            device,
-            "composite-screen",
-            &composite_bgl,
-            &comp_mod,
-            "fs_main",
-            format,
-            sample_count,
-            Some(screen_blend),
-            true,
-        );
-        // Fixed-function Premultiplied sRGB Multiply (exact when backdrop alpha == 1):
-        // dst * src + (1 - src.a) * dst
-        let multiply_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let composite_multiply = build_fullscreen_pipeline(
-            device,
-            "composite-multiply",
-            &composite_bgl,
-            &comp_mod,
-            "fs_main",
-            format,
-            sample_count,
-            Some(multiply_blend),
-            true,
-        );
-        // Fixed-function additive Plus/Add blend
-        let plus_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let composite_plus = build_fullscreen_pipeline(
-            device,
-            "composite-plus",
-            &composite_bgl,
-            &comp_mod,
-            "fs_main",
-            format,
-            sample_count,
-            Some(plus_blend),
-            true,
-        );
-        let kawase_down = build_fullscreen_pipeline(
-            device,
-            "kawase-down",
-            &kawase_bgl,
-            &kawase_mod,
-            "fs_down",
-            format,
-            1,
-            None,
-            false,
-        );
-        let kawase_up = build_fullscreen_pipeline(
-            device,
-            "kawase-up",
-            &kawase_bgl,
-            &kawase_mod,
-            "fs_up",
-            format,
-            1,
-            None,
-            false,
-        );
-
+        let set = DrawPipelines::deferred(device, format, sample_count);
         Self {
             format,
             sample_count,
-            global_bgl,
-            global_grad_bgl,
-            atlas_bgl,
-            image_bgl,
-            uniform_bgl,
-            composite_bgl,
-            kawase_bgl,
-            sdf_quad,
-            analytic_shadow,
-            atlas_sprite,
-            image_quad,
-            crisp_line,
-            vector_path,
-            stencil_push,
-            stencil_pop,
-            mesh_gradient,
-            turbulence,
-            composite_replace,
-            composite_replace_target,
-            composite_over,
-            composite_screen,
-            composite_multiply,
-            composite_plus,
-            kawase_down,
-            kawase_up,
-            glass_refract,
+            global_bgl: set.global_bgl,
+            global_grad_bgl: set.global_grad_bgl,
+            atlas_bgl: set.atlas_bgl,
+            image_bgl: set.image_bgl,
+            uniform_bgl: set.uniform_bgl,
+            composite_bgl: set.composite_bgl,
+            kawase_bgl: set.kawase_bgl,
+            sdf_quad: set.sdf_quad.clone(),
+            analytic_shadow: set.analytic_shadow.clone(),
+            atlas_sprite: set.atlas_sprite.clone(),
+            image_quad: set.image_quad.clone(),
+            crisp_line: set.crisp_line.clone(),
+            vector_path: set.vector_path.clone(),
+            mesh_gradient: set.mesh_gradient.clone(),
+            turbulence: set.turbulence.clone(),
+            stencil_push: set.stencil_push.clone(),
+            stencil_pop: set.stencil_pop.clone(),
+            composite_replace: set.composite_replace.clone(),
+            composite_replace_target: set.composite_replace_target.clone(),
+            composite_over: set.composite_over.clone(),
+            composite_screen: set.composite_screen.clone(),
+            composite_multiply: set.composite_multiply.clone(),
+            composite_plus: set.composite_plus.clone(),
+            kawase_down: set.kawase_down.clone(),
+            kawase_up: set.kawase_up.clone(),
+            glass_refract: set.glass_refract.clone(),
         }
     }
 }

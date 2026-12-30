@@ -100,6 +100,7 @@ jian-ui-test matrix --out semantic
 jian-ui-test matrix --png --font fonts/Roboto-Regular.ttf --font fonts/SourceHanSansCN-Regular.otf --out reference
 jian-ui-test matrix --png --font fonts/Roboto-Regular.ttf --font fonts/SourceHanSansCN-Regular.otf --baseline reference --out actual
 jian-ui-test profile --gpu --runs 20
+jian-ui-test stress --runs 20 --gpu
 ```
 
 Use installed font paths or the files under `crates/jian-host-web/assets/fonts/` in the checkout. The matrix runs 48 combinations of four themes, three densities, two widths and English long text or Chinese input. Pixel comparison requires explicit fonts, a matching environment and distinct directories. Changed pixels are highlighted in `.diff.png`. The per-channel `--threshold` defaults to zero. CI compares two passes on the same runner to detect nondeterminism. Retain a reviewed reference directory for cross-revision comparisons.
@@ -121,3 +122,26 @@ cargo run
 The offline catalog supports eight native starter kinds. Share a data-only catalog and use `--catalog FILE` with `market` or `new`. A custom entry selects a built-in template and supplies a label, category and version. New projects include a native root, tokens, component metadata, a JSON interaction and a Rust test. They require a new destination. For local development set `--local /path/to/jian`.
 
 The `jian-kit` feature `design-tokens` exposes `tokens::tokens` and `tokens::apply`. Theme names are dark, light, hc-dark and hc-light. Density is compact, default or touch. Customize semantic colors, corner radii and focus width. Metrics and contrast are derived when exporting a preset. Use the bundled jian-ui-test and jian-ui-app skills in a skills directory supported by your agent.
+
+## Performance checks
+
+Run `jian-ui-test stress --runs 20` for a headless check. It builds a moving
+window of at most 25 rows in a million-row list, dispatches Chinese composition
+and key events in memory, checks empty pointer moves, shares one text engine
+across eight independent scene hosts and sends repeated and changed .op
+documents. The optional `--gpu` flag exercises 10,000 rectangles during pan
+and zoom and a glass overlay on an animated 3D view. It only uses offscreen
+textures. GPU timings include readback. The first GPU pass warms the pipelines.
+
+The JSON uses nanoseconds for CPU and GPU durations and bytes for process RSS
+when available. In-process key dispatch excludes the OS and display. Empty
+pointer redraw counts measure scheduling decisions, not power consumption.
+The test fails on incorrect behavior. Absolute timing varies by adapter and load.
+
+The separate Hosted window regression workflow runs on GitHub-hosted Ubuntu
+with a private Xvfb display and Mesa Vulkan. The fixture checks its runner
+environment before creating a window. The controller verifies the client's
+PID, title and focus. Three launches and 60 Return events measure mapping,
+appearance of all 100 cell backgrounds and input-to-color change, including
+X11 readback. Logs and JSON measurements are attached to the workflow run.
+Keep results separate from physical displays and other machines.
