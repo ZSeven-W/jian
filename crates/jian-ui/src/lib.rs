@@ -38,11 +38,12 @@ mod styled;
 pub mod test_harness;
 mod text_and_portal;
 mod viewport3d;
+mod web_view;
 pub mod wgpu_host;
 pub mod window;
 mod window_events;
 
-pub use action::{Action, KeyBinding, KeyContext, Keymap, Keystroke, Modifiers};
+pub use action::{Action, DesktopCommand, KeyBinding, KeyContext, Keymap, Keystroke, Modifiers};
 pub use caret::{
     caret_blink_next_toggle_ms, caret_blink_visible, reset_caret_blink, CARET_BLINK_INTERVAL_MS,
 };
@@ -93,6 +94,7 @@ pub use style::{
 };
 pub use test_harness::{FrameSnapshot, TestAppContext};
 pub use viewport3d::{viewport_3d, Viewport3d};
+pub use web_view::{web_view, WebContent, WebView, WebViewPlacement};
 pub use wgpu_host::{FrameReport, WgpuHostError, WgpuHostResult, WgpuWindowHost};
 pub use window::{
     A11yNodeSpec, ClickEvent, EmbeddedA11ySubtree, Hitbox, HitboxBehavior, HitboxId, KeyDownEvent,
@@ -102,7 +104,7 @@ pub use window::{
 
 /// Convenient glob-import prelude for building `jian-ui` views.
 pub mod prelude {
-    pub use crate::action::{Action, KeyBinding, KeyContext, Keystroke, Modifiers};
+    pub use crate::action::{Action, DesktopCommand, KeyBinding, KeyContext, Keystroke, Modifiers};
     pub use crate::actions;
     pub use crate::caret::{
         caret_blink_next_toggle_ms, caret_blink_visible, reset_caret_blink, CARET_BLINK_INTERVAL_MS,
@@ -121,6 +123,6 @@ pub mod prelude {
     pub use crate::op_dsl_view::OpDslView;
     pub use crate::style::{BoxShadow, CursorStyle, Styled};
     pub use crate::window::{TouchPhase, Window};
-    pub use crate::{scene3d, viewport_3d, Viewport3d};
+    pub use crate::{scene3d, viewport_3d, web_view, Viewport3d, WebContent, WebView};
     pub use jian_widgets::{Color, Point2D, Rect};
 }

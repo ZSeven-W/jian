@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "op": "resize", "width": 900, "height": 600, "scale": 1.5 },
+    { "op": "click_role", "role": "button", "label": "Increment" },
+    { "op": "expect_state", "key": "count", "value": 1 },
+    { "op": "resize", "width": 500, "height": 460, "scale": 2 },
+    { "op": "click", "id": "increment" },
+    { "op": "expect_state", "key": "count", "value": 2 },
+    { "op": "click", "id": "reset" },
+    { "op": "expect_state", "key": "count", "value": 0 }
+  ]
+}

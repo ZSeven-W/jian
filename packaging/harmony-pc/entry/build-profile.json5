@@ -1,0 +1,5 @@
+{
+  "apiType": "stageMode",
+  "buildOption": { "napiLibFilterOption": { "excludes": [], "enableOverride": false } },
+  "targets": [{ "name": "default" }]
+}

@@ -89,7 +89,7 @@ enum Command {
     /// Validate a .op file: parse the schema, run Jian-extension compat
     /// checks, and print every diagnostic.
     Check(CheckArgs),
-    /// Bundle a .op file + optional assets into a .op.pack zip archive.
+    /// Bundle a .op document as a pack, WeChat mini program or native HarmonyOS PC project.
     Pack(PackArgs),
     /// Unpack a .op.pack archive into a directory (inverse of `pack`).
     Unpack(UnpackArgs),
@@ -205,19 +205,24 @@ pub enum PackTarget {
     Pack,
     /// WeChat Mini Program (`WXWebAssembly` + `<canvas type="2d">`) directory bundle.
     Wechat,
+    /// HarmonyOS PC/2in1 native DevEco project with an embedded .op.
+    HarmonyPc,
 }
 
 #[derive(Parser, Debug)]
 pub struct PackArgs {
     pub input: PathBuf,
     pub output: PathBuf,
-    /// Target bundle format: `pack` (default `.op.pack`) or `wechat` (Mini Program directory).
+    /// Output format: pack, wechat or harmony-pc.
     #[arg(long, value_enum, default_value_t = PackTarget::Pack)]
     pub target: PackTarget,
+    /// Prepared HarmonyOS PC host project with ARM64 libraries.
+    #[arg(long)]
+    pub harmony_host: Option<PathBuf>,
     /// Optional path to `jian_host_wechat.wasm.br` (or `.wasm`) for `--target wechat`.
     #[arg(long)]
     pub wasm: Option<PathBuf>,
-    /// Optional WeChat Mini Program AppID written to `project.config.json` (default: `touristappid`).
+    /// Optional WeChat AppID or HarmonyOS PC bundle name.
     #[arg(long)]
     pub appid: Option<String>,
     /// Bundle every font file under `<input>/../assets/fonts/` into the

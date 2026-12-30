@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "gallery",
+      "value": "Gallery"
+    },
+    {
+      "name": "open",
+      "value": "Open .op"
+    },
+    {
+      "name": "open_error",
+      "value": "Could not open the selected file."
+    },
+    {
+      "name": "invalid_doc",
+      "value": "Choose a valid .op document up to 16 MiB."
+    },
+    {
+      "name": "surface_error",
+      "value": "Native rendering failed. Check the GPU and surface."
+    },
+    {
+      "name": "web_error",
+      "value": "Cannot open this page. Check the WebView settings."
+    },
+    {
+      "name": "show_window",
+      "value": "Show window"
+    }
+  ]
+}

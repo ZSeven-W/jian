@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "gallery",
+      "value": "组件库"
+    },
+    {
+      "name": "open",
+      "value": "打开 .op"
+    },
+    {
+      "name": "open_error",
+      "value": "无法读取所选文件。"
+    },
+    {
+      "name": "invalid_doc",
+      "value": "请选择 16 MiB 以内的有效 .op 文档。"
+    },
+    {
+      "name": "surface_error",
+      "value": "原生渲染失败，请检查设备图形支持。"
+    },
+    {
+      "name": "web_error",
+      "value": "无法打开此页面，请检查 WebView 设置。"
+    },
+    {
+      "name": "show_window",
+      "value": "显示窗口"
+    }
+  ]
+}

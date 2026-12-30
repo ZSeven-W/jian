@@ -1,0 +1,31 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [{
+      "name": "EntryAbility",
+      "launchType": "singleton",
+      "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "icon": "$media:jian",
+      "label": "$string:app_name",
+      "startWindowIcon": "$media:jian",
+      "startWindowBackground": "$color:start_bg",
+      "supportWindowMode": ["fullscreen", "split", "floating"],
+      "minWindowWidth": 480,
+      "minWindowHeight": 400,
+      "exported": true,
+      "skills": [{ "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] }]
+    }],
+    "extensionAbilities": [{
+      "name": "JianTrayAbility",
+      "type": "statusBarView",
+      "srcEntry": "./ets/desktop/JianTrayAbility.ets",
+      "exported": true
+    }]
+  }
+}

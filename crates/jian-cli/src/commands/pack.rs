@@ -80,6 +80,12 @@ const FONT_EXTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "svg"];
 
 pub fn run(args: PackArgs) -> Result<ExitCode> {
+    if args.target == crate::PackTarget::HarmonyPc {
+        return super::pack_harmony_pc::run(args);
+    }
+    if args.harmony_host.is_some() {
+        anyhow::bail!("--harmony-host requires --target harmony-pc");
+    }
     if args.target == crate::PackTarget::Wechat {
         return super::pack_wechat::run(args);
     }
