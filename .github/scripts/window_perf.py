@@ -86,7 +86,11 @@ def trial(binary):
                 data = window.get_image(0, 0, 900, 560, X.ZPixmap, 0xffffffff).data
                 if matches(data, 900, purple):
                     elapsed = (time.monotonic() - t0) * 1000
-                    check_labels(data, 900)
+                    # Keep the historical 900x560 timed read unchanged. The
+                    # bottom row's labels extend below it, so fetch the last
+                    # strip after capturing the timestamp.
+                    tail = window.get_image(0, 560, 900, 20, X.ZPixmap, 0xffffffff)
+                    check_labels(data + tail.data, 900)
                     return elapsed
                 time.sleep(.001)
 
