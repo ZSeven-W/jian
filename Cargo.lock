@@ -2930,6 +2930,7 @@ dependencies = [
  "jian-gpu",
  "jian-ui",
  "pollster",
+ "serde_json",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ import { KeyCode } from '@kit.InputKit';
 
 export enum EventKind {
   Attach = 0, Resize, Move, Press, Release, Wheel, Key, Commit, Preedit, Blur,
-  TouchDown, TouchMove, TouchUp, TouchCancel, Gallery, Island, Document, Active, Draw, Destroy
+  TouchDown, TouchMove, TouchUp, TouchCancel, Gallery, Island, Document, Active, Draw, Destroy, Web, Desktop
 }
 
 export function keyName(event: KeyEvent): string {

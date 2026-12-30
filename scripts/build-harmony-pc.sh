@@ -32,7 +32,7 @@ mkdir -p "$dest" "$PROJECT/AppScope/resources/base/media"
 cp "$build_dir/$target/release/libjian_host_ohos.so" "$dest/"
 cp assets/logo.png "$PROJECT/AppScope/resources/base/media/jian.png"
 "$clang" -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror -D__OHOS_API__=18 \
-    "$PROJECT/entry/src/main/cpp/jian_pc.c" -L"$dest" -ljian_host_ohos -lace_napi.z -lnative_window \
+    "$PROJECT/entry/src/main/cpp/jian_pc.c" -L"$dest" -ljian_host_ohos -lace_napi.z -lace_ndk.z -lnative_drawing \
     -Wl,-z,max-page-size=16384,-z,relro,-z,now,--no-undefined,-soname,libjian_pc.so \
     -o "$dest/libjian_pc.so"
 if [[ "${1:-}" == --native-only ]]; then exit 0; fi

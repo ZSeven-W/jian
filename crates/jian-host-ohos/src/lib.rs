@@ -1,5 +1,5 @@
-//! Native Jian UI window for HarmonyOS PC. Surface ownership stays with the ArkUI
-//! controller. Layout, hit testing, document state and GPU submission run in Rust.
+//! Native Jian UI window for HarmonyOS PC. The embedding layer owns the draw target.
+//! Layout, hit testing, document state and GPU submission run in Rust.
 //! Coordinates arriving from ArkUI are logical vp. Only surface sizes are in pixels.
 
 use jian_a11y::OhosArkUiAccessibilityProvider;
@@ -75,6 +75,42 @@ impl PcWindow {
         pollster::block_on(init)
             .map(Self::wrap)
             .map_err(|e| e.to_string())
+    }
+
+    /// Render to a native canvas without requiring a swapchain window.
+    pub fn offscreen(width: u32, height: u32, scale: f32) -> Result<Self, String> {
+        validate(width, height, scale)?;
+        WgpuWindowHost::new_offscreen(width, height, scale)
+            .map(Self::wrap)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Copy one complete premultiplied RGBA frame into a tightly packed
+    /// NativeDrawing bitmap. Never keep a mapped GPU buffer across callbacks.
+    pub fn draw_into(&mut self, rgba: &mut [u8]) -> Result<Option<FrameReport>, String> {
+        self.draw_with(rgba.len(), |frame| rgba.copy_from_slice(frame))
+    }
+
+    fn draw_with(
+        &mut self,
+        len: usize,
+        write: impl FnOnce(&[u8]),
+    ) -> Result<Option<FrameReport>, String> {
+        if self.suspended {
+            return Ok(None);
+        }
+        let size = self.ui.physical_size();
+        if len != size.width as usize * size.height as usize * 4 {
+            return Err("native bitmap size mismatch".into());
+        }
+        let (report, frame) = self
+            .ui
+            .render_offscreen_frame()
+            .map_err(|e| e.to_string())?;
+        write(&frame);
+        self.accessibility.apply_tree_update(&report.a11y_tree);
+        self.accessibility.drain_async_events();
+        Ok(Some(report))
     }
 
     /// A display-free host for platform input and resize contract tests.

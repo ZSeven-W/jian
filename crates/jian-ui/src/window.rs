@@ -189,6 +189,7 @@ pub struct Window {
     text_engine: OnceCell<Arc<JianTextEngine>>,
     layout_tree: TaffyLayoutTree,
     element_bounds: HashMap<ElementId, Rect>,
+    pub(crate) web_views: Vec<crate::WebViewPlacement>,
     // Only populated during a checked headless interaction.
     pub(crate) test_targets: Option<Box<TargetIndex>>,
 
@@ -250,6 +251,7 @@ impl Window {
             text_engine: OnceCell::new(),
             layout_tree: TaffyLayoutTree::new(),
             element_bounds: HashMap::new(),
+            web_views: Vec::new(),
             timeline: Default::default(),
             profile: None,
             element_path: Vec::new(),

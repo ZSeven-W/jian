@@ -80,7 +80,7 @@ The four platform archives include both CLIs, sample plans, an offline catalog a
 
 ## Native HarmonyOS PC
 
-The [PC host](packaging/harmony-pc/README.md) renders native Rust views and .op documents to an ArkUI XComponent via OHNativeWindow and wgpu. It includes a desktop Gallery, 3D viewport, keyboard, mouse, wheel, touch and IME input. Build the ARM64 HAP with DevEco and export a standalone application with the source CLI.
+The [PC host](packaging/harmony-pc/README.md) renders Rust views and .op documents through wgpu and an NDK custom node with NativeDrawing. The Stage shell provides keyboard, mouse, wheel, touch and IME input. Built-in desktop integrations include embedded ArkWeb views, a system tray panel and QuickBar tasks on supported PCs. Build the ARM64 HAP with DevEco and export a standalone application with the source CLI.
 
 ```sh
 rustup target add aarch64-unknown-linux-ohos
@@ -280,7 +280,7 @@ rt.build_layout_with(std::rc::Rc::new(JianMeasure::new()), (800.0, 600.0))?;
 | **`jian-text`** | Pure-Rust typography, shaping, measurement, text geometry, and glyph rasterization (`parley` / `fontique` / `skrifa` / `harfrust`). |
 | **`jian-ui` / `jian-kit` / `jian-widgets`** | GPUI-style pure-Rust UI framework, component library, embedded `OpDslView`, and cross-platform widgets. |
 | **`jian-host-desktop`** | `winit` 0.30 + `wgpu` desktop host: pointer/keyboard translators, event-loop wake coalescing, durable application-scoped storage, bounded HTTP/images, clipboard, open-URL adapter, in-window feedback/confirm, diagnostics, native menus/deep-link seams, and `jian-player`. |
-| **`jian-host-ohos`** | Native HarmonyOS PC window, ArkUI input and swapchain host for Rust views and local .op documents. |
+| **`jian-host-ohos`** | HarmonyOS PC host with NativeDrawing and OHNativeWindow paths for Rust views and local .op documents. |
 | **`jian-host-web`** | Pure-Rust WebGPU/WebGL2 `wasm32-unknown-unknown` host with browser service adapters and touch/IME/ARIA contracts. |
 | **`jian-host-wechat`** | DOM-free, zero-`wasm-bindgen` `WXWebAssembly` + `<canvas type="2d">` runtime host for WeChat Mini Programs (`packages/jian-wechat`, `packaging/wechat-miniprogram`). |
 | **`jian-engine-ffi` / `jian-jni`** | Stable C ABI and Android JNI marshalling for iOS/Android embeddings. |

@@ -50,6 +50,24 @@ impl Render for CounterView {
 }
 ```
 
+## Native browser and desktop commands
+
+The [HarmonyOS PC host](../../packaging/harmony-pc/README.md) implements the browser and desktop menu integration. Rust views reserve a logical rectangle with a unique ID. A headless run exposes its full and clipped bounds through `Window::web_views()`. Other hosts need a native browser adapter to display the page.
+
+```rust
+use jian_ui::prelude::*;
+
+let panel = div().size_full()
+    .on_action::<DesktopCommand>(|cmd, _, _| {
+        if cmd.id != "help" { return false }
+        println!("Help selected");
+        true
+    })
+    .child(web_view("guide", WebContent::Html("<h1>Help</h1>".into())).h(200.));
+```
+
+Register the matching menu ID in the PC project's `desktop/Actions.ets`. Native browser overlays sit above the canvas, so hide them while presenting overlapping Rust dialogs. No browser is started for a headless test.
+
 ## Headless interaction tests
 
 With a mounted view, `TestAppContext::click_on("inc")` locates the element on a fresh frame, checks its visible hitbox and returns a post-click snapshot. Use `click_by_role(Role::Button, "Save")` for a unique accessible name. Assert an observable state change after dispatch. The optional [scenario runner](../jian-ui-test/README.md) replays JSON against a mounted Rust view. Its Gallery example can inspect named controls and capture PNGs.

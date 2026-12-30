@@ -9,6 +9,7 @@
     "pages": "$profile:main_pages",
     "abilities": [{
       "name": "EntryAbility",
+      "launchType": "singleton",
       "srcEntry": "./ets/entryability/EntryAbility.ets",
       "icon": "$media:jian",
       "label": "$string:app_name",
@@ -19,6 +20,12 @@
       "minWindowHeight": 400,
       "exported": true,
       "skills": [{ "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] }]
+    }],
+    "extensionAbilities": [{
+      "name": "JianTrayAbility",
+      "type": "statusBarView",
+      "srcEntry": "./ets/desktop/JianTrayAbility.ets",
+      "exported": true
     }]
   }
 }

@@ -169,3 +169,51 @@ fn invalid_surfaces_fail_before_gpu_initialization() {
     // SAFETY: the explicit null guard must reject before creating a surface.
     assert!(unsafe { PcWindow::from_native_window(std::ptr::null_mut(), 640, 480, 1.) }.is_err());
 }
+
+#[test]
+fn native_bitmap_validates_size_resumes_and_copies_unaligned_rows() {
+    let mut pc = PcWindow::offscreen(321, 145, 1.).unwrap();
+    pc.load(COUNTER).unwrap();
+    let mut pixels = vec![0; 321 * 145 * 4];
+    assert!(pc.draw_into(&mut pixels[..16]).is_err());
+    assert!(pc.draw_into(&mut pixels).unwrap().is_some());
+    assert!(pixels.iter().any(|&v| v != 0));
+    assert!(!pc.accessibility().find_by_text("Increment").is_empty());
+    pc.resize(0, 0, 1.).unwrap();
+    assert!(pc.draw_into(&mut pixels).unwrap().is_none());
+    pc.resize(640, 320, 2.).unwrap();
+    assert!(pc.draw_into(&mut pixels).is_err());
+    pixels.resize(640 * 320 * 4, 0);
+    assert!(pc.draw_into(&mut pixels).unwrap().is_some());
+    assert_eq!(pc.ui().window().viewport_size(), (320., 160.));
+}
+
+#[test]
+#[ignore = "local GPU timing, no portable threshold"]
+fn bitmap_transfer_cost() {
+    use std::{hint::black_box, time::Instant};
+    let mut pc = PcWindow::offscreen(1920, 1080, 2.).unwrap();
+    pc.load(COUNTER).unwrap();
+    let mut dest = vec![0; 1920 * 1080 * 4];
+    let mut read = Vec::new();
+    let mut copy = Vec::new();
+    for i in 0..33 {
+        let start = Instant::now();
+        let (_, frame) = pc.ui_mut().render_offscreen_frame().unwrap();
+        let drawn = Instant::now();
+        black_box(&mut dest).copy_from_slice(&frame);
+        let copied = Instant::now();
+        if i >= 3 {
+            read.push((drawn - start).as_micros());
+            copy.push((copied - drawn).as_micros());
+        }
+    }
+    read.sort_unstable();
+    copy.sort_unstable();
+    println!(
+        "{:?}, 1920x1080, 30 frames, median render+readback {} us, bitmap copy {} us",
+        pc.ui().graphics_backend(),
+        read[15],
+        copy[15]
+    );
+}

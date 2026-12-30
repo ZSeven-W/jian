@@ -132,6 +132,28 @@ pub trait Action: Any + fmt::Debug + Send + Sync + 'static {
     }
 }
 
+/// Command selected in a system tray or taskbar menu. The native host
+/// validates its identifier against the app's configured actions before
+/// dispatching. Treat external launch requests as untrusted input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopCommand {
+    pub id: String,
+}
+
+impl Action for DesktopCommand {
+    fn name(&self) -> &'static str {
+        "jian::DesktopCommand"
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Action> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// Declaratively define unit [`Action`] structs.
 ///
 /// ```

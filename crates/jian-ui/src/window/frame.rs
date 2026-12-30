@@ -11,6 +11,7 @@ impl Window {
         self.semantic_paths.clear();
         self.embedded_hosts.clear();
         self.op_hosts.clear();
+        self.web_views.clear();
         if let Some(stats) = self.profile.as_mut() {
             *stats = Default::default();
         }

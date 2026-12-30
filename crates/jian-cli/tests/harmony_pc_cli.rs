@@ -85,6 +85,23 @@ fn native_export_keeps_document_but_excludes_host_signing_and_build_cache() {
             .unwrap()
             .contains("true")
     );
+    for file in [
+        "desktop/JianDesktop.ets",
+        "desktop/QuickBar.ets",
+        "desktop/Actions.ets",
+        "desktop/JianTrayAbility.ets",
+        "pages/TrayPanel.ets",
+        "pages/JianWebView.ets",
+    ] {
+        assert!(
+            out.join("entry/src/main/ets").join(file).is_file(),
+            "{file}"
+        );
+    }
+    let index = fs::read_to_string(out.join("entry/src/main/ets/pages/Index.ets")).unwrap();
+    assert!(index.contains("ContentSlot(") && !index.contains("XComponent"));
+    let manifest = fs::read_to_string(out.join("entry/src/main/module.json5")).unwrap();
+    assert!(manifest.contains("statusBarView") && !manifest.contains("ohos.permission.INTERNET"));
     assert!(!out.join("local.properties").exists());
     let config = fs::read_to_string(out.join("build-profile.json5")).unwrap();
     assert!(!config.contains("private") && !config.contains("secret"));

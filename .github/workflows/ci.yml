@@ -180,6 +180,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: wgpu-text-wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check HarmonyOS PC tray, taskbar and action routing with service doubles
+        run: node --test scripts/test-harmony-desktop.mjs
+      - name: Test the native canvas and WebView bridge
+        run: cargo test --locked -p jian-host-ohos --features pc-shell -- --test-threads=1
       - name: Check the native HarmonyOS PC host and Gallery shell
         run: cargo check --locked --target aarch64-unknown-linux-ohos -p jian-host-ohos --features pc-shell --lib
       - name: Check pure-Rust wasm32 crates

@@ -19,6 +19,14 @@
     {
       "name": "surface_error",
       "value": "Native rendering failed. Check the GPU and surface."
+    },
+    {
+      "name": "web_error",
+      "value": "Cannot open this page. Check the WebView settings."
+    },
+    {
+      "name": "show_window",
+      "value": "Show window"
     }
   ]
 }
