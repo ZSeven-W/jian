@@ -75,6 +75,8 @@ struct DesktopGallery {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     preparing: Option<std::thread::JoinHandle<Result<PreparedWindow, jian_gpu::GpuError>>>,
     #[cfg(target_os = "linux")]
+    display: Option<x11::LocalDisplay>,
+    #[cfg(target_os = "linux")]
     raster: Option<x11::Presenter>,
     custom: Option<CustomRoot>,
     mochi: Option<(Instant, Option<Entity<crate::mochi::Mochi>>)>,
@@ -104,6 +106,8 @@ impl DesktopGallery {
             metal_transactions: false,
             host: None,
             island: None,
+            #[cfg(target_os = "linux")]
+            display: None,
             #[cfg(target_os = "linux")]
             raster: None,
             custom: None,
@@ -146,8 +150,12 @@ impl DesktopGallery {
                 .ok();
         }
         #[cfg(target_os = "linux")]
-        if let Some(config) = vulkan_preparation(Self::gpu_config())
-            .filter(|_| !(self.event_driven() && x11::prefer_raster()))
+        if self.event_driven() {
+            self.display = x11::LocalDisplay::software();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(config) =
+            vulkan_preparation(Self::gpu_config()).filter(|_| self.display.is_none())
         {
             // Vulkan can open a device without a display. Start loading the
             // driver and fonts while winit opens X11/Wayland. No OS handles
@@ -256,8 +264,11 @@ impl DesktopGallery {
 
         let init = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| Instant::now());
         #[cfg(target_os = "linux")]
-        if self.event_driven() && x11::prefer_raster() {
-            self.raster = x11::Presenter::open(&window);
+        if let Some(display) = self.display.take() {
+            self.raster = x11::Presenter::open(display, &window);
+            if std::env::var_os("JIAN_TRACE_PRESENT").is_some() {
+                eprintln!("jian-display native_x11={}", self.raster.is_some());
+            }
         }
         #[cfg(target_os = "linux")]
         let raster = self.raster.is_some();

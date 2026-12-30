@@ -151,7 +151,7 @@ shared hosts. Set `JIAN_TRACE_PRESENT=1` in a hosted job for per-frame
 acquisition, recording, submission and presentation times in microseconds.
 On CPU Vulkan adapters supporting surface uploads, pixel-aligned solid
 rectangles and grayscale glyphs can use a single upload. Other scenes retain
-the standard renderer. In local X11 sessions without graphics device nodes,
+the standard renderer. In local X11 sessions without the DRI2 and DRI3 extensions,
 event-driven views can submit the same pixels through a backing pixmap
 while the host is still scene-only. The first unsupported scene initializes
 wgpu and submits the recorded frame once, retaining application state.

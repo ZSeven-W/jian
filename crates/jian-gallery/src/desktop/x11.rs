@@ -2,7 +2,7 @@
 //! Use a separate connection to avoid consuming events from winit's queue.
 use super::{DesktopGallery, DesktopGalleryError, WgpuWindowHost, Window};
 use jian_render::renderer::FlatFrame;
-use std::{path::Path, time::Instant};
+use std::time::Instant;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     connection::{Connection, RequestConnection},
@@ -10,15 +10,32 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-pub(super) fn prefer_raster() -> bool {
-    // Do not redirect hardware desktops, network displays, Wayland or a
-    // specifically requested GPU to the CPU path.
-    std::env::var("DISPLAY").is_ok_and(|s| s.starts_with(':'))
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-        && std::env::var_os("WGPU_ADAPTER_NAME").is_none()
-        && !["/dev/dri", "/dev/nvidia0", "/dev/dxg"]
-            .iter()
-            .any(|p| Path::new(p).exists())
+pub(super) struct LocalDisplay {
+    conn: RustConnection,
+    screen: usize,
+}
+
+impl LocalDisplay {
+    pub fn software() -> Option<Self> {
+        if !std::env::var("DISPLAY").is_ok_and(|s| s.starts_with(':'))
+            || std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var_os("WGPU_ADAPTER_NAME").is_some()
+        {
+            return None;
+        }
+        // A machine can have a DRM display controller unrelated to this X
+        // server. Query the server that will receive the actual drawable.
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let dri3 = conn.query_extension(b"DRI3").ok()?.reply().ok()?.present;
+        let dri2 = conn.query_extension(b"DRI2").ok()?.reply().ok()?.present;
+        if std::env::var_os("JIAN_TRACE_PRESENT").is_some() {
+            eprintln!("jian-display dri3={dri3} dri2={dri2}");
+        }
+        if dri3 || dri2 {
+            return None;
+        }
+        Some(Self { conn, screen })
+    }
 }
 
 pub(super) struct Presenter {
@@ -31,13 +48,13 @@ pub(super) struct Presenter {
 }
 
 impl Presenter {
-    pub fn open(window: &Window) -> Option<Self> {
+    pub fn open(display: LocalDisplay, window: &Window) -> Option<Self> {
         let window = match window.window_handle().ok()?.as_raw() {
             RawWindowHandle::Xlib(w) => u32::try_from(w.window).ok()?,
             RawWindowHandle::Xcb(w) => w.window.get(),
             _ => return None,
         };
-        let (conn, screen) = x11rb::connect(None).ok()?;
+        let LocalDisplay { conn, screen } = display;
         let attrs = conn.get_window_attributes(window).ok()?.reply().ok()?;
         let setup = conn.setup();
         let depth = setup
