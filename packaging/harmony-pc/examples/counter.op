@@ -1,0 +1,164 @@
+{
+  "formatVersion": "1.2",
+  "version": "1.2",
+  "id": "demo.counter",
+  "app": {
+    "id": "dev.zseven.jian.counter",
+    "name": "Jian Counter",
+    "version": "1.0.0",
+    "capabilities": []
+  },
+  "state": {
+    "count": {
+      "type": "int",
+      "default": 0
+    }
+  },
+  "children": [
+    {
+      "type": "frame",
+      "id": "page",
+      "x": 0,
+      "y": 0,
+      "width": 1600,
+      "height": 1100,
+      "fill": [
+        {
+          "type": "solid",
+          "color": "#101725"
+        }
+      ],
+      "children": [
+        {
+          "type": "text",
+          "id": "title",
+          "x": 48,
+          "y": 45,
+          "width": 340,
+          "height": 48,
+          "content": "Jian UI  /  HarmonyOS PC",
+          "fontSize": 23,
+          "fontWeight": 600,
+          "fill": [
+            {
+              "type": "solid",
+              "color": "#F1F5F9"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "id": "total",
+          "x": 48,
+          "y": 112,
+          "width": 320,
+          "height": 72,
+          "content": "Count: 0",
+          "fontSize": 48,
+          "fontWeight": 700,
+          "bindings": {
+            "content": "'Count: ' + $app.count"
+          },
+          "fill": [
+            {
+              "type": "solid",
+              "color": "#8CE7DF"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "increment",
+          "x": 48,
+          "y": 218,
+          "width": 180,
+          "height": 58,
+          "cornerRadius": 12,
+          "fill": [
+            {
+              "type": "solid",
+              "color": "#3069DE"
+            }
+          ],
+          "events": {
+            "onTap": [
+              {
+                "set": {
+                  "$app.count": "$app.count + 1"
+                }
+              }
+            ]
+          },
+          "semantics": {
+            "role": "button",
+            "label": "Increment"
+          },
+          "children": [
+            {
+              "type": "text",
+              "id": "increment-label",
+              "x": 72,
+              "y": 15,
+              "width": 50,
+              "height": 32,
+              "fontSize": 21,
+              "content": "+1",
+              "fill": [
+                {
+                  "type": "solid",
+                  "color": "#FFFFFF"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "reset",
+          "x": 240,
+          "y": 218,
+          "width": 128,
+          "height": 58,
+          "cornerRadius": 12,
+          "fill": [
+            {
+              "type": "solid",
+              "color": "#27354A"
+            }
+          ],
+          "events": {
+            "onTap": [
+              {
+                "set": {
+                  "$app.count": "0"
+                }
+              }
+            ]
+          },
+          "semantics": {
+            "role": "button",
+            "label": "Reset"
+          },
+          "children": [
+            {
+              "type": "text",
+              "id": "reset-label",
+              "x": 36,
+              "y": 16,
+              "width": 80,
+              "height": 32,
+              "fontSize": 19,
+              "content": "Reset",
+              "fill": [
+                {
+                  "type": "solid",
+                  "color": "#F1F5F9"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

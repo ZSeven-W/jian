@@ -1,0 +1,16 @@
+{
+  "color": [
+    {
+      "name": "start_bg",
+      "value": "#11151E"
+    },
+    {
+      "name": "ink",
+      "value": "#F3F6FF"
+    },
+    {
+      "name": "error",
+      "value": "#FFB4AB"
+    }
+  ]
+}

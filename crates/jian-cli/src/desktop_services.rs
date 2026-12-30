@@ -742,6 +742,7 @@ mod storage_assembly_tests {
             input: raw,
             output: pack.clone(),
             target: crate::PackTarget::Pack,
+            harmony_host: None,
             wasm: None,
             appid: None,
             include_fonts: false,

@@ -13,7 +13,7 @@ DOM, without an Electron tax.
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)
 ![Workspace](https://img.shields.io/badge/version-0.4.0-purple.svg)
-![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-supported-success)
+![Platforms](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows%20%7C%20HarmonyOS%20PC-native-success)
 ![MCP](https://img.shields.io/badge/MCP-rmcp%20stdio-9cf)
 ![Status](https://img.shields.io/badge/status-pre--release-yellow.svg)
 
@@ -77,6 +77,18 @@ jian-ui-test new counter my-counter
 ```
 
 The four platform archives include both CLIs, sample plans, an offline catalog and the [testing](.agents/skills/jian-ui-test/SKILL.md) and [app development](.agents/skills/jian-ui-app/SKILL.md) skills. Production builds of `jian` keep the debug protocol out of their dependency graph.
+
+## Native HarmonyOS PC
+
+The [PC host](packaging/harmony-pc/README.md) renders native Rust views and .op documents to an ArkUI XComponent via OHNativeWindow and wgpu. It includes a desktop Gallery, 3D viewport, keyboard, mouse, wheel, touch and IME input. Build the ARM64 HAP with DevEco and export a standalone application with the source CLI.
+
+```sh
+rustup target add aarch64-unknown-linux-ohos
+scripts/build-harmony-pc.sh
+cargo run --locked -p jian -- pack packaging/harmony-pc/examples/counter.op target/counter-pc --target harmony-pc
+```
+
+The source build produces an unsigned HAP and needs a local signing profile for device installation.
 
 ## 3D viewports in Rust
 
@@ -268,6 +280,7 @@ rt.build_layout_with(std::rc::Rc::new(JianMeasure::new()), (800.0, 600.0))?;
 | **`jian-text`** | Pure-Rust typography, shaping, measurement, text geometry, and glyph rasterization (`parley` / `fontique` / `skrifa` / `harfrust`). |
 | **`jian-ui` / `jian-kit` / `jian-widgets`** | GPUI-style pure-Rust UI framework, component library, embedded `OpDslView`, and cross-platform widgets. |
 | **`jian-host-desktop`** | `winit` 0.30 + `wgpu` desktop host: pointer/keyboard translators, event-loop wake coalescing, durable application-scoped storage, bounded HTTP/images, clipboard, open-URL adapter, in-window feedback/confirm, diagnostics, native menus/deep-link seams, and `jian-player`. |
+| **`jian-host-ohos`** | Native HarmonyOS PC window, ArkUI input and swapchain host for Rust views and local .op documents. |
 | **`jian-host-web`** | Pure-Rust WebGPU/WebGL2 `wasm32-unknown-unknown` host with browser service adapters and touch/IME/ARIA contracts. |
 | **`jian-host-wechat`** | DOM-free, zero-`wasm-bindgen` `WXWebAssembly` + `<canvas type="2d">` runtime host for WeChat Mini Programs (`packages/jian-wechat`, `packaging/wechat-miniprogram`). |
 | **`jian-engine-ffi` / `jian-jni`** | Stable C ABI and Android JNI marshalling for iOS/Android embeddings. |

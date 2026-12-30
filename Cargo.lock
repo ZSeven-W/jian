@@ -2921,6 +2921,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jian-host-ohos"
+version = "0.4.0"
+dependencies = [
+ "jian-a11y",
+ "jian-core",
+ "jian-gallery",
+ "jian-gpu",
+ "jian-ui",
+ "pollster",
+]
+
+[[package]]
 name = "jian-host-web"
 version = "0.4.0"
 dependencies = [

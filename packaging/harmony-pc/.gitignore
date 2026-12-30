@@ -1,0 +1,10 @@
+.hvigor/
+.idea/
+oh_modules/
+build/
+entry/libs/
+local.properties
+AppScope/resources/base/media/jian.png
+*.p12
+*.p7b
+*.cer
