@@ -188,16 +188,19 @@ impl FlatFrame {
                     let QuadFill::Solid(color) = q.fill else {
                         return None;
                     };
-                    let area = Area::from_rect(q.rect, state.xf)?.intersect(state.clip);
+                    let rect = Area::from_rect(q.rect, state.xf)?;
+                    let area = rect.intersect(state.clip);
                     if area.left >= area.right || area.top >= area.bottom {
                         continue;
                     }
                     let rgba = channels(color, bgra)?;
-                    let value = pack(rgba);
-                    for y in area.top..area.bottom {
-                        let i = y as usize * stride;
-                        self.pixels[i + area.left as usize..i + area.right as usize].fill(value);
+                    let scale = state.xf.0[0];
+                    if !q.radii.is_zero() && scale != state.xf.0[3] {
+                        return None;
                     }
+                    let limit = (rect.right - rect.left).min(rect.bottom - rect.top) as f32 * 0.5;
+                    let radii = q.radii.0.map(|r| (r * scale).clamp(0., limit));
+                    fill(&mut self.pixels, stride, rect, area, radii, rgba);
                 }
                 SceneOp::AtlasSprite(g) => {
                     let pixels = g.upload.as_ref()?;
@@ -243,6 +246,61 @@ impl FlatFrame {
     }
 }
 
+// Use the same signed distance and one-pixel smoothstep as sdf_quad.wgsl.
+// Only the two corner strips can be partially covered on a given scanline.
+// Keep the middle a bulk fill and evaluate distances against the unclipped box.
+fn fill(
+    pixels: &mut [u32],
+    stride: usize,
+    rect: Area,
+    area: Area,
+    radii: [f32; 4],
+    color: [f32; 4],
+) {
+    let opaque = pack(color);
+    let half = (rect.right - rect.left) / 2;
+    for y in area.top..area.bottom {
+        let top = y - rect.top;
+        let bottom = rect.bottom - 1 - y;
+        let dy = top.min(bottom) as f32 + 0.5;
+        let (left, right) = if top < bottom {
+            (radii[0], radii[1])
+        } else {
+            (radii[3], radii[2])
+        };
+        let extent = |r: f32| if dy < r { half.min(r.ceil() as i32) } else { 0 };
+        let x0 = (rect.left + extent(left)).clamp(area.left, area.right);
+        let x1 = (rect.right - extent(right)).clamp(area.left, area.right);
+        let row = &mut pixels[y as usize * stride..][..stride];
+        row[x0 as usize..x1 as usize].fill(opaque);
+        for x in area.left..x0 {
+            corner(
+                &mut row[x as usize],
+                color,
+                left,
+                (x - rect.left) as f32 + 0.5,
+                dy,
+            );
+        }
+        for x in x1..area.right {
+            corner(
+                &mut row[x as usize],
+                color,
+                right,
+                (rect.right - x) as f32 - 0.5,
+                dy,
+            );
+        }
+    }
+}
+
+fn corner(pixel: &mut u32, color: [f32; 4], radius: f32, dx: f32, dy: f32) {
+    let x = (radius - dx).max(0.);
+    let y = (radius - dy).max(0.);
+    let t = (radius + 0.5 - (x * x + y * y).sqrt()).clamp(0., 1.);
+    over(pixel, color, t * t * (3. - 2. * t));
+}
+
 fn supported(op: &SceneOp) -> bool {
     match op {
         SceneOp::Save
@@ -252,7 +310,7 @@ fn supported(op: &SceneOp) -> bool {
         SceneOp::SdfQuad(q) => {
             q.opacity == 1.
                 && q.stroke_width == 0.
-                && q.radii.is_zero()
+                && q.radii.0.iter().all(|r| r.is_finite())
                 && matches!(q.fill,QuadFill::Solid(c) if c.a==1.)
         }
         SceneOp::AtlasSprite(g) => g.format == SpriteFormat::AlphaR8 && g.upload.is_some(),

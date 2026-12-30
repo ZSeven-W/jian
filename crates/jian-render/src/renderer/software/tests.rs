@@ -68,7 +68,7 @@ fn unsupported_content_rejects_the_whole_pass() {
     let SceneOp::SdfQuad(mut rounded) = square else {
         unreachable!()
     };
-    rounded.radii = CornerRadii([0.5; 4]);
+    rounded.radii = CornerRadii([f32::NAN; 4]);
     let mut bad = glyph();
     bad.upload.as_mut().unwrap().width = 32;
     let mut missing = glyph();
@@ -142,4 +142,48 @@ fn direct_upload_matches_shaders_for_clipped_glyphs_and_does_not_publish_failed_
         );
     }
     assert!(ctx.last_error().is_none());
+}
+
+#[test]
+fn corner_masks_agree_with_the_shader_at_clips_and_two_densities() {
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).unwrap();
+    let mut renderer = GpuRenderer::new(&ctx);
+    let mut frame = FlatFrame::default();
+    for dpr in [1, 2] {
+        let size = (100 * dpr, 60 * dpr);
+        let target = jian_gpu::OffscreenTarget::with_sample_count(&ctx, size.0, size.1, 1).unwrap();
+        let mut scene = RenderScene::new(Color4::from_rgba_u8(243, 245, 247, 255));
+        scene.save();
+        scene.push_clip(ClipShape::Rect(RectF::new(2., 3., 88., 43.)));
+        for (rect, radii) in [
+            (RectF::new(-2., 1., 23., 39.), [20., 4., 2.5, 8.]),
+            (RectF::new(25., 7., 39., 44.), [0., 10., 9., 18.]),
+            (RectF::new(70., 20., 24., 20.), [10.; 4]),
+        ] {
+            let SceneOp::SdfQuad(mut q) = solid(rect, Color4::from_rgba_u8(137, 48, 203, 255))
+            else {
+                unreachable!()
+            };
+            q.radii = CornerRadii(radii);
+            scene.push_sdf_quad(q);
+        }
+        scene.restore();
+        let s = scene.into_dpi_scaled(dpr as f32);
+        let expected = renderer.capture_offscreen(&ctx, &target, &s).unwrap();
+        let actual = frame.bgra8(size, &s).unwrap();
+        assert_eq!(expected.len(), actual.len());
+        for (index, (a, b)) in expected
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(actual.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
+            let rgba = [b[2], b[1], b[0], b[3]];
+            assert!(
+                a.iter().zip(rgba).all(|(&v, w)| v.abs_diff(w) <= 1),
+                "pixel {index} at {dpr}x: {a:?} vs {rgba:?}"
+            );
+        }
+    }
 }
