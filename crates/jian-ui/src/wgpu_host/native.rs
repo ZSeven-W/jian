@@ -56,20 +56,27 @@ impl PreparedWindow {
             })
             .flatten();
 
+        let trace = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| std::time::Instant::now());
         let device = GpuContext::new_headless(config).map(|gpu| {
+            let device_ready = trace.map(|t| t.elapsed().as_micros()).unwrap_or_default();
             let mut renderer = GpuRenderer::new(&gpu);
             if let Some(format) = format {
                 renderer.prewarm_ui(&gpu, format);
             }
-            (gpu, renderer)
+            (gpu, renderer, device_ready)
         });
+        let renderer_ready = trace.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         // Join on both success and failure so no worker outlives this call.
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let fonts = shared.or_else(|| discovery.and_then(|worker| worker.join().ok()));
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let fonts = shared;
-        let (gpu, renderer) = device?;
+        let (gpu, renderer, device_ready) = device?;
         let fonts = fonts.unwrap_or_else(|| Arc::new(JianTextEngine::new()));
+        if let Some(start) = trace {
+            let total = start.elapsed().as_micros();
+            eprintln!("jian-prepare device_us={device_ready} renderer_us={} font_wait_us={} total_us={total}",renderer_ready-device_ready,total-renderer_ready);
+        }
         Ok(Self {
             gpu,
             renderer,

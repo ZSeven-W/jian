@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use jian_gpu::{GpuConfig, PhysicalSize};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use jian_ui::wgpu_host::PreparedWindow;
 use jian_ui::{Modifiers, MouseButton as UiMouseButton, Point2D, WgpuHostError, WgpuWindowHost};
 use thiserror::Error;
@@ -68,7 +68,7 @@ type CustomRoot = (String, fn(&mut WgpuWindowHost));
 struct DesktopGallery {
     #[cfg(target_os = "macos")]
     metal_transactions: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     preparing: Option<std::thread::JoinHandle<Result<PreparedWindow, jian_gpu::GpuError>>>,
     custom: Option<CustomRoot>,
     mochi: Option<(Instant, Option<Entity<crate::mochi::Mochi>>)>,
@@ -92,7 +92,7 @@ struct DesktopGallery {
 impl DesktopGallery {
     fn new(mobile_since: Option<Instant>) -> Self {
         Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             preparing: None,
             #[cfg(target_os = "macos")]
             metal_transactions: false,
@@ -135,6 +135,16 @@ impl DesktopGallery {
                         jian_gpu::SurfaceFormat::Bgra8Unorm,
                     )
                 })
+                .ok();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(config) = vulkan_preparation(Self::gpu_config()) {
+            // Vulkan can open a device without a display. Start loading the
+            // driver and fonts while winit opens X11/Wayland. No OS handles
+            // cross threads, and an EGL fallback must stay on the UI thread.
+            self.preparing = std::thread::Builder::new()
+                .name("jian-vulkan-prep".into())
+                .spawn(move || PreparedWindow::new(config))
                 .ok();
         }
         let event_loop = EventLoop::new()?;
@@ -199,7 +209,7 @@ impl DesktopGallery {
         height: u32,
         scale: f32,
     ) -> Result<WgpuWindowHost, WgpuHostError> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(worker) = self.preparing.take() {
             if let Ok(Ok(resources)) = worker.join() {
                 return Ok(resources.into_host(width, height, scale));
@@ -581,6 +591,36 @@ impl ApplicationHandler for DesktopGallery {
             _ => {}
         }
     }
+}
+
+// Limit speculative initialization to Vulkan. If another backend was
+// selected explicitly or preparation fails, create_host uses the full
+// original configuration on the window thread, including GL fallback.
+#[cfg(any(target_os = "linux", test))]
+fn vulkan_preparation(mut config: GpuConfig) -> Option<GpuConfig> {
+    use jian_gpu::wgpu::Backends;
+    let (primary, force_fallback) = config.adapter_attempts().into_iter().next()?;
+    if force_fallback || !primary.contains(Backends::VULKAN) {
+        return None;
+    }
+    config.backends = Some(Backends::VULKAN);
+    config.allow_software_fallback = false;
+    Some(config)
+}
+
+#[test]
+fn vulkan_worker_never_creates_a_gl_context() {
+    use jian_gpu::wgpu::Backends;
+    let mut config = GpuConfig {
+        backends: Some(Backends::GL),
+        ..GpuConfig::headless()
+    };
+    assert!(vulkan_preparation(config.clone()).is_none());
+    config.backends = Some(Backends::GL | Backends::VULKAN);
+    let worker = vulkan_preparation(config.clone()).unwrap();
+    assert_eq!(worker.adapter_attempts(), vec![(Backends::VULKAN, false)]);
+    config.force_fallback_adapter = true;
+    assert!(vulkan_preparation(config).is_none());
 }
 
 // Set the behavior before ordering the real, decorated window on screen.
