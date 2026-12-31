@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import select
 import tempfile
 from pathlib import Path
 import subprocess
@@ -49,7 +50,7 @@ def quantiles(values):
             for q in (50, 95)}
 
 
-def trial(binary, check_effects):
+def trial(binary, check_effects, event_driven=False):
     from Xlib import display, X, XK, Xatom
     from Xlib.ext import xtest
     conn = display.Display()
@@ -58,6 +59,7 @@ def trial(binary, check_effects):
     code = conn.keysym_to_keycode(XK.string_to_keysym("Return"))
     start = time.monotonic()
     trace = tempfile.TemporaryFile(mode="w+t")
+    observer = None
     process = subprocess.Popen([binary], stderr=trace)
     try:
         def check(t0, phase):
@@ -115,7 +117,28 @@ def trial(binary, check_effects):
         def press(key, purple, single=False):
             return observe(dispatch(key), purple, single)
 
-        keys = [press(code, i % 2 == 0) for i in range(20)]
+        if event_driven:
+            observer = subprocess.Popen(["target/release/examples/ci_observer",
+                                         str(window.id), str(process.pid)], stdout=subprocess.PIPE)
+
+            def expect(message):
+                if not select.select([observer.stdout], [], [], 30)[0]:
+                    raise TimeoutError("no response from XDamage observer")
+                if observer.stdout.readline().strip() != message:
+                    raise RuntimeError("unexpected XDamage observer response")
+
+            expect(b"ready")
+            keys = []
+            for i in range(20):
+                t0 = dispatch(code)
+                expect(str(i+1).encode())
+                keys.append((time.monotonic() - t0) * 1000)
+                # Revalidate the full image and glyphs using the legacy reader.
+                observe(t0, i % 2 == 0)
+            if observer.wait(timeout=5) != 0:
+                raise RuntimeError("XDamage observer failed")
+        else:
+            keys = [press(code, i % 2 == 0) for i in range(20)]
         row = dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
         if check_effects:
             # Keep all extra samples separate from the original 60 Return events.
@@ -155,6 +178,9 @@ def trial(binary, check_effects):
                     raise RuntimeError("cached layer did not activate wgpu")
         return row
     finally:
+        if observer is not None and observer.poll() is None:
+            observer.kill()
+            observer.wait()
         if process.poll() is None:
             process.terminate()
             try:
@@ -186,17 +212,27 @@ def main():
         "grid_visible_ms": quantiles([t["grid_ms"] for t in trials]),
         "key_to_grid_ms": quantiles([ms for t in trials for ms in t["keys_ms"]]),
     }
+    # Save the legacy measurement first. Separate processes prevent a
+    # polling reader and a damage observer from perturbing one another.
+    path.write_text(json.dumps(result, indent=2))
+    event_trials = [trial("target/release/examples/ci_window", False, True) for _ in range(3)]
+    result["event_trials"] = event_trials
+    result["event_method"] = ("XTest Return through XDamage, 900x560 SHM readback, "
+                              "100 color checks and controller notification. Labels rechecked separately.")
+    result["summary"]["event_key_to_grid_ms"] = quantiles(
+        [v for t in event_trials for v in t["keys_ms"]])
     result["targets"] = {
         "first_grid_under_350ms": trials[0]["grid_ms"] < 350,
-        "all_grids_under_350ms": max(t["grid_ms"] for t in trials) < 350,
-        "key_p50_under_10ms": result["summary"]["key_to_grid_ms"]["p50"] < 10,
-        "key_p95_under_16_67ms": result["summary"]["key_to_grid_ms"]["p95"] < 16.67,
+        "all_grids_under_350ms": max(t["grid_ms"] for t in trials + event_trials) < 350,
     }
+    for source in ("key_to_grid_ms", "event_key_to_grid_ms"):
+        for q, limit in (("p50", 3), ("p95", 5)):
+            result["targets"][f"{source}_{q}_under_{limit}ms"] = result["summary"][source][q] < limit
     path.write_text(json.dumps(result, indent=2))
     print(result["summary"])
     print(result["targets"])
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-        print("### Xvfb / desktop rendering (3 launches, 60 measured Return events)\n", file=out)
+        print("### Xvfb / desktop rendering (3 launches and 60 Returns per reader)\n", file=out)
         print("Metric (ms) | P50 | P95\n---|---:|---:", file=out)
         for name, metrics in result["summary"].items():
             print(f"{name} | {metrics['p50']} | {metrics['p95']}", file=out)

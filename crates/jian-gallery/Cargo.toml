@@ -37,3 +37,6 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = ["CA
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dev-dependencies]
+x11rb = { version = "0.13", features = ["damage"] }

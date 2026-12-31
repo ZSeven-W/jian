@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: hosted-window-release
-      - run: cargo build --release --locked -p jian-gallery --example ci_window
+      - run: cargo build --release --locked -p jian-gallery --example ci_window --example ci_observer
       - name: Measure only the spawned grid in a private display
         env:
           JIAN_TRACE_PRESENT: "1"
