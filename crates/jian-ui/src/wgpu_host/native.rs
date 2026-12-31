@@ -84,6 +84,27 @@ impl PreparedWindow {
         })
     }
 
+    /// Prepare a device for an existing scene-only host whose next views
+    /// may contain cached layers. Does not access the native surface.
+    pub fn for_layers(
+        config: GpuConfig,
+        format: jian_gpu::SurfaceFormat,
+        fonts: Arc<JianTextEngine>,
+    ) -> Result<Self, GpuError> {
+        let mut resources = Self::with_text_engine(config, fonts)?;
+        resources.renderer.prewarm_layers(&resources.gpu, format);
+        Ok(resources)
+    }
+
+    /// Install only the prepared device and renderer. A host that already
+    /// has a device keeps it. Layout, focus, entities and fonts are unchanged.
+    pub fn install_gpu(self, host: &mut WgpuWindowHost) {
+        if host.gpu.is_none() {
+            host.gpu = Some(self.gpu);
+            host.renderer = Some(self.renderer);
+        }
+    }
+
     /// Consume the resources on the UI thread after the real window size and
     /// scale are known. The painter and the window share a single font cache.
     pub fn into_host(self, width: u32, height: u32, scale: f32) -> WgpuWindowHost {

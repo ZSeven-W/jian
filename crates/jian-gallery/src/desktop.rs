@@ -33,7 +33,9 @@ enum DesktopGalleryError {
 
 /// Launch the interactive desktop Gallery 2.0 window backed by [`WgpuWindowHost`].
 pub fn run() -> Result<(), winit::error::EventLoopError> {
-    DesktopGallery::new(None).launch()
+    let mut app = DesktopGallery::new(None);
+    app.warm_layers = true;
+    app.launch()
 }
 
 /// Launch the Liquid Glass mobile demo in a phone-sized window, looping its tour.
@@ -67,6 +69,20 @@ pub fn run_view(
     app.custom = Some((title.into(), mount));
     app.launch()
 }
+
+/// Launch a view that expects to use GPU layers. On software X11, start
+/// preparing Vulkan after the first raster presentation. Other platforms
+/// already prepare the graphics device at launch.
+pub fn run_view_with_gpu_warmup(
+    title: impl Into<String>,
+    mount: fn(&mut WgpuWindowHost),
+) -> Result<(), winit::error::EventLoopError> {
+    let mut app = DesktopGallery::new(None);
+    app.custom = Some((title.into(), mount));
+    app.warm_layers = true;
+    app.launch()
+}
+
 type CustomRoot = (String, fn(&mut WgpuWindowHost));
 
 struct DesktopGallery {
@@ -78,6 +94,7 @@ struct DesktopGallery {
     display: Option<x11::LocalDisplay>,
     #[cfg(target_os = "linux")]
     raster: Option<x11::Presenter>,
+    warm_layers: bool,
     custom: Option<CustomRoot>,
     mochi: Option<(Instant, Option<Entity<crate::mochi::Mochi>>)>,
     island: Option<(Instant, Option<Entity<crate::island::Island>>)>,
@@ -110,6 +127,7 @@ impl DesktopGallery {
             display: None,
             #[cfg(target_os = "linux")]
             raster: None,
+            warm_layers: false,
             custom: None,
             mochi: None,
             model_file: None,
@@ -265,7 +283,7 @@ impl DesktopGallery {
         let init = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| Instant::now());
         #[cfg(target_os = "linux")]
         if let Some(display) = self.display.take() {
-            self.raster = x11::Presenter::open(display, &window);
+            self.raster = x11::Presenter::open(display, &window, self.warm_layers);
             if std::env::var_os("JIAN_TRACE_PRESENT").is_some() {
                 eprintln!("jian-display native_x11={}", self.raster.is_some());
             }

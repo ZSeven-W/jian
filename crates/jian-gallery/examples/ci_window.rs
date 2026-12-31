@@ -95,7 +95,7 @@ mod grid {
         }
     }
     pub fn run() {
-        jian_gallery::desktop::run_view("JianHostedGrid", |host| {
+        jian_gallery::desktop::run_view_with_gpu_warmup("JianHostedGrid", |host| {
             let root = host.new_entity(|_| Grid {
                 purple: false,
                 rounded: false,

@@ -122,3 +122,29 @@ fn upgrading_a_scene_host_keeps_fonts_input_and_entities() {
         .unwrap();
     assert_eq!(host.device_epoch(), epoch);
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prepared_layers_keep_the_live_scene_and_focus() {
+    use jian_ui::wgpu_host::PreparedWindow;
+    use std::sync::Arc;
+    let mut host = WgpuWindowHost::new_scene_only(320, 240, 1.);
+    let engine = Arc::clone(host.window().text_engine());
+    let job = std::thread::spawn(move || {
+        PreparedWindow::for_layers(
+            jian_gpu::GpuConfig::headless(),
+            jian_gpu::SurfaceFormat::Bgra8Unorm,
+            engine,
+        )
+    });
+    let focus = FocusHandle::new();
+    host.window_mut().focus(&focus);
+    host.set_ime_preedit(Some("输入".into()));
+    let entity = host.new_entity(|_| 7);
+    job.join().unwrap().unwrap().install_gpu(&mut host);
+    assert!(host.is_gpu_ready());
+    assert!(!host.is_surface_attached());
+    assert_eq!(host.ime_preedit(), Some("输入"));
+    assert!(host.window().is_focused(&focus));
+    assert_eq!(host.read_entity(&entity, |v| *v), 7);
+}

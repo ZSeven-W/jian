@@ -20,6 +20,20 @@ impl GpuRenderer {
         let _ = pipelines.atlas_sprite.pick(false);
     }
 
+    /// Precompile the pipelines used to render and composite a retained UI
+    /// layer. The layer is RGBA even on BGRA swapchains. No frames are drawn.
+    pub fn prewarm_layers(&mut self, ctx: &GpuContext, format: jian_gpu::SurfaceFormat) {
+        self.prewarm_ui(ctx, jian_gpu::SurfaceFormat::Rgba8Unorm);
+        self.prewarm_ui(ctx, format);
+        let format = format.to_wgpu();
+        let samples = jian_gpu::select_sample_count(
+            ctx.adapter(),
+            format,
+            ctx.capabilities().msaa_sample_count,
+        );
+        let _ = self.pipelines[&(format, samples)].image_quad.pick(false);
+    }
+
     /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.
     pub fn render_to_offscreen(
         &mut self,

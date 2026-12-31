@@ -2,6 +2,7 @@
 //! Use a separate connection to avoid consuming events from winit's queue.
 use super::{DesktopGallery, DesktopGalleryError, WgpuWindowHost, Window};
 use jian_render::renderer::PixmapFrames;
+use jian_ui::wgpu_host::PreparedWindow;
 use std::time::Instant;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
@@ -45,10 +46,12 @@ pub(super) struct Presenter {
     depth: u8,
     buffer: Option<(u32, u16, u16)>,
     raster: PixmapFrames,
+    warm_layers: bool,
+    preparing: Option<std::thread::JoinHandle<Result<PreparedWindow, jian_gpu::GpuError>>>,
 }
 
 impl Presenter {
-    pub fn open(display: LocalDisplay, window: &Window) -> Option<Self> {
+    pub fn open(display: LocalDisplay, window: &Window, warm_layers: bool) -> Option<Self> {
         let window = match window.window_handle().ok()?.as_raw() {
             RawWindowHandle::Xlib(w) => u32::try_from(w.window).ok()?,
             RawWindowHandle::Xcb(w) => w.window.get(),
@@ -92,6 +95,8 @@ impl Presenter {
             depth,
             buffer: None,
             raster: PixmapFrames::default(),
+            warm_layers,
+            preparing: None,
         })
     }
 
@@ -110,6 +115,22 @@ impl Presenter {
                 eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes}",
                     report.frame_index,elapsed-recorded);
             }
+            if std::mem::take(&mut self.warm_layers) {
+                if let Some(config) = super::vulkan_preparation(DesktopGallery::gpu_config()) {
+                    // No window, events or app state are accessed by the worker.
+                    let fonts = host.window().text_engine().clone();
+                    self.preparing = std::thread::Builder::new()
+                        .name("jian-prepare-layers".into())
+                        .spawn(move || {
+                            PreparedWindow::for_layers(
+                                config,
+                                jian_gpu::SurfaceFormat::Bgra8Unorm,
+                                fonts,
+                            )
+                        })
+                        .ok();
+                }
+            }
             return Ok(true);
         }
         self.raster.invalidate();
@@ -118,6 +139,21 @@ impl Presenter {
         }
         // Keep the original view and the exact recorded frame. Once attached
         // every subsequent frame uses wgpu, even if it becomes simple again.
+        if let Some(worker) = self.preparing.take() {
+            let ready = worker.is_finished();
+            if let Ok(Ok(resources)) = worker.join() {
+                resources.install_gpu(host);
+            }
+            if let Some(start) = start {
+                eprintln!(
+                    "jian-promotion prepared={} ready={ready} elapsed_us={}",
+                    host.is_gpu_ready(),
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+        // Retain the normal initialization and backend fallback if the worker
+        // could not start, did not find an adapter or panicked.
         host.initialize_gpu(DesktopGallery::gpu_config())
             .map_err(jian_ui::WgpuHostError::from)?;
         DesktopGallery::attach(window, host)?;
