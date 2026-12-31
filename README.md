@@ -64,6 +64,20 @@ DOM, without an Electron tax.
 > matrix distinguishes default, optional, authorization-gated, unimplemented,
 > and untested features — see [docs/runtime-support.md](docs/runtime-support.md).
 
+## UI intents for AI clients
+
+A Jian view can publish a small set of named actions, editable fields and
+public status values. A client sees which operations are available on the
+current frame, checks a proposed action and receives only the changes. The
+native host API runs on the UI thread without starting a model or a server.
+
+Try the [intent walkthrough](docs/agent-intents.md) in this checkout.
+
+```sh
+cargo run --locked -p jian-ui-test -- context --app editor
+cargo run --locked -p jian-ui-test -- mcp --agent-only --app editor
+```
+
 ## Headless UI testing and app starters
 
 The separate [jian-ui-test](crates/jian-ui-test/README.md) command drives native Rust views and local .op documents. Record assertions, inspect hit paths over stdio MCP, compare fixed-font screenshots and profile incremental layout.

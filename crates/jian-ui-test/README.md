@@ -89,6 +89,17 @@ Inject `fixtures::MemoryStore` and `fixtures::FakeHttp` or pass `--fixtures file
 {"storage":{"name":"demo"},"http":[{"method":"GET","url":"https://example.invalid/items","status":200,"body":[1,2]}]}
 ```
 
+## Named actions for AI clients
+
+Use `jian-ui-test context --app editor` to see the initial public intents.
+Use `jian-ui-test mcp --agent-only --app editor` to restrict the local stdio
+session to `ui_context` and `ui_act`. Controls must be declared by the app.
+A preview validates a single action. It never simulates business effects.
+A successful action returns a fresh revision, changed intents and removals.
+Only explicitly public status values are exported. The normal developer
+server still offers unrestricted test tools, including screenshots.
+See [declarations and MCP examples](../../docs/agent-intents.md).
+
 ## Inspector and MCP
 
 Launch `jian-ui-test mcp --app editor` or `jian-ui-test mcp --op app.op` as a local stdio MCP server. Use one session for successive actions. In a development executable with the tools feature, pass a mounted context to `tools::session::Session::from_context` and run `tools::protocol::serve` on the UI thread.
@@ -155,34 +166,30 @@ when available. In-process key dispatch excludes the OS and display. Empty
 pointer redraw counts measure scheduling decisions, not power consumption.
 The test fails on incorrect behavior. Absolute timing varies by adapter and load.
 
-The separate Hosted window regression workflow runs on GitHub-hosted Ubuntu
-with a private Xvfb display, local X11 raster presentation and Mesa Vulkan. The fixture checks its runner
-environment before creating a window. The controller verifies the client's
-PID, title and focus. Three launches and 60 Return events measure mapping,
-appearance of all 100 cell backgrounds and input-to-color change, including
-X11 readback. The same frames are checked for visible labels after reading
-the clock. The JSON reports whether the first and all launches reach a full
-grid in under 350 ms, and whether key P50 and P95 are below 10 and 16.67 ms.
-These timing targets are reported separately from functional failures on
-shared hosts. Set `JIAN_TRACE_PRESENT=1` in a hosted job for per-frame
-acquisition, recording, submission and presentation times in microseconds.
-On CPU Vulkan adapters supporting surface uploads, solid rectangles
-with pixel-aligned or fractional edges, strokes, rounded clips, drop shadows, axis-aligned
-separators and grayscale glyphs can use a single upload. Unsupported effects
-retain the standard renderer. In local X11 sessions without the DRI2 and DRI3 extensions,
-event-driven views can submit the same pixels through a backing pixmap
-while the host is still scene-only. The first unsupported scene initializes
-wgpu and submits the recorded frame once, retaining application state.
-Apps expecting cached layers can use `jian_gallery::desktop::run_view_with_gpu_warmup`.
-It starts Vulkan device and pipeline preparation on a worker after the first
-software X11 presentation. On software Vulkan a private 16 × 16 offscreen
-pass also exercises layer composition to trigger first-use compilation. Ordinary `run_view` keeps its lazy behavior.
-A cache hint can be painted directly while preparation runs. The host
-then requests one redraw to build the layer from the latest state. Other
-unsupported effects can still wait for unfinished preparation.
-The hosted grid opts into this mode and reports the transition separately.
-After the 60 measured Return events, the job separately checks rounded
-corners, changing and restoring one cell, and a cached layer that needs wgpu.
-For a native X11 session it verifies both compact uploads and the transition
-to the general renderer. The last trial includes these additional timings. Logs and JSON are attached to the workflow run.
-Keep results separate from physical displays and other machines.
+The Hosted window regression workflow runs on a private Xvfb display
+on GitHub-hosted Ubuntu. It retains the historical XGetImage polling series
+and adds a separate XDamage/MIT-SHM series. Each series starts three new
+application processes and measures 20 Return events per process. The event
+series also changes every label on 20 additional key presses per process.
+The controller checks the spawned client PID, title and focus. The observer
+has no input injection code. Both readers validate all 100 cell colors from
+a 900 × 560 capture and check label ink after timing. XDamage results include
+capturing the complete image and notifying the controller. Polling results
+include stale reads and sleeps. Review the three distributions separately.
+
+The JSON records raw samples and budget checks before rounding. Timing
+budgets are advisory on shared runners. Broken input routing, incomplete
+frames, missing labels and failed cache transitions fail the job. The
+first three trials additionally measure a single cell, first content on a
+cache request, actual wgpu layer presentation and the next interaction in
+the last process. The opt-in layer warmup path on CPU Vulkan prepares a
+small premultiplied texture compositor. Aligned cached images can be drawn
+over a software base when subsequent primitives cannot overlap them.
+Unsupported scenes use the general renderer.
+
+On suitable local X11 connections Jian uses an anonymous file shared with
+the X server via MIT-SHM 1.2. Two reversible, bounded raster frames can be
+reused after exact command comparison. Partial writes invalidate the spare.
+A normal X pixmap is used when the extension or file transfer is unavailable.
+`JIAN_TRACE_PRESENT=1` logs the transport, copied bytes, reuse and host timing.
+Never equate hosted software readback with physical display latency.

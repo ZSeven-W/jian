@@ -20,6 +20,8 @@
 //!   preservation, and `.op` `semantics` -> `jian-a11y` projection.
 
 pub mod action;
+mod agent;
+pub use agent::AgentHint;
 pub mod caret;
 pub mod display;
 pub mod div;
@@ -95,7 +97,10 @@ pub use style::{
 pub use test_harness::{FrameSnapshot, TestAppContext};
 pub use viewport3d::{viewport_3d, Viewport3d};
 pub use web_view::{web_view, WebContent, WebView, WebViewPlacement};
-pub use wgpu_host::{FrameReport, WgpuHostError, WgpuHostResult, WgpuWindowHost};
+pub use wgpu_host::{
+    AgentControl, AgentError, AgentFrame, AgentOperation, FrameReport, WgpuHostError,
+    WgpuHostResult, WgpuWindowHost,
+};
 pub use window::{
     A11yNodeSpec, ClickEvent, EmbeddedA11ySubtree, Hitbox, HitboxBehavior, HitboxId, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, TouchPhase,
@@ -123,6 +128,7 @@ pub mod prelude {
     pub use crate::op_dsl_view::OpDslView;
     pub use crate::style::{BoxShadow, CursorStyle, Styled};
     pub use crate::window::{TouchPhase, Window};
+    pub use crate::AgentHint;
     pub use crate::{scene3d, viewport_3d, web_view, Viewport3d, WebContent, WebView};
     pub use jian_widgets::{Color, Point2D, Rect};
 }

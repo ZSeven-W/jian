@@ -78,6 +78,18 @@ impl Editor {
     fn button(&self, id: &'static str, label: &str, cx: &Context<Self>) -> Button {
         let entity = cx.entity();
         Button::new(id, label)
+            .agent(match id {
+                "move" => AgentHint::Action("tool.move", "Switch to the move tool"),
+                "select" => AgentHint::Action("tool.select", "Switch to the selection tool"),
+                "rename" => AgentHint::Action("layer.rename", "Apply the draft layer name"),
+                "delete" => AgentHint::Action(
+                    "layer.review_delete",
+                    "Open the confirmation dialog without deleting",
+                ),
+                "cancel" => AgentHint::Action("layer.cancel_delete", "Close the deletion dialog"),
+                "undo" => AgentHint::Action("layer.undo", "Undo the last layer edit"),
+                _ => AgentHint::Private,
+            })
             .theme(self.theme)
             .variant(if self.tool == id || id == "confirm" {
                 ButtonVariant::Primary
@@ -98,6 +110,7 @@ impl Editor {
 fn status(id: &'static str, label: &str, value: &str, t: Theme) -> Div {
     div()
         .id(id)
+        .agent(AgentHint::PublicStatus(id))
         .a11y_role(Role::Status)
         .a11y_label(label)
         .a11y_value(value)
@@ -236,6 +249,10 @@ impl Render for Editor {
             )
             .child(
                 Input::new("layer-name", self.field.clone())
+                    .agent(AgentHint::Input(
+                        "layer.name",
+                        "Focus or insert text into the draft name",
+                    ))
                     .label("Layer name")
                     .disabled(self.layer.deleted)
                     .theme(t),

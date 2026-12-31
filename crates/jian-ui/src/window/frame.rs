@@ -8,6 +8,9 @@ impl Window {
     fn reset_frame_state(&mut self) {
         self.layout_tree.begin_frame();
         self.element_path.clear();
+        if let Some(bindings) = self.agent_bindings.as_mut() {
+            bindings.clear();
+        }
         self.semantic_paths.clear();
         self.embedded_hosts.clear();
         self.op_hosts.clear();

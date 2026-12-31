@@ -10,6 +10,7 @@ use super::{FrameSnapshot, TestAppContext};
 
 #[derive(Default)]
 pub(crate) struct TargetIndex {
+    pub(crate) agent_hints: std::collections::HashMap<usize, crate::AgentHint>,
     pub(crate) duplicates: HashSet<ElementId>,
     pub(crate) nodes: Vec<(usize, HitboxId)>,
 }

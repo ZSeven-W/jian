@@ -38,7 +38,9 @@ mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::PreparedWindow;
 
+mod intents;
 mod present;
+pub use intents::{AgentControl, AgentError, AgentFrame, AgentOperation};
 
 /// Structured error enum for [`WgpuWindowHost`].
 #[derive(Debug, Error)]
@@ -101,6 +103,7 @@ pub struct WgpuWindowHost {
     offscreen_target: Option<OffscreenTarget>,
     device_recovery_count: u64,
     frame_count: u64,
+    intents_current: bool,
 }
 
 impl WgpuWindowHost {
@@ -157,6 +160,7 @@ impl WgpuWindowHost {
             offscreen_target: None,
             device_recovery_count: 0,
             frame_count: 0,
+            intents_current: false,
         }
     }
 
@@ -245,6 +249,7 @@ impl WgpuWindowHost {
     }
 
     pub fn app_mut(&mut self) -> &mut App {
+        self.intents_current = false;
         &mut self.app
     }
 
@@ -253,6 +258,7 @@ impl WgpuWindowHost {
     }
 
     pub fn window_mut(&mut self) -> &mut Window {
+        self.intents_current = false;
         &mut self.window
     }
 
@@ -328,6 +334,7 @@ impl WgpuWindowHost {
         entity: &Entity<T>,
         f: impl FnOnce(&mut T, &mut Context<T>) -> R,
     ) -> R {
+        self.intents_current = false;
         entity.update(&mut self.app, f)
     }
 
@@ -337,6 +344,7 @@ impl WgpuWindowHost {
 
     /// Mount `view` as the root [`Render`] view for this window host.
     pub fn mount_root_view<V: Render + 'static>(&mut self, view: &Entity<V>) {
+        self.intents_current = false;
         self.window.set_root_view(AnyView::new(view.clone()));
     }
 
@@ -421,6 +429,7 @@ impl WgpuWindowHost {
         {
             return Ok(());
         }
+        self.intents_current = false;
         if self.surface_slot.is_attached() {
             if let Some(ctx) = self.gpu.as_ref() {
                 self.surface_slot.resize(ctx, size, clamped_scale)?;
@@ -457,6 +466,7 @@ impl WgpuWindowHost {
     // --- Input & Accessibility Dispatch ---
 
     pub fn mouse_move(&mut self, position: Point2D, modifiers: Modifiers) -> bool {
+        self.intents_current = false;
         self.window.dispatch_mouse_move(
             MouseMoveEvent {
                 position,
@@ -469,7 +479,8 @@ impl WgpuWindowHost {
     /// Dispatch a pointer move and report whether hover or a listener may
     /// have changed the image. A listener may mutate state even when bubbling.
     pub fn pointer_moved(&mut self, position: Point2D, modifiers: Modifiers) -> bool {
-        self.window
+        let changed = self
+            .window
             .move_and_damage(
                 MouseMoveEvent {
                     position,
@@ -477,7 +488,11 @@ impl WgpuWindowHost {
                 },
                 &mut self.app,
             )
-            .1
+            .1;
+        if changed {
+            self.intents_current = false;
+        }
+        changed
     }
 
     pub fn mouse_down(
@@ -487,6 +502,7 @@ impl WgpuWindowHost {
         modifiers: Modifiers,
         click_count: u32,
     ) -> bool {
+        self.intents_current = false;
         self.window.dispatch_mouse_down(
             MouseDownEvent {
                 position,
@@ -504,6 +520,7 @@ impl WgpuWindowHost {
         button: MouseButton,
         modifiers: Modifiers,
     ) -> bool {
+        self.intents_current = false;
         self.window.dispatch_mouse_up(
             MouseUpEvent {
                 position,
@@ -527,6 +544,7 @@ impl WgpuWindowHost {
         delta_y: f32,
         modifiers: Modifiers,
     ) -> bool {
+        self.intents_current = false;
         self.window.dispatch_scroll_wheel(
             ScrollWheelEvent {
                 position,
@@ -539,10 +557,12 @@ impl WgpuWindowHost {
     }
 
     pub fn touch_event(&mut self, phase: crate::TouchPhase, position: Point2D) -> bool {
+        self.intents_current = false;
         self.window.dispatch_touch(phase, position, &mut self.app)
     }
 
     pub fn set_display_metrics(&mut self, metrics: crate::DisplayMetrics) {
+        self.intents_current = false;
         self.window.set_display_metrics(metrics);
     }
 
@@ -555,6 +575,7 @@ impl WgpuWindowHost {
     }
 
     pub fn set_ime_preedit(&mut self, text: Option<String>) {
+        self.intents_current = false;
         self.window.set_ime_preedit(text);
     }
 
@@ -563,10 +584,12 @@ impl WgpuWindowHost {
     }
 
     pub fn text_input(&mut self, text: &str) -> bool {
+        self.intents_current = false;
         self.window.dispatch_text_input(text, &mut self.app)
     }
 
     pub fn key_down(&mut self, key: &str, modifiers: Modifiers, repeat: bool) -> bool {
+        self.intents_current = false;
         self.window.dispatch_key_down(
             KeyDownEvent {
                 keystroke: Keystroke::new(key, modifiers),
@@ -578,6 +601,7 @@ impl WgpuWindowHost {
     }
 
     pub fn dispatch_action(&mut self, action: &dyn Action) -> bool {
+        self.intents_current = false;
         self.window.dispatch_action(action, &mut self.app)
     }
 
@@ -650,6 +674,7 @@ impl WgpuWindowHost {
     }
 
     fn record_scene(&mut self) -> WgpuHostResult<(RenderScene, usize)> {
+        self.intents_current = false;
         if let (Some(renderer), Some(gpu)) = (&self.renderer, &self.gpu) {
             self.painter
                 .set_resident_cached_layers(renderer.cached_layer_keys());
@@ -665,6 +690,7 @@ impl WgpuWindowHost {
         // Views lay out and paint in logical px; the targets are physical.
         let scene = self.painter.take_scene().into_dpi_scaled(self.scale_factor);
         self.frame_count += 1;
+        self.intents_current = self.window.agent_bindings.is_some();
         Ok((scene, deferred_portal_count))
     }
 

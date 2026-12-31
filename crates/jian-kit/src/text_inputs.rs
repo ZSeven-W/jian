@@ -281,6 +281,7 @@ pub use edit::InputState;
 /// Component 3: Single-line UTF-16 text input backed by `Entity<InputState>`.
 pub struct Input {
     id: ElementId,
+    agent: Option<AgentHint>,
     state: Entity<InputState>,
     label: Option<String>,
     disabled: bool,
@@ -291,6 +292,7 @@ impl Input {
     pub fn new(id: impl Into<ElementId>, state: Entity<InputState>) -> Self {
         Self {
             id: id.into(),
+            agent: None,
             state,
             label: None,
             disabled: false,
@@ -312,6 +314,11 @@ impl Input {
         self.theme = theme;
         self
     }
+    /// Attach explicit semantics for the agent tools.
+    pub fn agent(mut self, hint: AgentHint) -> Self {
+        self.agent = Some(hint);
+        self
+    }
 }
 
 impl RenderOnce for Input {
@@ -331,6 +338,7 @@ impl RenderOnce for Input {
 
         h_flex()
             .id(self.id)
+            .when_some(self.agent, |d, hint| d.agent(hint))
             .w_full()
             .h(h)
             .px(self.theme.density.padding_x())

@@ -8,6 +8,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct Control {
     pub key: u64,
+    pub agent: Option<crate::AgentHint>,
     pub id: String,
     pub ancestors: Vec<String>,
     pub role: Role,
@@ -72,6 +73,15 @@ impl TestAppContext {
     }
 
     pub(super) fn inspect_frame(&self, frame: FrameSnapshot, index: &TargetIndex) -> Inspection {
+        self.inspect_matching(frame, index, |_, _| true)
+    }
+
+    pub(super) fn inspect_matching(
+        &self,
+        frame: FrameSnapshot,
+        index: &TargetIndex,
+        include: impl Fn(&str, Option<crate::AgentHint>) -> bool,
+    ) -> Inspection {
         let w = &self.window;
         let mut controls = Vec::new();
         let mut embedded = Vec::new();
@@ -83,6 +93,10 @@ impl TestAppContext {
             }
         }
         for (i, (key, node)) in frame.a11y_tree.nodes.iter().skip(1).enumerate() {
+            let agent = index.agent_hints.get(&i).copied();
+            if !include(node.author_id().unwrap_or_default(), agent) {
+                continue;
+            }
             let Some(rect) = node.bounds() else { continue };
             let bounds = Rect::xywh(
                 rect.x0 as f32,
@@ -194,6 +208,7 @@ impl TestAppContext {
             }
             controls.push(Control {
                 key: key.0,
+                agent,
                 id,
                 ancestors,
                 role: node.role(),

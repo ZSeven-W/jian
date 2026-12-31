@@ -1,0 +1,11 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ui_context","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":1,"intent":"tool.move","op":"click","preview":true}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":1,"intent":"tool.move","op":"click"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"ui_context","arguments":{"since":2}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":2,"intent":"layer.name","op":"click"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":3,"intent":"layer.name","op":"commit","text":" / 草图"}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":4,"intent":"layer.rename","op":"click"}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":5,"intent":"layer.review_delete","op":"click"}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"ui_act","arguments":{"revision":6,"intent":"layer.cancel_delete","op":"click"}}}

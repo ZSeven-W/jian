@@ -103,6 +103,10 @@ pub(crate) fn forms_layout(state: &FormsTabState, theme: Theme, narrow: Option<f
         )
         .child(
             Input::new("kit-input-name", state.input.clone())
+                .agent(AgentHint::Input(
+                    "form.name",
+                    "Focus or edit the layer name",
+                ))
                 .label("Layer Name")
                 .theme(theme),
         )

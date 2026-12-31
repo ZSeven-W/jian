@@ -53,6 +53,7 @@ type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// disabled/loading states, keyboard activation (`Enter`/`Space`), and `Density::Touch`.
 pub struct Button {
     id: ElementId,
+    agent: Option<AgentHint>,
     label: String,
     variant: ButtonVariant,
     size: ButtonSize,
@@ -67,6 +68,7 @@ impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            agent: None,
             label: label.into(),
             variant: ButtonVariant::Primary,
             size: ButtonSize::Md,
@@ -158,6 +160,11 @@ impl Button {
             ),
         }
     }
+    /// Attach explicit semantics for the agent tools.
+    pub fn agent(mut self, hint: AgentHint) -> Self {
+        self.agent = Some(hint);
+        self
+    }
 }
 
 impl RenderOnce for Button {
@@ -178,6 +185,7 @@ impl RenderOnce for Button {
 
         let mut el = h_flex()
             .id(self.id)
+            .when_some(self.agent, |d, hint| d.agent(hint))
             .h(h)
             .min_w(self.theme.density.min_hit_target())
             .flex_shrink_0()

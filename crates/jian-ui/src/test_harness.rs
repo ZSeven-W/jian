@@ -2,6 +2,8 @@
 //! snapshots, input/focus/action testing, a11y inspection, and headless `wgpu` readback.
 
 mod inspect;
+mod live;
+pub use live::LiveInspection;
 mod targets;
 pub use inspect::{Control, Inspection};
 

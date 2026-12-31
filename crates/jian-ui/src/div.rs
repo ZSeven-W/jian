@@ -71,6 +71,7 @@ pub struct Div {
     a11y_label: Option<String>,
     a11y_value: Option<String>,
     a11y_disabled: bool,
+    agent: Option<crate::AgentHint>,
 }
 
 impl Default for Div {
@@ -106,6 +107,7 @@ impl Div {
             a11y_label: None,
             a11y_value: None,
             a11y_disabled: false,
+            agent: None,
         }
     }
 
@@ -278,6 +280,13 @@ impl Div {
         self
     }
 
+    /// Describe this control to a semantic agent session. Only collected
+    /// on inspection frames. Does not install a listener or open a server.
+    pub fn agent(mut self, hint: crate::AgentHint) -> Self {
+        self.agent = Some(hint);
+        self
+    }
+
     pub fn a11y_label(mut self, label: impl Into<String>) -> Self {
         self.a11y_label = Some(label.into());
         self
@@ -391,7 +400,8 @@ impl Element for Div {
             || self.hover_style.is_some()
             || self.active_style.is_some()
             || request_layout.effective_style.cursor.is_some()
-            || self.id.is_some();
+            || self.id.is_some()
+            || self.agent.is_some();
 
         let hitbox = if needs_hitbox {
             let hb = window.insert_hitbox(
@@ -436,7 +446,17 @@ impl Element for Div {
             );
         }
 
-        if self.a11y_role.is_some() || self.a11y_label.is_some() || focus_id.is_some() {
+        if self.a11y_role.is_some()
+            || self.a11y_label.is_some()
+            || focus_id.is_some()
+            || self.agent.is_some()
+        {
+            if let (Some(hint), Some(index)) = (self.agent, &mut window.test_targets) {
+                index.agent_hints.insert(window.a11y_nodes.len(), hint);
+            }
+            if let (Some(hint), Some(bindings)) = (self.agent, &mut window.agent_bindings) {
+                bindings.push((window.a11y_nodes.len(), hitbox.as_ref().map(|h| h.id), hint));
+            }
             let role = self.a11y_role.unwrap_or_else(|| {
                 if self.on_click.is_some() {
                     Role::Button

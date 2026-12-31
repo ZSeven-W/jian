@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 pub struct Session {
     pub cx: TestAppContext,
+    pub(super) agent: super::agent::Surface,
     recorded: Vec<Step>,
 }
 impl Session {
@@ -81,6 +82,7 @@ impl Session {
         cx.window.use_virtual_time();
         Self {
             cx,
+            agent: Default::default(),
             recorded: vec![],
         }
     }
@@ -156,6 +158,7 @@ impl Session {
         repair: bool,
         record: bool,
     ) -> Result<Value, String> {
+        self.agent.invalidate();
         if !record {
             return serde_json::to_value(plan.replay(&mut self.cx, repair))
                 .map_err(|e| e.to_string());

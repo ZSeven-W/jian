@@ -193,6 +193,7 @@ pub struct Window {
     pub(crate) web_views: Vec<crate::WebViewPlacement>,
     // Only populated during a checked headless interaction.
     pub(crate) test_targets: Option<Box<TargetIndex>>,
+    pub(crate) agent_bindings: Option<Vec<(usize, Option<HitboxId>, crate::AgentHint)>>,
 
     // Hitboxes and pointer state
     next_hitbox_id: u64,
@@ -261,6 +262,7 @@ impl Window {
             embedded_hosts: Vec::new(),
             op_hosts: Vec::new(),
             test_targets: None,
+            agent_bindings: None,
             next_hitbox_id: 1,
             next_paint_order: 1,
             next_defer_order: 1,

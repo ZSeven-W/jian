@@ -1,4 +1,5 @@
 //! Development-only tooling. Never link this package from a production host.
+pub mod agent;
 pub mod design;
 pub mod editor;
 pub mod graphics;

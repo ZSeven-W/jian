@@ -6,9 +6,16 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
-fn catalogue() -> Value {
+fn catalogue(agent_only: bool) -> Value {
+    let mut list = vec![
+        json!({"name":"ui_context","description":"Get developer-declared intents and public status. Pass a revision as since to request only changes.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":1}},"additionalProperties":false}}),
+        json!({"name":"ui_act","description":"Check or perform one named action in the current revision. Preview validates without dispatch. Refresh stale contexts before planning again.","inputSchema":{"type":"object","required":["revision","intent","op"],"properties":{"revision":{"type":"integer","minimum":1},"intent":{"type":"string","maxLength":128},"op":{"enum":["click","commit"]},"text":{"type":"string","maxLength":16384},"preview":{"type":"boolean"}},"additionalProperties":false}}),
+    ];
+    if agent_only {
+        return json!({"tools":list});
+    }
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
-    json!({"tools":[
+    let dev = json!([
         {"name":"ui_audit","description":"Find small, unnamed, blocked or offscreen controls with suggested repairs.","inputSchema":empty},
         {"name":"ui_fix_op","description":"Return a verified copy of an absolute-layout document with small or offscreen tap targets repaired. No file writes.",
          "inputSchema":{"type":"object","required":["document","width","height"],"properties":{"document":{"type":"object"},"width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096}},"additionalProperties":false}},
@@ -20,11 +27,35 @@ fn catalogue() -> Value {
         {"name":"ui_asp_inspect","description":"Request an ASP Observe inspection of embedded .op documents, including visible text.","inputSchema":empty},
         {"name":"ui_repair","description":"Try a recorded fallback locator on a missing ID. Returns the repaired plan. Does not edit files or change assertions.",
         "inputSchema":{"type":"object","required":["steps"],"properties":{"steps":{"type":"array","items":{"type":"object"}}},"additionalProperties":false}}
-    ]})
+    ]);
+    if let Value::Array(tools) = dev {
+        list.extend(tools);
+    }
+    json!({"tools":list})
 }
-fn call(s: &mut Session, name: &str, args: &Value) -> Result<Value, String> {
+fn call(s: &mut Session, name: &str, args: &Value, agent_only: bool) -> Result<Value, String> {
+    if agent_only && !matches!(name, "ui_context" | "ui_act") {
+        return Err("unknown agent tool".into());
+    }
     let mut error = false;
     let value = match name {
+        "ui_context" => {
+            if !args.is_null()
+                && !args
+                    .as_object()
+                    .is_some_and(|o| o.keys().all(|k| k == "since"))
+            {
+                return Err("invalid context arguments".into());
+            }
+            let since = args
+                .get("since")
+                .map(|v| v.as_u64().filter(|n| *n > 0).ok_or("invalid revision"))
+                .transpose()?;
+            s.agent_context(since)?
+        }
+        "ui_act" => s.agent_act(
+            serde_json::from_value(args.clone()).map_err(|_| "invalid action arguments")?,
+        )?,
         "ui_audit" => s.audit()?,
         "ui_fix_op" => super::repair::repair(
             &args["document"].to_string(),
@@ -63,10 +94,24 @@ fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 /// One client owns one UI session. Messages are consumed on its UI thread.
-pub fn serve(
+pub fn serve(s: &mut Session, input: impl BufRead, output: impl Write) -> std::io::Result<()> {
+    serve_inner(s, input, output, false)
+}
+
+/// Restrict both discovery and dispatch to the two intent-based tools.
+pub fn serve_agent(
+    s: &mut Session,
+    input: impl BufRead,
+    output: impl Write,
+) -> std::io::Result<()> {
+    serve_inner(s, input, output, true)
+}
+
+fn serve_inner(
     s: &mut Session,
     mut input: impl BufRead,
     mut output: impl Write,
+    agent_only: bool,
 ) -> std::io::Result<()> {
     use std::io::Read;
     let mut initialized = false;
@@ -115,11 +160,12 @@ pub fn serve(
                         }
                         "ping" => Ok(json!({})),
                         _ if !initialized => Err(rpc_error(id, -32002, "initialize first")),
-                        "tools/list" => Ok(catalogue()),
+                        "tools/list" => Ok(catalogue(agent_only)),
                         "tools/call" => Ok(call(
                             s,
                             msg["params"]["name"].as_str().unwrap_or_default(),
                             &msg["params"]["arguments"],
+                            agent_only,
                         )
                         .unwrap_or_else(
                             |e| json!({"isError":true,"content":[{"type":"text","text":e}]}),

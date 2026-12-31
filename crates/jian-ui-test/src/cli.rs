@@ -74,8 +74,16 @@ enum Command {
         #[command(flatten)]
         host: Host,
     },
+    /// Show the agent-facing context without field values or coordinates.
+    Context {
+        #[command(flatten)]
+        host: Host,
+    },
     /// Serve a stateful development session via local MCP stdio.
     Mcp {
+        /// Expose only ui_context and ui_act. Hide raw automation and screenshots.
+        #[arg(long)]
+        agent_only: bool,
         #[command(flatten)]
         host: Host,
     },
@@ -221,10 +229,17 @@ fn plan_text(s: &str) -> Result<String, String> {
 fn execute(command: Command) -> Result<Option<Value>, String> {
     let result = match command {
         Command::Audit { host } => host.start()?.audit()?,
-        Command::Mcp { host } => {
+        Command::Context { host } => host.start()?.agent_context(None)?,
+        Command::Mcp { host, agent_only } => {
             let mut s = host.start()?;
-            protocol::serve(&mut s, std::io::stdin().lock(), std::io::stdout().lock())
-                .map_err(|e| e.to_string())?;
+            let input = std::io::stdin();
+            let output = std::io::stdout();
+            if agent_only {
+                protocol::serve_agent(&mut s, input.lock(), output.lock())
+            } else {
+                protocol::serve(&mut s, input.lock(), output.lock())
+            }
+            .map_err(|e| e.to_string())?;
             return Ok(None);
         }
         Command::Inspect { host, asp } => {

@@ -256,6 +256,7 @@ impl Gallery2App {
             tab_bar = tab_bar.child(
                 div()
                     .id(tab.id())
+                    .agent(AgentHint::Action(tab.id(), tab.label()))
                     .h(theme.density.control_height())
                     .px(if stacked {
                         4.
