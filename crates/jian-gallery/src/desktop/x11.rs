@@ -1,5 +1,6 @@
 //! Local software X11 sessions can present flat UI before loading a GPU driver.
 //! Use a separate connection to avoid consuming events from winit's queue.
+mod shared;
 use super::{DesktopGallery, DesktopGalleryError, WgpuWindowHost, Window};
 use jian_render::renderer::PixmapFrames;
 use jian_render::JianTextEngine;
@@ -76,6 +77,7 @@ pub(super) struct Presenter {
     depth: u8,
     buffer: Option<(u32, u16, u16)>,
     raster: PixmapFrames,
+    shared: shared::Transfer,
     warm_layers: bool,
     ready: bool,
     cache_requested: bool,
@@ -134,6 +136,7 @@ impl Presenter {
             depth,
             buffer: None,
             raster: PixmapFrames::default(),
+            shared: shared::Transfer::default(),
             warm_layers,
             fonts,
             wake,
@@ -178,8 +181,8 @@ impl Presenter {
         if let Some(bytes) = self.publish(window, (size.width, size.height), &scene) {
             if let Some(start) = start {
                 let elapsed = start.elapsed().as_micros();
-                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes}",
-                    host.frame_count(),elapsed-recorded);
+                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes} transport={}",
+                    host.frame_count(),elapsed-recorded, self.shared.name());
             }
             if std::mem::take(&mut self.warm_layers) {
                 if let Some(config) = super::vulkan_preparation(DesktopGallery::gpu_config()) {
@@ -237,9 +240,23 @@ impl Presenter {
         size: (u32, u32),
         scene: &jian_render::RenderScene,
     ) -> Option<usize> {
-        let update = self.raster.update(size, scene)?;
+        let mut update = self.raster.update(size, scene)?;
         let (width, height) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
         let conn = &self.conn;
+        let buffer = self.shared.buffer(conn, width, height);
+        if let Some(buffer) = buffer {
+            if buffer.write(&update).is_ok() {
+                window.pre_present_notify();
+                if buffer.present(conn, self.window, self.gc, self.depth) {
+                    return Some(update.bytes.len());
+                }
+            }
+            // Recompose from scratch on a transport error. An ordinary
+            // pixmap has never seen the partial updates in the shared one.
+            self.shared.disable(conn);
+            self.raster.invalidate();
+            update = self.raster.update(size, scene)?;
+        }
         let pixmap = match self.buffer {
             Some((id, w, h)) if (w, h) == (width, height) => id,
             _ => {

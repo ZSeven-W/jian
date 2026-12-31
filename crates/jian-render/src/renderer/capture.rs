@@ -21,9 +21,16 @@ impl GpuRenderer {
     }
 
     /// Precompile the pipelines used to render and composite a retained UI
-    /// layer. CPU Vulkan additionally primes first-use code generation on
-    /// isolated offscreen attachments. No surface is acquired or presented.
+    /// layer. On software Vulkan, only prepare the single-sample compositor.
+    /// No surface is acquired or presented.
     pub fn prewarm_layers(&mut self, ctx: &GpuContext, format: jian_gpu::SurfaceFormat) {
+        self.sync_epoch(ctx);
+        if ctx.capabilities().backend == wgpu::Backend::Vulkan
+            && ctx.capabilities().device_type == wgpu::DeviceType::Cpu
+        {
+            self.prime_layer_draw(ctx, format.to_wgpu());
+            return;
+        }
         self.prewarm_ui(ctx, jian_gpu::SurfaceFormat::Rgba8Unorm);
         self.prewarm_ui(ctx, format);
         let format = format.to_wgpu();
@@ -33,13 +40,6 @@ impl GpuRenderer {
             ctx.capabilities().msaa_sample_count,
         );
         let _ = self.pipelines[&(format, samples)].image_quad.pick(false);
-        if ctx.capabilities().backend == wgpu::Backend::Vulkan
-            && ctx.capabilities().device_type == wgpu::DeviceType::Cpu
-        {
-            if let Err(error) = self.prime_layer_draw(ctx, format, samples) {
-                eprintln!("jian-render: skipping optional layer warmup: {error}");
-            }
-        }
     }
 
     /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.

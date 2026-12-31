@@ -166,13 +166,17 @@ impl GpuRenderer {
         self.sync_epoch(ctx);
         if ctx.capabilities().device_type == wgpu::DeviceType::Cpu
             && ctx.capabilities().backend == wgpu::Backend::Vulkan
-            && self.software.upload(ctx, texture, size, format, &scene)
         {
-            // We bypassed the multisample attachment. It must not be
-            // used for a partial update on the next general-purpose pass.
-            self.forget_frame();
-            self.software.submitted = true;
-            return Ok(());
+            if self.software.upload(ctx, texture, size, format, &scene) {
+                self.forget_frame();
+                self.software.submitted = true;
+                return Ok(());
+            }
+            if self.compose_layers(ctx, texture, color, size, format, &scene)? {
+                // Both paths bypass the persistent multisample attachment.
+                self.forget_frame();
+                return Ok(());
+            }
         }
         self.retained(
             ctx,

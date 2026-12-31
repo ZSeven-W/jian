@@ -47,6 +47,7 @@ pub(crate) use layers::{ActiveLayer, ActiveLayerKind, StencilClipEntry};
 /// swapchain targets.
 pub struct GpuRenderer {
     history: Option<damage::History>,
+    blitter: Option<warmup::Blitter>,
     software: software::FlatFrame,
     last_damage: Option<(u32, u32, u32, u32)>,
     missing_glyph: bool,
@@ -105,6 +106,7 @@ impl GpuRenderer {
             cached_bgs: None,
             pending_root_clear: None,
             history: None,
+            blitter: None,
             software: Default::default(),
             last_damage: None,
             missing_glyph: false,
@@ -169,6 +171,7 @@ impl GpuRenderer {
         let device = ctx.device();
         let queue = ctx.queue();
         self.pipelines.clear();
+        self.blitter = None;
         self.viewports = Default::default();
         self.transform_table = TransformTable::new(device);
         self.clip_table = ClipScopeTable::new(device);
@@ -214,7 +217,7 @@ impl GpuRenderer {
         self.forget_frame();
         assert_non_srgb_format(format)?;
         self.sync_epoch(ctx);
-        self.render_pending_layers(ctx, scene)?;
+        self.render_pending_layers(ctx, scene, false)?;
         let device = ctx.device();
         let queue = ctx.queue();
 

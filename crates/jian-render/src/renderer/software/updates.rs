@@ -44,16 +44,22 @@ impl PixmapFrames {
         let mut top = height;
         let mut bottom = 0;
         if valid {
-            for (y, (a, b)) in current
-                .chunks_exact(width)
-                .zip(scratch.chunks_exact(width))
-                .enumerate()
-            {
+            // Scan inward from both ends. Large changes can reach the
+            // full-upload threshold without comparing the entire frame.
+            for row in 0..height {
+                let y = if row % 2 == 0 {
+                    row / 2
+                } else {
+                    height - 1 - row / 2
+                };
+                let start = y * width;
+                let a = &current[start..start + width];
+                let b = &scratch[start..start + width];
                 if a == b {
                     continue;
                 }
                 top = top.min(y);
-                bottom = y + 1;
+                bottom = bottom.max(y + 1);
                 if left > 0 && a[..left] != b[..left] {
                     left = a.iter().zip(b).position(|(x, y)| x != y).unwrap();
                 }

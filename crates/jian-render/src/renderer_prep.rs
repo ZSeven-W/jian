@@ -306,6 +306,17 @@ impl GpuRenderer {
             ImageFitMode::Fit => 1.0,
             ImageFitMode::Crop => 2.0,
             ImageFitMode::Tile => 3.0,
+            // The retained texture already contains premultiplied color.
+            // Applying alpha a second time darkens text and rounded edges.
+            ImageFitMode::Stretch
+                if img.frame.is_none()
+                    && img.encoded_bytes.is_none()
+                    && img.adjustments == Default::default()
+                    && crate::cached_layers::parse_cached_layer_image_key(&img.cache_key)
+                        .is_some() =>
+            {
+                5.0
+            }
             ImageFitMode::Stretch => 4.0,
         };
         let a = img.adjustments;

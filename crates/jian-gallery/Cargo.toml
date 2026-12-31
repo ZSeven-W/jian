@@ -10,7 +10,7 @@ description  = "7-platform interactive Gallery 2.0 showcase for jian-ui, jian-ki
 
 [features]
 default = ["desktop"]
-desktop = ["dep:winit", "dep:x11rb", "dep:objc2-app-kit", "dep:objc2-quartz-core"]
+desktop = ["dep:winit", "dep:x11rb", "dep:rustix", "dep:objc2-app-kit", "dep:objc2-quartz-core"]
 
 [dependencies]
 jian-a11y       = { path = "../jian-a11y", version = "0.5.0" }
@@ -28,7 +28,8 @@ thiserror       = { workspace = true }
 winit = { version = "0.30", optional = true }
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
-x11rb = { version = "0.13", optional = true }
+x11rb = { version = "0.13", features = ["shm"], optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.2", default-features = false, features = ["NSView", "NSWindow"], optional = true }

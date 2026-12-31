@@ -2876,6 +2876,7 @@ dependencies = [
  "jian-widgets",
  "objc2-app-kit 0.2.2",
  "objc2-quartz-core 0.3.2",
+ "rustix 1.1.4",
  "serde_json",
  "thiserror 1.0.69",
  "winit",

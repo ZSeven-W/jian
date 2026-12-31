@@ -141,6 +141,22 @@ impl FlatFrame {
         format: wgpu::TextureFormat,
         scene: &RenderScene,
     ) -> bool {
+        let queued = self.queue_upload(ctx, target, size, format, scene);
+        if queued {
+            ctx.queue().submit([]);
+        }
+        queued
+    }
+
+    /// The caller must submit the pending write along with its render pass.
+    pub(super) fn queue_upload(
+        &mut self,
+        ctx: &GpuContext,
+        target: &wgpu::Texture,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        scene: &RenderScene,
+    ) -> bool {
         if !target.usage().contains(wgpu::TextureUsages::COPY_DST)
             || target.sample_count() != 1
             || (target.width(), target.height()) != size
@@ -164,7 +180,6 @@ impl FlatFrame {
                 depth_or_array_layers: 1,
             },
         );
-        ctx.queue().submit([]);
         true
     }
 
@@ -210,13 +225,26 @@ impl FlatFrame {
             xf: Affine2D::IDENTITY,
         };
         let stride = w as usize;
-        let clear = pack(channels(scene.clear_color, bgra)?);
+        // Fold an opaque full-viewport first fill into the buffer clear, as
+        // the GPU path does. A transparent, transformed or clipped fill stays.
+        let root = match scene.ops.first() {
+            Some(SceneOp::SdfQuad(q)) => {
+                crate::renderer_prep::initial_fill(q, (w, h), state.xf, None)
+            }
+            _ => None,
+        };
+        let clear = pack(channels(root.unwrap_or(scene.clear_color), bgra)?);
         self.pixels.clear();
         self.pixels.resize(stride * h as usize, clear);
         self.stack.clear();
         let mut last_gamma = 0.;
         let mut mask = [0f32; 256];
-        for (index, op) in scene.ops.iter().enumerate() {
+        for (index, op) in scene
+            .ops
+            .iter()
+            .enumerate()
+            .skip(usize::from(root.is_some()))
+        {
             self.rejected = Some((index, "geometry"));
             match op {
                 SceneOp::Save => self.stack.push(state),

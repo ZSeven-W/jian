@@ -35,7 +35,7 @@ pub fn cached_layer_image_key(key: u64) -> String {
     format!("{IMAGE_KEY_PREFIX}{key:016x}")
 }
 
-fn parse_cached_layer_image_key(image_key: &str) -> Option<u64> {
+pub(crate) fn parse_cached_layer_image_key(image_key: &str) -> Option<u64> {
     u64::from_str_radix(image_key.strip_prefix(IMAGE_KEY_PREFIX)?, 16).ok()
 }
 
@@ -68,6 +68,10 @@ pub(crate) struct CachedLayerStore {
 }
 
 impl CachedLayerStore {
+    pub(crate) fn layer_view(&self, key: u64, size: (u32, u32)) -> Option<&wgpu::TextureView> {
+        let layer = &self.layers.get(&key)?.texture;
+        (size == (layer.width, layer.height)).then_some(&layer.view)
+    }
     pub(crate) fn keys(&self) -> Vec<u64> {
         self.layers.keys().copied().collect()
     }
@@ -105,6 +109,7 @@ impl GpuRenderer {
         &mut self,
         ctx: &GpuContext,
         scene: &RenderScene,
+        allow_raster: bool,
     ) -> Result<(), RenderError> {
         if self.cached_layers.building {
             return Ok(());
@@ -115,7 +120,7 @@ impl GpuRenderer {
             match op {
                 SceneOp::RenderLayer(layer) => {
                     self.cached_layers.building = true;
-                    let built = self.build_cached_layer(ctx, layer);
+                    let built = self.build_cached_layer(ctx, layer, allow_raster);
                     self.cached_layers.building = false;
                     let texture = built?;
                     self.cached_layers.last_build_frame = frame;
@@ -154,6 +159,7 @@ impl GpuRenderer {
         &mut self,
         ctx: &GpuContext,
         layer: &LayerRender,
+        allow_raster: bool,
     ) -> Result<LayerTexture, RenderError> {
         let (width, height) = (layer.width_px, layer.height_px);
         let scratch = match self.cached_layers.scratch.take().filter(|target| {
@@ -164,7 +170,11 @@ impl GpuRenderer {
             Some(target) => target,
             None => OffscreenTarget::new(ctx, width, height)?,
         };
-        let rendered = self.render_to_offscreen(ctx, &scratch, &layer.scene);
+        let rendered = if allow_raster && self.upload_layer(ctx, &scratch, &layer.scene) {
+            Ok(())
+        } else {
+            self.render_to_offscreen(ctx, &scratch, &layer.scene)
+        };
         let texture = rendered.map(|()| self.resolve_layer_texture(ctx, &scratch, width, height));
         self.cached_layers.scratch = Some(scratch);
         let texture = texture?;

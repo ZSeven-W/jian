@@ -674,8 +674,13 @@ impl ApplicationHandler for DesktopGallery {
                 if event.state == ElementState::Pressed =>
             {
                 if let (Some(key), Some(host)) = (ui_key(&event.logical_key), self.host.as_mut()) {
-                    host.key_down(key, self.modifiers, event.repeat);
-                    self.request_redraw();
+                    let handled = host.key_down(key, self.modifiers, event.repeat);
+                    let immediate = cfg!(target_os = "linux") && handled && !event.repeat;
+                    if immediate && !host.is_surface_attached() {
+                        self.redraw();
+                    } else {
+                        self.request_redraw();
+                    }
                 }
             }
             _ => {}
