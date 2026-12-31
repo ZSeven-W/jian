@@ -2,9 +2,7 @@
 //! Vulkan. The source texture already contains premultiplied, antialiased
 //! pixels. No stencil, filtering, color correction or shape shaders are
 //! needed for unmodified, pixel-aligned, one-to-one placements.
-use super::{
-    wgpu, GpuContext, GpuRenderer, OffscreenTarget, RectF, RenderError, RenderScene, SceneOp,
-};
+use super::{wgpu, GpuContext, GpuRenderer, RectF, RenderError, RenderScene, SceneOp};
 use crate::cached_layers::parse_cached_layer_image_key;
 use crate::types::ImageFitMode;
 
@@ -174,14 +172,14 @@ impl GpuRenderer {
     pub(crate) fn upload_layer(
         &mut self,
         ctx: &GpuContext,
-        target: &OffscreenTarget,
+        target: &wgpu::Texture,
         scene: &RenderScene,
     ) -> bool {
         self.software.queue_upload(
             ctx,
-            target.color_texture(),
+            target,
             (target.width(), target.height()),
-            target.format().to_wgpu(),
+            target.format(),
             scene,
         )
     }
@@ -269,7 +267,7 @@ impl GpuRenderer {
 mod tests {
     use super::*;
     use crate::{PainterSceneAdapter, SpriteFormat};
-    use jian_gpu::GpuConfig;
+    use jian_gpu::{GpuConfig, OffscreenTarget};
     use jian_widgets::{Color, Painter, Rect};
 
     #[test]

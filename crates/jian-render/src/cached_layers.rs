@@ -143,7 +143,7 @@ impl GpuRenderer {
             }
         }
         let store = &mut self.cached_layers;
-        if store.scratch.is_some()
+        if (store.scratch.is_some() || store.spare.is_some())
             && frame.wrapping_sub(store.last_build_frame) > SCRATCH_IDLE_FRAMES
         {
             store.scratch = None;
@@ -162,22 +162,30 @@ impl GpuRenderer {
         allow_raster: bool,
     ) -> Result<LayerTexture, RenderError> {
         let (width, height) = (layer.width_px, layer.height_px);
-        let scratch = match self.cached_layers.scratch.take().filter(|target| {
-            target.width() == width
-                && target.height() == height
-                && target.device_epoch() == ctx.device_epoch()
-        }) {
-            Some(target) => target,
-            None => OffscreenTarget::new(ctx, width, height)?,
-        };
-        let rendered = if allow_raster && self.upload_layer(ctx, &scratch, &layer.scene) {
-            Ok(())
-        } else {
-            self.render_to_offscreen(ctx, &scratch, &layer.scene)
-        };
-        let texture = rendered.map(|()| self.resolve_layer_texture(ctx, &scratch, width, height));
-        self.cached_layers.scratch = Some(scratch);
-        let texture = texture?;
+        jian_gpu::validate_dimensions(width, height)?;
+        let limit = self.max_cached_layer_edge_px(ctx);
+        if width > limit || height > limit {
+            return Err(RenderError::GeometryTooLarge);
+        }
+        let texture = self.layer_texture(ctx, width, height);
+        // Upload directly into the persistent RGBA texture. Avoid a second
+        // full-size color attachment, multisample/depth storage and a copy.
+        if !(allow_raster && self.upload_layer(ctx, &texture.texture, &layer.scene)) {
+            let scratch = match self.cached_layers.scratch.take().filter(|target| {
+                target.width() == width
+                    && target.height() == height
+                    && target.device_epoch() == ctx.device_epoch()
+            }) {
+                Some(target) => target,
+                None => OffscreenTarget::new(ctx, width, height)?,
+            };
+            let rendered = self.render_to_offscreen(ctx, &scratch, &layer.scene);
+            if rendered.is_ok() {
+                Self::copy_layer(ctx, &scratch, &texture);
+            }
+            self.cached_layers.scratch = Some(scratch);
+            rendered?;
+        }
         self.image_cache.insert_external(
             cached_layer_image_key(layer.key),
             texture.texture.clone(),
@@ -188,16 +196,8 @@ impl GpuRenderer {
         Ok(texture)
     }
 
-    /// Copy the scratch target's resolved color into a texture of its own,
-    /// recycling the spare one when it has the same size.
-    fn resolve_layer_texture(
-        &mut self,
-        ctx: &GpuContext,
-        scratch: &OffscreenTarget,
-        width: u32,
-        height: u32,
-    ) -> LayerTexture {
-        let texture = match self
+    fn layer_texture(&mut self, ctx: &GpuContext, width: u32, height: u32) -> LayerTexture {
+        match self
             .cached_layers
             .spare
             .take()
@@ -215,7 +215,7 @@ impl GpuRenderer {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: scratch.color_texture().format(),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 });
@@ -227,7 +227,11 @@ impl GpuRenderer {
                     height,
                 }
             }
-        };
+        }
+    }
+
+    fn copy_layer(ctx: &GpuContext, scratch: &OffscreenTarget, texture: &LayerTexture) {
+        let (width, height) = (texture.width, texture.height);
         let mut encoder = ctx
             .device()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -243,7 +247,6 @@ impl GpuRenderer {
             },
         );
         ctx.queue().submit([encoder.finish()]);
-        texture
     }
 
     fn evict_cached_layers(&mut self, frame: u64) {
@@ -258,7 +261,7 @@ impl GpuRenderer {
             let idle = frame.wrapping_sub(last_used) > MAX_IDLE_FRAMES;
             if index >= MAX_CACHED_LAYERS || idle {
                 if let Some(evicted) = store.layers.remove(&key) {
-                    if !idle && store.scratch.is_some() {
+                    if !idle {
                         store.spare = Some(evicted.texture);
                     }
                 }

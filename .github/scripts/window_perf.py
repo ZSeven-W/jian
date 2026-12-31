@@ -19,15 +19,21 @@ def hosted(env):
             and int(display[1:]) >= 90)
 
 
+# Pixel addresses are constant for the guarded 900-pixel-wide fixture.
+SAMPLES = tuple(((63 + y*54)*900 + 62 + x*80)*4 for y in range(10) for x in range(10))
+GREEN = bytes((87, 135, 16))
+PURPLE = bytes((203, 48, 137))
+
+
 def matches(data, width, purple, single=False):
-    # Xvfb 24-bit BGRX. Sample well inside each background, clear of text.
-    color = (203, 48, 137) if purple else (87, 135, 16)
-    for row in range(10):
-        for col in range(10):
-            offset = ((63 + row * 54) * width + 62 + col * 80) * 4
-            expected = (203, 48, 137) if single and (row, col) == (4, 5) else color
-            if any(abs(data[offset + i] - c) > 6 for i, c in enumerate(expected)):
-                return False
+    if width != 900 or len(data) < SAMPLES[-1] + 3:
+        return False
+    color = PURPLE if purple else GREEN
+    for cell, offset in enumerate(SAMPLES):
+        expected = PURPLE if single and cell == 45 else color
+        pixel = data[offset:offset+3]
+        if pixel != expected and any(abs(a-b) > 6 for a, b in zip(pixel, expected)):
+            return False
     return True
 
 
@@ -222,7 +228,7 @@ def main():
                   trials=[])
     path = Path("window-perf.json")
     for index in range(3):
-        row = trial("target/release/examples/ci_window", check_effects=index == 2)
+        row = trial("target/release/examples/ci_window", check_effects=True)
         result["trials"].append(row)
         path.write_text(json.dumps(result, indent=2))
     trials = result["trials"]
@@ -231,6 +237,8 @@ def main():
         "grid_visible_ms": quantiles([t["grid_ms"] for t in trials]),
         "key_to_grid_ms": quantiles([ms for t in trials for ms in t["keys_ms"]]),
     }
+    result["summary"]["cache_content_ms"] = quantiles([t["cached_content_visible_ms"] for t in trials])
+    result["summary"]["gpu_handoff_ms"] = quantiles([t["first_cached_layer_ms"] for t in trials])
     # Save the legacy measurement first. Separate processes prevent a
     # polling reader and a damage observer from perturbing one another.
     path.write_text(json.dumps(result, indent=2))

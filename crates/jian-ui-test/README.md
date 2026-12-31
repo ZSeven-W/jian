@@ -179,10 +179,10 @@ include stale reads and sleeps. Review the three distributions separately.
 
 The JSON records raw samples and budget checks before rounding. Timing
 budgets are advisory on shared runners. Broken input routing, incomplete
-frames, missing labels and failed cache transitions fail the job. The
-first three trials additionally measure a single cell, first content on a
-cache request, actual wgpu layer presentation and the next interaction in
-the last process. The opt-in layer warmup path on CPU Vulkan prepares a
+frames, missing labels and failed cache transitions fail the job. Each of the
+first three trials additionally measures a single cell, first content on a
+cache request, actual wgpu layer presentation and the next interaction.
+The opt-in layer warmup path on CPU Vulkan prepares a
 small premultiplied texture compositor. Aligned cached images can be drawn
 over a software base when subsequent primitives cannot overlap them.
 Unsupported scenes use the general renderer.
