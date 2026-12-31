@@ -1,5 +1,7 @@
 //! Compare identical input across cold layout and incremental passes.
+mod explain;
 use super::{graphics, session::Session};
+pub use explain::explain;
 use jian_ui::Point2D;
 use serde_json::{json, Value};
 use std::time::Instant;

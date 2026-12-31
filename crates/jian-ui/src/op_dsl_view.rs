@@ -449,6 +449,18 @@ impl Element for OpDslElement {
             }),
         );
 
+        let weak_text = self.weak.clone();
+        window.on_text_input(
+            focus_id,
+            Rc::new(move |text, _, app| {
+                let mut handled = false;
+                let _ = weak_text.update(app, |view, vcx| {
+                    handled = view.runtime.dispatch_text_input(text).unwrap_or(false);
+                    view.sync_dirty_to_notify(vcx);
+                });
+                handled
+            }),
+        );
         let weak_key = self.weak.clone();
         window.on_key_down(
             Some(focus_id),

@@ -2,6 +2,8 @@
 import json
 import math
 import os
+import re
+import tempfile
 from pathlib import Path
 import subprocess
 import time
@@ -16,13 +18,14 @@ def hosted(env):
             and int(display[1:]) >= 90)
 
 
-def matches(data, width, purple):
+def matches(data, width, purple, single=False):
     # Xvfb 24-bit BGRX. Sample well inside each background, clear of text.
-    b, g, r = (203, 48, 137) if purple else (87, 135, 16)
+    color = (203, 48, 137) if purple else (87, 135, 16)
     for row in range(10):
         for col in range(10):
             offset = ((63 + row * 54) * width + 62 + col * 80) * 4
-            if any(abs(data[offset + i] - c) > 6 for i, c in enumerate((b, g, r))):
+            expected = (203, 48, 137) if single and (row, col) == (4, 5) else color
+            if any(abs(data[offset + i] - c) > 6 for i, c in enumerate(expected)):
                 return False
     return True
 
@@ -54,7 +57,8 @@ def trial(binary, check_effects):
     title = conn.intern_atom("_NET_WM_NAME")
     code = conn.keysym_to_keycode(XK.string_to_keysym("Return"))
     start = time.monotonic()
-    process = subprocess.Popen([binary])
+    trace = tempfile.TemporaryFile(mode="w+t")
+    process = subprocess.Popen([binary], stderr=trace)
     try:
         def check(t0, phase):
             if process.poll() is not None:
@@ -80,11 +84,11 @@ def trial(binary, check_effects):
         if (shape.width, shape.height, shape.depth) != (900, 640, 24):
             raise RuntimeError(f"unexpected grid geometry {shape}")
 
-        def observe(t0, purple):
+        def observe(t0, purple, single=False):
             while True:
                 check(t0, "purple cells" if purple else "green cells")
                 data = window.get_image(0, 0, 900, 560, X.ZPixmap, 0xffffffff).data
-                if matches(data, 900, purple):
+                if matches(data, 900, purple, single):
                     elapsed = (time.monotonic() - t0) * 1000
                     # Keep the historical 900x560 timed read unchanged. The
                     # bottom row's labels extend below it, so fetch the last
@@ -98,7 +102,7 @@ def trial(binary, check_effects):
         print(f"All 100 cells after {grid_ms:.1f}ms", flush=True)
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         conn.sync()
-        def press(key, purple):
+        def press(key, purple, single=False):
             time.sleep(.04)
             if conn.get_input_focus().focus != window:
                 raise RuntimeError("grid lost focus, refusing input")
@@ -106,13 +110,12 @@ def trial(binary, check_effects):
             xtest.fake_input(conn, X.KeyPress, key)
             xtest.fake_input(conn, X.KeyRelease, key)
             conn.flush()
-            return observe(t0, purple)
+            return observe(t0, purple, single)
 
         keys = [press(code, i % 2 == 0) for i in range(20)]
         row = dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
         if check_effects:
-            # Exercise the transition to the full renderer only after the
-            # unchanged flat workload. Report both extra samples separately.
+            # Keep all extra samples separate from the original 60 Return events.
             space = conn.keysym_to_keycode(XK.string_to_keysym("space"))
             row["first_rounded_ms"] = press(space, True)
             corner = window.get_image(54, 55, 1, 1, X.ZPixmap, 0xffffffff).data
@@ -122,6 +125,24 @@ def trial(binary, check_effects):
             corner = window.get_image(54, 55, 1, 1, X.ZPixmap, 0xffffffff).data
             if corner[2] > 30:
                 raise RuntimeError("square corner was not restored")
+            single = conn.keysym_to_keycode(XK.string_to_keysym("s"))
+            row["single_cell_ms"] = press(single, False, True)
+            row["restore_cell_ms"] = press(single, False)
+            # A cached layer needs the full renderer even when rounded cells
+            # are supported by the raster path. Confirm both paths in the log.
+            row["first_cached_layer_ms"] = press(conn.keysym_to_keycode(XK.string_to_keysym("g")), True)
+            row["after_cached_layer_ms"] = press(code, False)
+            time.sleep(.04)
+            trace.seek(0)
+            log = trace.read()
+            sizes = [int(n) for n in re.findall(r"jian-present .*?path=x11 .*?bytes=(\d+)", log)]
+            if sizes:
+                partial = [n for n in sizes if 0 < n <= 72 * 44 * 4]
+                row["partial_upload_bytes"] = partial
+                if len(partial) < 2:
+                    raise RuntimeError("expected two single-cell pixmap updates")
+                if "fallback=Some" not in log or "path=render" not in log:
+                    raise RuntimeError("cached layer did not activate wgpu")
         return row
     finally:
         if process.poll() is None:
@@ -131,6 +152,9 @@ def trial(binary, check_effects):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        trace.seek(0)
+        print(trace.read(), flush=True)
+        trace.close()
         conn.close()
 
 
@@ -171,6 +195,8 @@ def main():
             print(f"- {name}: {'pass' if met else 'miss'}", file=out)
         print(f"\nSeparate transition to rounded cells: {trials[-1]['first_rounded_ms']:.3f} ms."
               f" Back to flat cells: {trials[-1]['flat_again_ms']:.3f} ms.", file=out)
+        print(f"\nSingle cell: {trials[-1]['single_cell_ms']:.3f} ms. "
+              f"First cached layer: {trials[-1]['first_cached_layer_ms']:.3f} ms.", file=out)
         print("\nIncludes X11 readback. Not a physical display latency measurement.", file=out)
 
 

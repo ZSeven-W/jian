@@ -5,7 +5,10 @@ pub(crate) mod batching;
 mod capture;
 mod damage;
 mod software;
-pub use software::FlatFrame;
+pub use software::{
+    updates::{PixmapFrames, PixmapUpdate},
+    FlatFrame,
+};
 use std::collections::HashMap;
 
 use jian_gpu::{

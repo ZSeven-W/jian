@@ -25,6 +25,8 @@ mod grid {
     struct Grid {
         purple: bool,
         rounded: bool,
+        single: bool,
+        layer: bool,
     }
     impl Render for Grid {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -42,11 +44,21 @@ mod grid {
                 .bg(Color::rgb_u8(243, 245, 247))
                 .on_key_down(move |event, _, app| {
                     if !event.repeat
-                        && matches!(event.keystroke.key.as_str(), "enter" | "return" | "space")
+                        && matches!(
+                            event.keystroke.key.as_str(),
+                            "enter" | "return" | "space" | "s" | "g"
+                        )
                     {
                         handle.update(app, |grid, cx| {
-                            grid.purple = !grid.purple;
-                            grid.rounded = event.keystroke.key == "space";
+                            let key = event.keystroke.key.as_str();
+                            if key == "s" {
+                                grid.single = !grid.single;
+                            } else {
+                                grid.single = false;
+                                grid.purple = !grid.purple;
+                            }
+                            grid.layer = key == "g";
+                            grid.rounded = key == "space";
                             cx.notify()
                         });
                         true
@@ -66,7 +78,14 @@ mod grid {
                             .w(72.)
                             .h(44.)
                             .when(self.rounded, |cell| cell.rounded(10.))
-                            .bg(bg)
+                            .when(self.layer && row == 0 && col == 0, |cell| {
+                                cell.cache_paint(1, 1)
+                            })
+                            .bg(if self.single && row == 4 && col == 5 {
+                                Color::rgb_u8(137, 48, 203)
+                            } else {
+                                bg
+                            })
                             .child(text(n.to_string()).size(16.).color(Color::WHITE)),
                     );
                 }
@@ -80,6 +99,8 @@ mod grid {
             let root = host.new_entity(|_| Grid {
                 purple: false,
                 rounded: false,
+                single: false,
+                layer: false,
             });
             host.mount_root_view(&root);
         })

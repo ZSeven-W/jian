@@ -62,6 +62,7 @@ pub struct Div {
     on_mouse_up: Option<MouseUpListener>,
     on_mouse_move: Option<MouseMoveListener>,
     on_scroll_wheel: Option<ScrollWheelListener>,
+    on_text_input: Option<crate::window::TextInputListener>,
     on_key_down: Option<KeyDownListener>,
     action_handlers: Vec<PendingActionHandler>,
 
@@ -98,6 +99,7 @@ impl Div {
             on_mouse_up: None,
             on_mouse_move: None,
             on_scroll_wheel: None,
+            on_text_input: None,
             on_key_down: None,
             action_handlers: Vec::new(),
             a11y_role: None,
@@ -233,6 +235,16 @@ impl Div {
         handler: impl Fn(&ScrollWheelEvent, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.on_scroll_wheel = Some(Rc::new(handler));
+        self
+    }
+
+    /// Receive a complete paste or IME commit on a tracked focus handle.
+    /// Key bindings and focus traversal are never invoked by this callback.
+    pub fn on_text_input(
+        mut self,
+        handler: impl Fn(&str, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_text_input = Some(Rc::new(handler));
         self
     }
 
@@ -408,6 +420,9 @@ impl Element for Div {
             None
         };
 
+        if let (Some(fid), Some(cb)) = (focus_id, &self.on_text_input) {
+            window.on_text_input(fid, Rc::clone(cb));
+        }
         if let Some(cb) = &self.on_key_down {
             window.on_key_down(focus_id, Rc::clone(cb));
         }

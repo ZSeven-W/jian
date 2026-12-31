@@ -117,6 +117,7 @@ pub type MouseUpListener = Rc<dyn Fn(&MouseUpEvent, &mut Window, &mut App) -> bo
 pub type MouseMoveListener = Rc<dyn Fn(&MouseMoveEvent, &mut Window, &mut App) -> bool>;
 pub type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub type ScrollWheelListener = Rc<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App) -> bool>;
+pub type TextInputListener = Rc<dyn Fn(&str, &mut Window, &mut App) -> bool>;
 pub type KeyDownListener = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
 pub type ActionListener = Rc<dyn Fn(&dyn Action, &mut Window, &mut App) -> bool>;
 pub type DeferredPaintFn = Box<dyn FnOnce(&mut Window, &mut App, &mut dyn Painter)>;
@@ -217,6 +218,7 @@ pub struct Window {
     pub(crate) mouse_move_listeners: Vec<HitListener<MouseMoveListener>>,
     pub(crate) click_listeners: Vec<HitListener<ClickListener>>,
     pub(crate) scroll_listeners: Vec<HitListener<ScrollWheelListener>>,
+    pub(crate) text_inputs: HashMap<FocusId, TextInputListener>,
     pub(crate) key_down_listeners: Vec<RegisteredKeyListener>,
     pub(crate) action_listeners: Vec<RegisteredActionListener>,
 
@@ -278,6 +280,7 @@ impl Window {
             mouse_move_listeners: Vec::new(),
             click_listeners: Vec::new(),
             scroll_listeners: Vec::new(),
+            text_inputs: HashMap::new(),
             key_down_listeners: Vec::new(),
             action_listeners: Vec::new(),
             focus_tracker: FocusTracker::new(),
@@ -424,11 +427,21 @@ impl Window {
     }
 
     pub fn focus_next(&mut self) -> Option<FocusId> {
-        self.focus_tracker.focus_next()
+        let before = self.focused();
+        let next = self.focus_tracker.focus_next();
+        if self.focused() != before {
+            self.ime_preedit = None;
+        }
+        next
     }
 
     pub fn focus_prev(&mut self) -> Option<FocusId> {
-        self.focus_tracker.focus_prev()
+        let before = self.focused();
+        let prev = self.focus_tracker.focus_prev();
+        if self.focused() != before {
+            self.ime_preedit = None;
+        }
+        prev
     }
 
     pub fn active_context_stack(&self) -> Vec<KeyContext> {
@@ -617,6 +630,11 @@ impl Window {
             paint_order: hitbox.paint_order,
             handler: listener,
         });
+    }
+
+    /// Bind an atomic text commit to the focused control for this frame.
+    pub fn on_text_input(&mut self, id: FocusId, listener: TextInputListener) {
+        self.text_inputs.insert(id, listener);
     }
 
     pub fn on_key_down(&mut self, focus_id: Option<FocusId>, listener: KeyDownListener) {

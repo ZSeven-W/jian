@@ -26,6 +26,7 @@ impl Window {
         self.mouse_move_listeners.clear();
         self.click_listeners.clear();
         self.scroll_listeners.clear();
+        self.text_inputs.clear();
         self.key_down_listeners.clear();
         self.action_listeners.clear();
         self.focus_tracker.begin_frame();

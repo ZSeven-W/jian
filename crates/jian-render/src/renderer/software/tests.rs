@@ -83,8 +83,7 @@ fn unsupported_content_rejects_the_whole_pass() {
             sigma: 4.,
             glass: None,
         },
-        solid(RectF::new(0.5, 1., 3., 3.), Color4::WHITE),
-        solid(RectF::new(0., 1., 3., 3.), Color4::TRANSPARENT),
+        solid(RectF::new(0., 1., -3., 3.), Color4::WHITE),
         solid(RectF::new(f32::NAN, 0., 1., 1.), Color4::WHITE),
     ] {
         s.push(op);
@@ -185,5 +184,73 @@ fn corner_masks_agree_with_the_shader_at_clips_and_two_densities() {
                 "pixel {index} at {dpr}x: {a:?} vs {rgba:?}"
             );
         }
+    }
+}
+
+#[test]
+fn fractional_controls_match_stroked_translucent_clipped_gpu_quads() {
+    let ctx = GpuContext::new_headless(GpuConfig::headless()).unwrap();
+    let mut gpu = GpuRenderer::new(&ctx);
+    let mut flat = FlatFrame::default();
+    for scale in [1., 1.25, 1.5, 2.] {
+        let size = (160, 120);
+        let target = jian_gpu::OffscreenTarget::with_sample_count(&ctx, size.0, size.1, 1).unwrap();
+        let mut scene = RenderScene::new(Color4::from_rgba_u8(40, 70, 100, 255));
+        scene.push_shadow(crate::types::ShadowPrimitive {
+            rect: RectF::new(4., 4., 56., 21.),
+            radii: CornerRadii([6.; 4]),
+            offset: [1., 2.],
+            blur_sigma: 3.,
+            spread: 1.,
+            kind: crate::types::ShadowKind::Drop,
+            color: Color4::from_rgba_u8(12, 21, 50, 80),
+        });
+        scene.push_line(crate::types::LinePrimitive {
+            from: [11., 57.],
+            to: [71., 57.],
+            color: Color4::WHITE,
+            width: 1.75,
+            cap: crate::types::StrokeCap::Butt,
+            dash_len: 0.,
+            gap_len: 0.,
+            dash_offset: 0.,
+        });
+        scene.save();
+        scene.push_clip(ClipShape::RoundRect {
+            rect: RectF::new(1.25, 2.25, 74., 51.),
+            radii: CornerRadii([9., 2., 8., 5.]),
+        });
+        let SceneOp::SdfQuad(mut q) = solid(
+            RectF::new(0.5, 2.75, 70.75, 44.5),
+            Color4::from_rgba_u8(225, 127, 7, 155),
+        ) else {
+            unreachable!()
+        };
+        q.opacity = 0.8;
+        q.radii = CornerRadii([5., 6., 2., 8.]);
+        q.stroke_color = Color4::from_rgba_u8(30, 170, 213, 181);
+        q.stroke_width = 1.5;
+        scene.push_sdf_quad(q.clone());
+        q.rect = RectF::new(10.25, 10., 35., 21.);
+        q.fill = QuadFill::None;
+        scene.push_sdf_quad(q);
+        scene.restore();
+        let scene = scene.into_dpi_scaled(scale);
+        let expected = gpu.capture_offscreen(&ctx, &target, &scene).unwrap();
+        let actual = flat.bgra8(size, &scene).unwrap();
+        assert_eq!(expected.len(), actual.len());
+        let mut worst = 0;
+        for (a, b) in expected
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(actual.as_chunks::<4>().0)
+        {
+            for (v, w) in a.iter().zip([b[2], b[1], b[0], b[3]]) {
+                worst = worst.max(v.abs_diff(w));
+            }
+        }
+        // Two quantized, premultiplied layers may each round by one code.
+        assert!(worst <= 2, "dpr {scale} worst channel delta {worst}");
     }
 }

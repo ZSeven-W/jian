@@ -94,6 +94,9 @@ enum Command {
     },
     /// Compare full and incremental rendering for forms, a large list and a 3D viewport.
     Profile {
+        /// Include a separate CPU-only pass with fallback reasons and planned pixmap upload sizes.
+        #[arg(long)]
+        explain: bool,
         #[arg(long, default_value_t = 20)]
         runs: usize,
         #[arg(long)]
@@ -309,13 +312,22 @@ fn execute(command: Command) -> Result<Option<Value>, String> {
         }
         .run()?,
         Command::Stress { runs, gpu } => jian_ui_test::tools::stress::run(runs, gpu)?,
-        Command::Profile { runs, gpu, font } => {
+        Command::Profile {
+            runs,
+            gpu,
+            font,
+            explain,
+        } => {
             let fonts = fonts(&font)?;
             let mut workloads = vec![];
             for app in ["workspace", "forms", "island"] {
                 workloads.push(profile::profile(app, runs, gpu, &fonts)?);
             }
-            json!({"ok":true,"workloads":workloads})
+            let mut report = json!({"ok":true,"workloads":workloads});
+            if explain {
+                report["diagnostics"] = profile::explain(&fonts)?;
+            }
+            report
         }
         Command::Tokens {
             theme,

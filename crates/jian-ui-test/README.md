@@ -55,6 +55,15 @@ Unknown steps and fields fail parsing. The plan limit is 4096 steps. JSON IDs re
 | `expect_state` | `key`, `value`, optional `within` | Compare a top-level .op app state value. Scope by the document host ID. |
 | `expect_caret` | `visible` | Check the virtual blink phase. |
 
+Native Input receives one text or IME commit as one undoable edit. It converts
+each tab or line break to a space, treating CRLF as one break. TextArea
+keeps tabs and normalizes CRLF and CR to LF. A physical `tab` key moves focus.
+Navigation and deletion operate on grapheme clusters. Selection offsets stay
+in UTF-16 units. Use `ctrl-z` or `cmd-z` to undo an edit and `ctrl-shift-z` or
+`cmd-shift-z` to redo. History retains up to 128 edits and 1 MiB of changes
+per field. Replacing the value programmatically or making an edit over the
+byte budget resets history.
+
 See [the editor plan](scenarios/editor.json) and [the embedded example](scenarios/embedded.json). `--record FILE` captures explicit inputs and generates assertions for changed controls. The runner verifies the generated plan in a fresh session before writing a new file. Review generated expectations for business correctness. `--repair FILE` only substitutes an explicitly recorded, unique semantic fallback for a missing ID. Disabled, blocked or ambiguous targets still fail.
 
 `jian-ui-test fix-op source.op --out candidate.op --width 390 --height 844` adjusts eligible, absolutely positioned tap rectangles to a 44 px minimum and clamps them inside the parent. It skips uncertain overlaps, verifies edited controls by remounting, and writes a new file. Review edits and replay the original scenario against the candidate.
@@ -125,6 +134,14 @@ The `jian-kit` feature `design-tokens` exposes `tokens::tokens` and `tokens::app
 
 ## Performance checks
 
+Run `jian-ui-test profile --explain --runs 3` to inspect a separate headless
+pass over the Gallery tabs, editor, text composition, list scrolling and 3D
+island. The `diagnostics.samples` array gives the scene operation count,
+raster eligibility, planned BGRA upload bytes and dirty rectangle in physical
+pixels. Unsupported frames show the fallback reason and zero-based operation
+index. The CPU planner does not create a native window. Its output does not
+measure device or network traffic.
+
 Run `jian-ui-test stress --runs 20` for a headless check. It builds a moving
 window of at most 25 rows in a million-row list, dispatches Chinese composition
 and key events in memory, checks empty pointer moves, shares one text engine
@@ -149,14 +166,15 @@ grid in under 350 ms, and whether key P50 and P95 are below 10 and 16.67 ms.
 These timing targets are reported separately from functional failures on
 shared hosts. Set `JIAN_TRACE_PRESENT=1` in a hosted job for per-frame
 acquisition, recording, submission and presentation times in microseconds.
-On CPU Vulkan adapters supporting surface uploads, pixel-aligned solid
-rectangles (including per-corner radii at uniform scale) and grayscale glyphs
-can use a single upload. Other scenes retain
-the standard renderer. In local X11 sessions without the DRI2 and DRI3 extensions,
+On CPU Vulkan adapters supporting surface uploads, solid rectangles
+with pixel-aligned or fractional edges, strokes, rounded clips, drop shadows, axis-aligned
+separators and grayscale glyphs can use a single upload. Unsupported effects
+retain the standard renderer. In local X11 sessions without the DRI2 and DRI3 extensions,
 event-driven views can submit the same pixels through a backing pixmap
 while the host is still scene-only. The first unsupported scene initializes
 wgpu and submits the recorded frame once, retaining application state.
-After the 60 measured Return events, the job separately checks the transition
-to rounded cells and back. It reports the cost of both transitions in the
-last trial. Logs and JSON are attached to the workflow run.
+After the 60 measured Return events, the job separately checks rounded
+corners, changing and restoring one cell, and a cached layer that needs wgpu.
+For a native X11 session it verifies both compact uploads and the transition
+to the general renderer. The last trial includes these additional timings. Logs and JSON are attached to the workflow run.
 Keep results separate from physical displays and other machines.

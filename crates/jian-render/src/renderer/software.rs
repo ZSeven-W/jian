@@ -1,6 +1,8 @@
 //! Direct presentation for flat UI on software Vulkan. Reuse the existing
 //! shaped glyph masks and upload the composed UNORM bytes in one submission.
 //! No texture writes occur until the entire scene has been validated.
+mod shape;
+pub mod updates;
 use super::{wgpu, Affine2D, Color4, GpuContext, GpuRenderer, RectF, RenderScene, SceneOp};
 use crate::types::{ClipShape, QuadFill, SpriteFormat};
 
@@ -11,6 +13,7 @@ pub struct FlatFrame {
     pixels: Vec<u32>,
     stack: Vec<State>,
     pub(super) submitted: bool,
+    rejected: Option<(usize, &'static str)>,
 }
 
 impl GpuRenderer {
@@ -23,6 +26,7 @@ impl GpuRenderer {
 #[derive(Clone, Copy)]
 struct State {
     clip: Area,
+    mask: Option<shape::Shape>,
     xf: Affine2D,
 }
 
@@ -42,6 +46,26 @@ impl Area {
             right: self.right.min(clip.right),
             bottom: self.bottom.min(clip.bottom),
         }
+    }
+
+    // Text is rasterized at device resolution then divided by DPR. A
+    // multiply back may be a few ulps off, even for an aligned glyph.
+    fn glyph(rect: RectF, xf: Affine2D) -> Option<Self> {
+        let [sx, xy, yx, sy, _, _] = xf.0;
+        if !(sx > 0. && sy > 0. && xy == 0. && yx == 0.) {
+            return None;
+        }
+        let [x, y] = xf.transform_point(rect.x, rect.y);
+        let [w, h] = [sx * rect.w, sy * rect.h];
+        let aligned =
+            |v: f32| (v - v.round()).abs() <= (4. * f32::EPSILON * v.abs().max(1.)).min(0.001);
+        if ![x, y, w, h].into_iter().all(aligned) {
+            return None;
+        }
+        Self::from_rect(
+            RectF::new(x.round(), y.round(), w.round(), h.round()),
+            Affine2D::IDENTITY,
+        )
     }
 
     fn from_rect(rect: RectF, xf: Affine2D) -> Option<Self> {
@@ -96,6 +120,12 @@ fn over(pixel: &mut u32, color: [f32; 4], coverage: f32) {
 }
 
 impl FlatFrame {
+    /// Zero-based index of the rejected operation and a stable diagnostic
+    /// code. Frame limits and unbalanced saves point to the end of the list.
+    pub fn fallback(&self) -> Option<(usize, &'static str)> {
+        self.rejected
+    }
+
     /// Compose in premultiplied BGRA8 order for native raster surfaces. The
     /// returned slice contains tightly packed rows until the next draw.
     pub fn bgra8(&mut self, size: (u32, u32), scene: &RenderScene) -> Option<&[u8]> {
@@ -144,6 +174,7 @@ impl FlatFrame {
         format: wgpu::TextureFormat,
         scene: &RenderScene,
     ) -> Option<()> {
+        self.rejected = Some((scene.ops.len(), "frame_limits"));
         let bgra = match format {
             wgpu::TextureFormat::Bgra8Unorm => true,
             wgpu::TextureFormat::Rgba8Unorm => false,
@@ -156,11 +187,20 @@ impl FlatFrame {
             || h > 16384
             || w * h > 4096 * 2160
             || scene.ops.len() > 32768
-            || !scene.ops.iter().all(supported)
         {
             return None;
         }
+        if let Some((index, reason)) = scene
+            .ops
+            .iter()
+            .enumerate()
+            .find_map(|(i, op)| unsupported(op).map(|why| (i, why)))
+        {
+            self.rejected = Some((index, reason));
+            return None;
+        }
         let mut state = State {
+            mask: None,
             clip: Area {
                 left: 0,
                 top: 0,
@@ -176,35 +216,25 @@ impl FlatFrame {
         self.stack.clear();
         let mut last_gamma = 0.;
         let mut mask = [0f32; 256];
-        for op in &scene.ops {
+        for (index, op) in scene.ops.iter().enumerate() {
+            self.rejected = Some((index, "geometry"));
             match op {
                 SceneOp::Save => self.stack.push(state),
                 SceneOp::Restore => state = self.stack.pop()?,
                 SceneOp::ConcatTransform(xf) => state.xf = state.xf.concat(*xf),
                 SceneOp::PushClip(ClipShape::Rect(rect)) => {
-                    state.clip = state.clip.intersect(Area::from_rect(*rect, state.xf)?);
+                    state.clip_to(*rect, crate::types::CornerRadii::ZERO)?;
                 }
-                SceneOp::SdfQuad(q) => {
-                    let QuadFill::Solid(color) = q.fill else {
-                        return None;
-                    };
-                    let rect = Area::from_rect(q.rect, state.xf)?;
-                    let area = rect.intersect(state.clip);
-                    if area.left >= area.right || area.top >= area.bottom {
-                        continue;
-                    }
-                    let rgba = channels(color, bgra)?;
-                    let scale = state.xf.0[0];
-                    if !q.radii.is_zero() && scale != state.xf.0[3] {
-                        return None;
-                    }
-                    let limit = (rect.right - rect.left).min(rect.bottom - rect.top) as f32 * 0.5;
-                    let radii = q.radii.0.map(|r| (r * scale).clamp(0., limit));
-                    fill(&mut self.pixels, stride, rect, area, radii, rgba);
+                SceneOp::PushClip(ClipShape::RoundRect { rect, radii }) => {
+                    state.clip_to(*rect, *radii)?;
                 }
+                SceneOp::SdfQuad(q) => self.draw_quad(stride, state, q, bgra)?,
+                SceneOp::AnalyticShadow(shadow) => self.drop_shadow(stride, state, shadow, bgra)?,
+                SceneOp::CrispLine(line) => self.separator(stride, state, line, bgra)?,
                 SceneOp::AtlasSprite(g) => {
+                    self.rejected = Some((index, "glyph_geometry"));
                     let pixels = g.upload.as_ref()?;
-                    let rect = Area::from_rect(g.rect, state.xf)?;
+                    let rect = Area::glyph(g.rect, state.xf)?;
                     if pixels.width != (rect.right - rect.left) as u32
                         || pixels.height != (rect.bottom - rect.top) as u32
                         || (pixels.width as usize).checked_mul(pixels.height as usize)?
@@ -231,17 +261,22 @@ impl FlatFrame {
                         let src = (y - rect.top) as usize * pixels.width as usize
                             + (area.left - rect.left) as usize;
                         let count = (area.right - area.left) as usize;
-                        for (pixel, &cov) in self.pixels[dst..dst + count]
+                        for (offset, (pixel, &cov)) in self.pixels[dst..dst + count]
                             .iter_mut()
                             .zip(&pixels.pixels[src..src + count])
+                            .enumerate()
                         {
-                            over(pixel, rgba, mask[cov as usize]);
+                            let clip = state
+                                .mask
+                                .map_or(1., |m| m.mask(area.left + offset as i32, y));
+                            over(pixel, rgba, mask[cov as usize] * clip);
                         }
                     }
                 }
                 _ => return None,
             }
         }
+        self.rejected = (!self.stack.is_empty()).then_some((scene.ops.len(), "unbalanced_save"));
         self.stack.is_empty().then_some(())
     }
 }
@@ -301,20 +336,42 @@ fn corner(pixel: &mut u32, color: [f32; 4], radius: f32, dx: f32, dy: f32) {
     over(pixel, color, t * t * (3. - 2. * t));
 }
 
-fn supported(op: &SceneOp) -> bool {
+fn unsupported(op: &SceneOp) -> Option<&'static str> {
     match op {
         SceneOp::Save
         | SceneOp::Restore
         | SceneOp::ConcatTransform(_)
-        | SceneOp::PushClip(ClipShape::Rect(_)) => true,
-        SceneOp::SdfQuad(q) => {
-            q.opacity == 1.
-                && q.stroke_width == 0.
-                && q.radii.0.iter().all(|r| r.is_finite())
-                && matches!(q.fill,QuadFill::Solid(c) if c.a==1.)
+        | SceneOp::PushClip(ClipShape::Rect(_) | ClipShape::RoundRect { .. }) => None,
+        SceneOp::SdfQuad(q) if !matches!(q.fill, QuadFill::None | QuadFill::Solid(_)) => {
+            Some("gradient")
         }
-        SceneOp::AtlasSprite(g) => g.format == SpriteFormat::AlphaR8 && g.upload.is_some(),
-        _ => false,
+        SceneOp::SdfQuad(q)
+            if !(0.0..=1.0).contains(&q.opacity)
+                || !(0.0..=65536.).contains(&q.stroke_width)
+                || !q.radii.0.iter().all(|v| v.is_finite()) =>
+        {
+            Some("invalid_quad")
+        }
+        SceneOp::SdfQuad(_) => None,
+        SceneOp::AtlasSprite(g) if g.format == SpriteFormat::AlphaR8 && g.upload.is_some() => None,
+        SceneOp::AtlasSprite(_) => Some("atlas_format"),
+        SceneOp::PushClip(_) => Some("clip_shape"),
+        SceneOp::ImageQuad(_) => Some("image"),
+        SceneOp::AnalyticShadow(s) if s.kind == crate::types::ShadowKind::Drop => None,
+        SceneOp::AnalyticShadow(_) => Some("inner_shadow"),
+        SceneOp::CrispLine(l)
+            if l.cap == crate::types::StrokeCap::Butt && (l.dash_len <= 0. || l.gap_len <= 0.) =>
+        {
+            None
+        }
+        SceneOp::CrispLine(_) => Some("line"),
+        SceneOp::VectorPath(_) => Some("path"),
+        SceneOp::Viewport3d(..) => Some("viewport_3d"),
+        SceneOp::PushBackdropBlurLayer { .. } | SceneOp::PushBlurLayer { .. } => Some("blur"),
+        SceneOp::CustomShader(_) => Some("custom_shader"),
+        SceneOp::MeshGradient(_) => Some("mesh_gradient"),
+        SceneOp::SolidRects { .. } => Some("solid_batch"),
+        _ => Some("layer"),
     }
 }
 

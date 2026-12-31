@@ -364,11 +364,20 @@ impl Window {
         false
     }
 
-    /// Commit committed text (including multi-character CJK IME compositions, pasted text,
-    /// newlines, and tabs) into the focused element chain by translating each character into
-    /// key-down events.
+    /// Deliver the entire commit to one focused field. Legacy key-only controls
+    /// still receive characters, but never activate key bindings or Tab traversal.
     pub fn dispatch_text_input(&mut self, text: &str, cx: &mut App) -> bool {
         self.ime_preedit = None;
+        if text.is_empty() {
+            return false;
+        }
+        self.reset_window_caret();
+        let target = self.focused();
+        if let Some(handler) = target.and_then(|id| self.text_inputs.get(&id)).cloned() {
+            let handled = handler(text, self, cx);
+            cx.flush_effects();
+            return handled;
+        }
         let mut any_handled = false;
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
@@ -383,8 +392,8 @@ impl Window {
                 '\t' => "tab".to_string(),
                 other => other.to_string(),
             };
-            let handled = self.dispatch_key_down(
-                KeyDownEvent {
+            let handled = self.bubble_key(
+                &KeyDownEvent {
                     keystroke: crate::Keystroke::new(&key, crate::Modifiers::empty()),
                     raw_key: key,
                     repeat: false,
@@ -392,6 +401,10 @@ impl Window {
                 cx,
             );
             any_handled |= handled;
+            cx.flush_effects();
+            if self.focused() != target {
+                break;
+            }
         }
         any_handled
     }

@@ -1,7 +1,7 @@
 //! Local software X11 sessions can present flat UI before loading a GPU driver.
 //! Use a separate connection to avoid consuming events from winit's queue.
 use super::{DesktopGallery, DesktopGalleryError, WgpuWindowHost, Window};
-use jian_render::renderer::FlatFrame;
+use jian_render::renderer::PixmapFrames;
 use std::time::Instant;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
@@ -44,7 +44,7 @@ pub(super) struct Presenter {
     gc: u32,
     depth: u8,
     buffer: Option<(u32, u16, u16)>,
-    raster: FlatFrame,
+    raster: PixmapFrames,
 }
 
 impl Presenter {
@@ -91,7 +91,7 @@ impl Presenter {
             gc,
             depth,
             buffer: None,
-            raster: FlatFrame::default(),
+            raster: PixmapFrames::default(),
         })
     }
 
@@ -104,16 +104,17 @@ impl Presenter {
         let (scene, report) = host.render_scene()?;
         let recorded = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         let size = report.physical_size;
-        if self
-            .publish(window, (size.width, size.height), &scene)
-            .is_some()
-        {
+        if let Some(bytes) = self.publish(window, (size.width, size.height), &scene) {
             if let Some(start) = start {
                 let elapsed = start.elapsed().as_micros();
-                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed}",
+                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes}",
                     report.frame_index,elapsed-recorded);
             }
             return Ok(true);
+        }
+        self.raster.invalidate();
+        if start.is_some() {
+            eprintln!("jian-present fallback={:?}", self.raster.fallback());
         }
         // Keep the original view and the exact recorded frame. Once attached
         // every subsequent frame uses wgpu, even if it becomes simple again.
@@ -128,8 +129,8 @@ impl Presenter {
         window: &Window,
         size: (u32, u32),
         scene: &jian_render::RenderScene,
-    ) -> Option<()> {
-        let bytes = self.raster.bgra8(size, scene)?;
+    ) -> Option<usize> {
+        let update = self.raster.update(size, scene)?;
         let (width, height) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
         let conn = &self.conn;
         let pixmap = match self.buffer {
@@ -148,37 +149,40 @@ impl Presenter {
         };
         // Fill a server-side pixmap in whole rows, then expose it with one
         // CopyArea. A failed upload never publishes a partial frame.
-        let stride = usize::from(width) * 4;
-        let rows = conn.maximum_request_bytes().checked_sub(32)? / stride;
-        if rows == 0 {
-            return None;
+        if !update.bytes.is_empty() {
+            let stride = usize::from(update.width) * 4;
+            let rows = conn.maximum_request_bytes().checked_sub(32)? / stride;
+            if rows == 0 {
+                return None;
+            }
+            let mut y = update.y as i16;
+            for chunk in update.bytes.chunks(rows * stride) {
+                let count = (chunk.len() / stride) as u16;
+                conn.put_image(
+                    ImageFormat::Z_PIXMAP,
+                    pixmap,
+                    self.gc,
+                    update.width,
+                    count,
+                    update.x as i16,
+                    y,
+                    0,
+                    self.depth,
+                    chunk,
+                )
+                .ok()?
+                .check()
+                .ok()?;
+                y += count as i16;
+            }
         }
-        let mut y = 0;
-        for chunk in bytes.chunks(rows * stride) {
-            let count = (chunk.len() / stride) as u16;
-            conn.put_image(
-                ImageFormat::Z_PIXMAP,
-                pixmap,
-                self.gc,
-                width,
-                count,
-                0,
-                y,
-                0,
-                self.depth,
-                chunk,
-            )
-            .ok()?
-            .check()
-            .ok()?;
-            y += count as i16;
-        }
+        // Expose events may invalidate the whole window even if the UI is unchanged.
         window.pre_present_notify();
         conn.copy_area(pixmap, self.window, self.gc, 0, 0, 0, 0, width, height)
             .ok()?
             .check()
             .ok()?;
-        Some(())
+        Some(update.bytes.len())
     }
 }
 // Closing our private connection frees its GC and backing pixmap.
