@@ -45,7 +45,7 @@ jobs:
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           unset WAYLAND_DISPLAY DISPLAY
-          timeout 180s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
+          timeout 180s xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp -noreset' \
             sh -ec 'export JIAN_CI_DISPLAY="$DISPLAY"; exec /usr/bin/python3 .github/scripts/window_perf.py'
       - uses: actions/upload-artifact@v4
         if: always()
