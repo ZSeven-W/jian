@@ -21,7 +21,8 @@ impl GpuRenderer {
     }
 
     /// Precompile the pipelines used to render and composite a retained UI
-    /// layer. The layer is RGBA even on BGRA swapchains. No frames are drawn.
+    /// layer. CPU Vulkan additionally primes first-use code generation on
+    /// isolated offscreen attachments. No surface is acquired or presented.
     pub fn prewarm_layers(&mut self, ctx: &GpuContext, format: jian_gpu::SurfaceFormat) {
         self.prewarm_ui(ctx, jian_gpu::SurfaceFormat::Rgba8Unorm);
         self.prewarm_ui(ctx, format);
@@ -32,6 +33,13 @@ impl GpuRenderer {
             ctx.capabilities().msaa_sample_count,
         );
         let _ = self.pipelines[&(format, samples)].image_quad.pick(false);
+        if ctx.capabilities().backend == wgpu::Backend::Vulkan
+            && ctx.capabilities().device_type == wgpu::DeviceType::Cpu
+        {
+            if let Err(error) = self.prime_layer_draw(ctx, format, samples) {
+                eprintln!("jian-render: skipping optional layer warmup: {error}");
+            }
+        }
     }
 
     /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.

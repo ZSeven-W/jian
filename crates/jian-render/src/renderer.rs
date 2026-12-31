@@ -5,6 +5,7 @@ pub(crate) mod batching;
 mod capture;
 mod damage;
 mod software;
+mod warmup;
 pub use software::{
     updates::{PixmapFrames, PixmapUpdate},
     FlatFrame,
