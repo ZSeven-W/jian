@@ -177,7 +177,9 @@ Apps expecting cached layers can use `jian_gallery::desktop::run_view_with_gpu_w
 It starts Vulkan device and pipeline preparation on a worker after the first
 software X11 presentation. On software Vulkan a private 16 × 16 offscreen
 pass also exercises layer composition to trigger first-use compilation. Ordinary `run_view` keeps its lazy behavior.
-The first unsupported frame can still wait for unfinished preparation.
+A cache hint can be painted directly while preparation runs. The host
+then requests one redraw to build the layer from the latest state. Other
+unsupported effects can still wait for unfinished preparation.
 The hosted grid opts into this mode and reports the transition separately.
 After the 60 measured Return events, the job separately checks rounded
 corners, changing and restoring one cell, and a cached layer that needs wgpu.

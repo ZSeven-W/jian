@@ -148,3 +148,38 @@ fn prepared_layers_keep_the_live_scene_and_focus() {
     assert!(host.window().is_focused(&focus));
     assert_eq!(host.read_entity(&entity, |v| *v), 7);
 }
+
+#[test]
+fn a_deferred_cache_hint_paints_the_content_once_and_allows_a_later_rebuild() {
+    use jian_render::{renderer::FlatFrame, SceneOp};
+    use jian_ui::prelude::*;
+    struct Label;
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(Color::WHITE).child(
+                div()
+                    .id("box")
+                    .w(32.)
+                    .h(32.)
+                    .bg(Color::BLACK)
+                    .cache_paint(7, 1),
+            )
+        }
+    }
+    let mut host = WgpuWindowHost::new_scene_only(80, 80, 1.);
+    let root = host.new_entity(|_| Label);
+    host.mount_root_view(&root);
+    let (direct, pending) = host.record_uncached_scene().unwrap();
+    assert!(pending);
+    let mut raster = FlatFrame::default();
+    let pixels = raster.bgra8((80, 80), &direct).unwrap();
+    assert_eq!(&pixels[0..4], &[0, 0, 0, 255]);
+    assert_eq!(&pixels[pixels.len() - 4..], &[255; 4]);
+    let (cached, _) = host.render_scene().unwrap();
+    assert!(cached
+        .ops
+        .iter()
+        .any(|op| matches!(op, SceneOp::RenderLayer(_))));
+    assert_eq!(host.frame_count(), 2);
+    assert!(!host.is_gpu_ready());
+}

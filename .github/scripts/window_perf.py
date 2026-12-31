@@ -102,7 +102,7 @@ def trial(binary, check_effects):
         print(f"All 100 cells after {grid_ms:.1f}ms", flush=True)
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         conn.sync()
-        def press(key, purple, single=False):
+        def dispatch(key):
             time.sleep(.04)
             if conn.get_input_focus().focus != window:
                 raise RuntimeError("grid lost focus, refusing input")
@@ -110,7 +110,10 @@ def trial(binary, check_effects):
             xtest.fake_input(conn, X.KeyPress, key)
             xtest.fake_input(conn, X.KeyRelease, key)
             conn.flush()
-            return observe(t0, purple, single)
+            return t0
+
+        def press(key, purple, single=False):
+            return observe(dispatch(key), purple, single)
 
         keys = [press(code, i % 2 == 0) for i in range(20)]
         row = dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
@@ -130,7 +133,14 @@ def trial(binary, check_effects):
             row["restore_cell_ms"] = press(single, False)
             # A cached layer needs the full renderer even when rounded cells
             # are supported by the raster path. Confirm both paths in the log.
-            row["first_cached_layer_ms"] = press(conn.keysym_to_keycode(XK.string_to_keysym("g")), True)
+            layer_start = dispatch(conn.keysym_to_keycode(XK.string_to_keysym("g")))
+            row["cached_content_visible_ms"] = observe(layer_start, True)
+            # The new content can be painted directly before the cache is ready.
+            # Wait for the actual wgpu submission and recheck the visible content.
+            while b"path=render " not in os.pread(trace.fileno(), 1 << 20, 0):
+                check(layer_start, "first wgpu layer presentation")
+                time.sleep(.002)
+            row["first_cached_layer_ms"] = observe(layer_start, True)
             row["after_cached_layer_ms"] = press(code, False)
             time.sleep(.04)
             trace.seek(0)
@@ -196,6 +206,7 @@ def main():
         print(f"\nSeparate transition to rounded cells: {trials[-1]['first_rounded_ms']:.3f} ms."
               f" Back to flat cells: {trials[-1]['flat_again_ms']:.3f} ms.", file=out)
         print(f"\nSingle cell: {trials[-1]['single_cell_ms']:.3f} ms. "
+              f"Cache request to visible content: {trials[-1]['cached_content_visible_ms']:.3f} ms. "
               f"First cached layer: {trials[-1]['first_cached_layer_ms']:.3f} ms.", file=out)
         print("\nIncludes X11 readback. Not a physical display latency measurement.", file=out)
 

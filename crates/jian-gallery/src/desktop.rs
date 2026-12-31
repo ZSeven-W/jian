@@ -185,6 +185,10 @@ impl DesktopGallery {
         }
         let event_loop = EventLoop::new()?;
         event_loop.set_control_flow(ControlFlow::Wait);
+        #[cfg(target_os = "linux")]
+        if let Some(display) = self.display.as_mut() {
+            display.wake = Some(event_loop.create_proxy());
+        }
         #[cfg(target_os = "macos")]
         {
             // winit 0.30's AppKit backend explicitly activates pre-existing
@@ -292,11 +296,13 @@ impl DesktopGallery {
         let raster = self.raster.is_some();
         #[cfg(not(target_os = "linux"))]
         let raster = false;
-        let mut host = if raster {
-            WgpuWindowHost::new_scene_only(width, height, scale)
-        } else {
-            self.create_host(width, height, scale)?
+        #[cfg(target_os = "linux")]
+        let mut host = match self.raster.as_mut() {
+            Some(presenter) => presenter.create_host(width, height, scale),
+            None => self.create_host(width, height, scale)?,
         };
+        #[cfg(not(target_os = "linux"))]
+        let mut host = self.create_host(width, height, scale)?;
         let ready = init.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         // Reuse unchanged layout nodes by default. Custom roots can opt out at mount.
         host.window_mut().set_incremental_layout(true);
@@ -484,6 +490,16 @@ impl DesktopGallery {
 }
 
 impl ApplicationHandler for DesktopGallery {
+    #[cfg(target_os = "linux")]
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if self
+            .raster
+            .as_mut()
+            .is_some_and(x11::Presenter::worker_finished)
+        {
+            self.request_redraw();
+        }
+    }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let window = event_loop

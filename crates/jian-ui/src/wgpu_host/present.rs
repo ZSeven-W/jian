@@ -51,6 +51,15 @@ impl WgpuWindowHost {
         Ok(self.submit_visible(None, pre_present_notify)?.is_some())
     }
 
+    /// Record the complete scene without allocating optional cached layers.
+    /// A true flag asks the host to redraw with caching once its device is ready.
+    pub fn record_uncached_scene(&mut self) -> WgpuHostResult<(jian_render::RenderScene, bool)> {
+        self.painter.defer_cached_layers(true);
+        let result = self.record_scene();
+        let pending = self.painter.defer_cached_layers(false);
+        Ok((result?.0, pending))
+    }
+
     /// Submit a scene returned by [Self::render_scene] on this host without
     /// running the view tree a second time. Used to transition from a native
     /// raster surface to a swapchain at the same size and scale.

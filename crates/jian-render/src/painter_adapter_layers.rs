@@ -31,6 +31,8 @@ pub(crate) struct AdapterLayers {
     resident: HashSet<u64>,
     recording: Option<LayerRecording>,
     max_edge_px: u32,
+    defer: bool,
+    skipped: bool,
 }
 
 impl Default for AdapterLayers {
@@ -39,6 +41,8 @@ impl Default for AdapterLayers {
             resident: HashSet::new(),
             recording: None,
             max_edge_px: MAX_CACHED_LAYER_EDGE_PX,
+            defer: false,
+            skipped: false,
         }
     }
 }
@@ -52,6 +56,14 @@ fn layer_px(bounds: Rect, dpi: f32, max_edge_px: u32) -> Option<(u32, u32)> {
 }
 
 impl PainterSceneAdapter {
+    /// Record ordinary paint operations for optional cache hints while the
+    /// GPU is being prepared. Returns whether a hint was skipped since the
+    /// preceding call. The caller can request a fresh frame once ready.
+    pub fn defer_cached_layers(&mut self, defer: bool) -> bool {
+        self.layers.defer = defer;
+        std::mem::take(&mut self.layers.skipped)
+    }
+
     /// Declare which cached layers the renderer holds from earlier frames
     /// (`GpuRenderer::cached_layer_keys`).
     pub fn set_resident_cached_layers(&mut self, keys: impl IntoIterator<Item = u64>) {
@@ -68,7 +80,7 @@ impl PainterSceneAdapter {
         // A layer may draw an earlier resident layer into itself (a pan
         // shifting last frame's pixels), never itself.
         let recording_this = self.layers.recording.as_ref().is_some_and(|r| r.key == key);
-        if recording_this || !self.layers.resident.contains(&key) {
+        if self.layers.defer || recording_this || !self.layers.resident.contains(&key) {
             return false;
         }
         self.scene.push_image(ImageQuadPrimitive {
@@ -90,6 +102,10 @@ impl PainterSceneAdapter {
         if self.layers.recording.is_some()
             || layer_px(bounds, self.dpi_scale, self.layers.max_edge_px).is_none()
         {
+            return false;
+        }
+        if self.layers.defer {
+            self.layers.skipped = true;
             return false;
         }
         self.layers.recording = Some(LayerRecording {

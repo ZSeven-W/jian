@@ -2,8 +2,22 @@
 //! Use a separate connection to avoid consuming events from winit's queue.
 use super::{DesktopGallery, DesktopGalleryError, WgpuWindowHost, Window};
 use jian_render::renderer::PixmapFrames;
+use jian_render::JianTextEngine;
 use jian_ui::wgpu_host::PreparedWindow;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Instant;
+use winit::event_loop::EventLoopProxy;
+
+// Wake on success, device error or panic without an idle polling timer.
+struct WakeWhenDone(Option<EventLoopProxy<()>>);
+impl Drop for WakeWhenDone {
+    fn drop(&mut self) {
+        if let Some(proxy) = self.0.take() {
+            let _ = proxy.send_event(());
+        }
+    }
+}
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     connection::{Connection, RequestConnection},
@@ -14,6 +28,8 @@ use x11rb::{
 pub(super) struct LocalDisplay {
     conn: RustConnection,
     screen: usize,
+    pub wake: Option<EventLoopProxy<()>>,
+    fonts: Option<JoinHandle<Arc<JianTextEngine>>>,
 }
 
 impl LocalDisplay {
@@ -35,7 +51,21 @@ impl LocalDisplay {
         if dri3 || dri2 {
             return None;
         }
-        Some(Self { conn, screen })
+        let fonts = std::thread::Builder::new()
+            .name("jian-x11-fonts".into())
+            .spawn(|| {
+                let engine = Arc::new(JianTextEngine::new());
+                // Load the default UI face alongside native window creation.
+                engine.measure_text_family_styled("Hg", 14., "sans-serif", 400, false);
+                engine
+            })
+            .ok();
+        Some(Self {
+            conn,
+            screen,
+            fonts,
+            wake: None,
+        })
     }
 }
 
@@ -47,6 +77,10 @@ pub(super) struct Presenter {
     buffer: Option<(u32, u16, u16)>,
     raster: PixmapFrames,
     warm_layers: bool,
+    ready: bool,
+    cache_requested: bool,
+    wake: Option<EventLoopProxy<()>>,
+    fonts: Option<JoinHandle<Arc<JianTextEngine>>>,
     preparing: Option<std::thread::JoinHandle<Result<PreparedWindow, jian_gpu::GpuError>>>,
 }
 
@@ -57,7 +91,12 @@ impl Presenter {
             RawWindowHandle::Xcb(w) => w.window.get(),
             _ => return None,
         };
-        let LocalDisplay { conn, screen } = display;
+        let LocalDisplay {
+            conn,
+            screen,
+            fonts,
+            wake,
+        } = display;
         let attrs = conn.get_window_attributes(window).ok()?.reply().ok()?;
         let setup = conn.setup();
         let depth = setup
@@ -96,8 +135,24 @@ impl Presenter {
             buffer: None,
             raster: PixmapFrames::default(),
             warm_layers,
+            fonts,
+            wake,
+            ready: false,
+            cache_requested: false,
             preparing: None,
         })
+    }
+
+    pub fn create_host(&mut self, width: u32, height: u32, scale: f32) -> WgpuWindowHost {
+        match self.fonts.take().and_then(|worker| worker.join().ok()) {
+            Some(fonts) => WgpuWindowHost::new_scene_with_text_engine(width, height, scale, fonts),
+            None => WgpuWindowHost::new_scene_only(width, height, scale),
+        }
+    }
+
+    pub fn worker_finished(&mut self) -> bool {
+        self.ready = true;
+        self.cache_requested
     }
 
     pub fn draw(
@@ -106,22 +161,35 @@ impl Presenter {
         window: &Window,
     ) -> Result<bool, DesktopGalleryError> {
         let start = std::env::var_os("JIAN_TRACE_PRESENT").map(|_| Instant::now());
-        let (scene, report) = host.render_scene()?;
+        // A caching hint changes how content is stored, not what is
+        // visible. Paint it directly first. On the next ready event, rebuild
+        // the current view (which may have changed) with retained layers.
+        let can_cache = self.ready && self.cache_requested;
+        let scene = if !can_cache && (self.warm_layers || self.preparing.is_some()) {
+            let (scene, deferred) = host.record_uncached_scene()?;
+            self.cache_requested = deferred;
+            scene
+        } else {
+            self.cache_requested = false;
+            host.render_scene()?.0
+        };
         let recorded = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
-        let size = report.physical_size;
+        let size = host.physical_size();
         if let Some(bytes) = self.publish(window, (size.width, size.height), &scene) {
             if let Some(start) = start {
                 let elapsed = start.elapsed().as_micros();
                 eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes}",
-                    report.frame_index,elapsed-recorded);
+                    host.frame_count(),elapsed-recorded);
             }
             if std::mem::take(&mut self.warm_layers) {
                 if let Some(config) = super::vulkan_preparation(DesktopGallery::gpu_config()) {
                     // No window, events or app state are accessed by the worker.
                     let fonts = host.window().text_engine().clone();
+                    let wake = WakeWhenDone(self.wake.take());
                     self.preparing = std::thread::Builder::new()
                         .name("jian-prepare-layers".into())
                         .spawn(move || {
+                            let _wake = wake;
                             PreparedWindow::for_layers(
                                 config,
                                 jian_gpu::SurfaceFormat::Bgra8Unorm,
@@ -130,6 +198,9 @@ impl Presenter {
                         })
                         .ok();
                 }
+            }
+            if self.cache_requested && (self.ready || self.preparing.is_none()) {
+                window.request_redraw();
             }
             return Ok(true);
         }
