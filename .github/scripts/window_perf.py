@@ -86,10 +86,16 @@ def trial(binary, check_effects, event_driven=False):
         if (shape.width, shape.height, shape.depth) != (900, 640, 24):
             raise RuntimeError(f"unexpected grid geometry {shape}")
 
-        def observe(t0, purple, single=False):
+        polling = []
+        def observe(t0, purple, single=False, trace_reads=False):
+            read_times = []
+            sleep_ms = 0.0
             while True:
                 check(t0, "purple cells" if purple else "green cells")
+                before = time.monotonic()
                 data = window.get_image(0, 0, 900, 560, X.ZPixmap, 0xffffffff).data
+                if trace_reads:
+                    read_times.append((time.monotonic() - before) * 1000)
                 if matches(data, 900, purple, single):
                     elapsed = (time.monotonic() - t0) * 1000
                     # Keep the historical 900x560 timed read unchanged. The
@@ -97,8 +103,13 @@ def trial(binary, check_effects, event_driven=False):
                     # strip after capturing the timestamp.
                     tail = window.get_image(0, 560, 900, 20, X.ZPixmap, 0xffffffff)
                     check_labels(data + tail.data, 900)
+                    if trace_reads:
+                        polling.append(dict(read_ms=read_times, sleep_ms=sleep_ms))
                     return elapsed
+                before = time.monotonic()
                 time.sleep(.001)
+                if trace_reads:
+                    sleep_ms += (time.monotonic() - before) * 1000
 
         grid_ms = observe(start, False)
         print(f"All 100 cells after {grid_ms:.1f}ms", flush=True)
@@ -140,10 +151,12 @@ def trial(binary, check_effects, event_driven=False):
             if observer.wait(timeout=5) != 0:
                 raise RuntimeError("XDamage observer failed")
         else:
-            keys = [press(code, i % 2 == 0) for i in range(20)]
+            keys = [observe(dispatch(code), i % 2 == 0, trace_reads=True) for i in range(20)]
         row = dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
         if event_driven:
             row["changing_ms"] = changing
+        else:
+            row["polling"] = polling
         if check_effects:
             # Keep all extra samples separate from the original 60 Return events.
             space = conn.keysym_to_keycode(XK.string_to_keysym("space"))
@@ -174,6 +187,8 @@ def trial(binary, check_effects, event_driven=False):
             log = trace.read()
             sizes = [int(n) for n in re.findall(r"jian-present .*?path=x11 .*?bytes=(\d+)", log)]
             if sizes:
+                row["shm"] = "transport=shm" in log
+                row["reused_frames"] = log.count("reused=true")
                 partial = [n for n in sizes if 0 < n <= 72 * 44 * 4]
                 row["partial_upload_bytes"] = partial
                 if len(partial) < 2:
@@ -231,9 +246,15 @@ def main():
         "first_grid_under_350ms": trials[0]["grid_ms"] < 350,
         "all_grids_under_350ms": max(t["grid_ms"] for t in trials + event_trials) < 350,
     }
-    for source in ("key_to_grid_ms", "event_key_to_grid_ms", "changing_key_to_grid_ms"):
-        for q, limit in (("p50", 3), ("p95", 5)):
-            result["targets"][f"{source}_{q}_under_{limit}ms"] = result["summary"][source][q] < limit
+    for source, samples in [
+        ("key_to_grid_ms", [v for t in trials for v in t["keys_ms"]]),
+        ("event_key_to_grid_ms", [v for t in event_trials for v in t["keys_ms"]]),
+        ("changing_key_to_grid_ms", [v for t in event_trials for v in t["changing_ms"]]),
+    ]:
+        if len(samples) != 60:
+            raise RuntimeError(f"incomplete sample set for {source}")
+        for q, limit in ((50, 3), (95, 5)):
+            result["targets"][f"{source}_p{q}_under_{limit}ms"] = sorted(samples)[math.ceil(q*len(samples)/100)-1] < limit
     result["changing_method"] = "20 further presses per event trial. All 100 labels advance on every press."
     path.write_text(json.dumps(result, indent=2))
     print(result["summary"])
