@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while conn.poll_for_event()?.is_some() {}
     println!("ready");
     io::stdout().flush()?;
-    for i in 0..20 {
+    for i in 0..40 {
         let color = if i % 2 == 0 {
             [203, 48, 137]
         } else {

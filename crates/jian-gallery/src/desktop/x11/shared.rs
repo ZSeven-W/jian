@@ -1,7 +1,10 @@
 //! MIT-SHM 1.2 transport for local software displays. Keep a complete image
 //! in a private anonymous file. The X server maps it read-only. FileExt
 //! allows bounded writes without exposing mapped bytes as Rust references.
-use jian_render::renderer::PixmapUpdate;
+use jian_render::{
+    renderer::{PixmapFrames, PixmapUpdate},
+    RenderScene, SceneOp,
+};
 use rustix::fs::{memfd_create, MemfdFlags};
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -13,11 +16,11 @@ use x11rb::{
 };
 
 #[derive(Default)]
-pub(super) enum Transfer {
-    #[default]
-    Probe,
-    Active(Buffer),
-    Socket,
+pub(super) struct Transfer {
+    active: Option<Buffer>,
+    spare: Option<Buffer>,
+    disabled: bool,
+    spare_failed: bool,
 }
 
 pub(super) struct Buffer {
@@ -25,42 +28,110 @@ pub(super) struct Buffer {
     segment: u32,
     width: u16,
     height: u16,
+    scene: Option<RenderScene>,
 }
 
 impl Transfer {
     pub fn name(&self) -> &'static str {
-        if matches!(self, Self::Active(_)) {
+        if self.active.is_some() {
             "shm"
         } else {
             "socket"
         }
     }
-
-    pub fn disable(&mut self, conn: &RustConnection) {
-        if let Self::Active(buffer) = self {
-            if let Ok(cookie) = conn.shm_detach(buffer.segment) {
+    fn clear(&mut self, conn: &RustConnection) {
+        for b in [self.active.take(), self.spare.take()]
+            .into_iter()
+            .flatten()
+        {
+            if let Ok(cookie) = conn.shm_detach(b.segment) {
                 cookie.ignore_error();
             }
         }
-        *self = Self::Socket;
+    }
+    pub fn disable(&mut self, conn: &RustConnection) {
+        self.clear(conn);
+        self.disabled = true;
     }
 
-    pub fn buffer(&mut self, conn: &RustConnection, width: u16, height: u16) -> Option<&Buffer> {
-        if matches!(self, Self::Socket) {
+    // Only successful, bounded raster scenes are eligible. Compare actual
+    // drawing commands and glyph data, never view IDs or input events.
+    pub fn remember(&mut self, scene: RenderScene) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let eligible = usize::from(active.width) * usize::from(active.height) <= 2_097_152
+            && scene.ops.len() <= 4096
+            && scene
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    SceneOp::AtlasSprite(s) => s.upload.as_ref().map(|u| u.pixels.len()),
+                    _ => None,
+                })
+                .sum::<usize>()
+                <= 1_048_576;
+        active.scene = eligible.then_some(scene);
+    }
+
+    pub fn reuse(
+        &mut self,
+        size: (u32, u32),
+        scene: &RenderScene,
+        raster: &mut PixmapFrames,
+    ) -> Option<&Buffer> {
+        let matches = |b: &Buffer| {
+            (u32::from(b.width), u32::from(b.height)) == size
+                && b.scene
+                    .as_ref()
+                    .is_some_and(|s| s.clear_color == scene.clear_color && s.ops == scene.ops)
+        };
+        if !self.active.as_ref().is_some_and(matches) {
+            if !self.spare.as_ref().is_some_and(matches) || !raster.swap_previous_full() {
+                return None;
+            }
+            std::mem::swap(&mut self.active, &mut self.spare);
+        }
+        self.active.as_ref()
+    }
+
+    pub fn buffer(
+        &mut self,
+        conn: &RustConnection,
+        width: u16,
+        height: u16,
+        update: &PixmapUpdate<'_>,
+    ) -> Option<&Buffer> {
+        if self.disabled {
             return None;
         }
-        if matches!(self,Self::Active(buffer) if (buffer.width,buffer.height)!=(width,height)) {
-            self.disable(conn);
-            *self = Self::Probe;
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|b| (b.width, b.height) != (width, height))
+        {
+            self.clear(conn);
+            self.spare_failed = false;
         }
-        if matches!(self, Self::Probe) {
-            *self = Buffer::create(conn, width, height).map_or(Self::Socket, Self::Active);
+        if self.active.is_none() {
+            self.active = Buffer::create(conn, width, height);
+            self.disabled = self.active.is_none();
+        } else if update.width == width
+            && update.height == height
+            && !self.spare_failed
+            && self.active.as_ref().is_some_and(|b| b.scene.is_some())
+        {
+            if self.spare.is_none() {
+                self.spare = Buffer::create(conn, width, height);
+                self.spare_failed = self.spare.is_none();
+            }
+            if self.spare.is_some() {
+                std::mem::swap(&mut self.active, &mut self.spare);
+            }
+        } else if let Some(spare) = &mut self.spare {
+            spare.scene = None;
         }
-        if let Self::Active(buffer) = self {
-            Some(buffer)
-        } else {
-            None
-        }
+        self.active.as_ref()
     }
 }
 
@@ -79,6 +150,7 @@ impl Buffer {
         Some(Self {
             file,
             segment,
+            scene: None,
             width,
             height,
         })
@@ -136,6 +208,7 @@ mod tests {
         let mut b = Buffer {
             file: File::from(memfd_create("jian-test", MemfdFlags::CLOEXEC).unwrap()),
             segment: 0,
+            scene: None,
             width: 4,
             height: 3,
         };

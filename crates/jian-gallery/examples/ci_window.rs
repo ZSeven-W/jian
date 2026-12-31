@@ -27,6 +27,7 @@ mod grid {
         rounded: bool,
         single: bool,
         layer: bool,
+        sequence: u32,
     }
     impl Render for Grid {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -46,7 +47,7 @@ mod grid {
                     if !event.repeat
                         && matches!(
                             event.keystroke.key.as_str(),
-                            "enter" | "return" | "space" | "s" | "g"
+                            "enter" | "return" | "space" | "s" | "g" | "n"
                         )
                     {
                         handle.update(app, |grid, cx| {
@@ -56,6 +57,9 @@ mod grid {
                             } else {
                                 grid.single = false;
                                 grid.purple = !grid.purple;
+                            }
+                            if key == "n" {
+                                grid.sequence += 1;
                             }
                             grid.layer = key == "g";
                             grid.rounded = key == "space";
@@ -69,7 +73,7 @@ mod grid {
             for row in 0..10 {
                 let mut r = h_flex().gap(8.);
                 for col in 0..10 {
-                    let n = (if self.purple { 200 } else { 100 }) + row * 10 + col;
+                    let n = (if self.purple { 200 } else { 100 }) + row * 10 + col + self.sequence;
                     r = r.child(
                         div()
                             .flex()
@@ -101,6 +105,7 @@ mod grid {
                 rounded: false,
                 single: false,
                 layer: false,
+                sequence: 0,
             });
             host.mount_root_view(&root);
         })

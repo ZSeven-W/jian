@@ -19,11 +19,24 @@ pub struct PixmapFrames {
     raster: FlatFrame,
     previous: Vec<u32>,
     size: Option<(u32, u32)>,
+    can_swap: bool,
 }
 
 impl PixmapFrames {
     pub fn invalidate(&mut self) {
         self.size = None;
+        self.can_swap = false;
+    }
+
+    /// Reuse the two buffers already held after a full replacement.
+    /// A native host must swap its retained pixmaps at the same time.
+    /// Partial updates repack the spare pixels and invalidate this option.
+    pub fn swap_previous_full(&mut self) -> bool {
+        if !self.can_swap {
+            return false;
+        }
+        std::mem::swap(&mut self.previous, &mut self.raster.pixels);
+        true
     }
 
     pub fn fallback(&self) -> Option<(usize, &'static str)> {
@@ -31,6 +44,7 @@ impl PixmapFrames {
     }
 
     pub fn update(&mut self, size: (u32, u32), scene: &RenderScene) -> Option<PixmapUpdate<'_>> {
+        self.can_swap = false;
         let valid = self.size.take() == Some(size);
         self.raster
             .compose(size, wgpu::TextureFormat::Bgra8Unorm, scene)?;
@@ -93,6 +107,7 @@ impl PixmapFrames {
                 });
             }
         }
+        self.can_swap = valid;
         Some(PixmapUpdate {
             x: 0,
             y: 0,
@@ -139,4 +154,33 @@ fn upload_damage_reconstructs_full_frames_including_erasure_and_resize() {
         }
         assert_eq!(image, full.bgra8(size, &scene).unwrap());
     }
+}
+
+#[test]
+fn full_swap_keeps_next_dirty_region_relative_to_visible_pixels() {
+    use super::{Color4, RectF};
+    use crate::{CornerRadii, QuadFill, SdfQuadPrimitive};
+    let mut frames = PixmapFrames::default();
+    let mut white = RenderScene::new(Color4::WHITE);
+    let black = RenderScene::new(Color4::BLACK);
+    frames.update((32, 32), &white).unwrap();
+    assert!(!frames.swap_previous_full());
+    frames.update((32, 32), &black).unwrap();
+    assert!(frames.swap_previous_full());
+    white.push_sdf_quad(SdfQuadPrimitive {
+        rect: RectF::new(4., 4., 3., 5.),
+        radii: CornerRadii::ZERO,
+        fill: QuadFill::Solid(Color4::BLACK),
+        stroke_width: 0.,
+        stroke_color: Color4::TRANSPARENT,
+        opacity: 1.,
+    });
+    assert_eq!(
+        frames.update((32, 32), &white).unwrap().bytes.len(),
+        3 * 5 * 4
+    );
+    assert!(!frames.swap_previous_full());
+    frames.update((32, 32), &black).unwrap();
+    frames.invalidate();
+    assert!(!frames.swap_previous_full());
 }

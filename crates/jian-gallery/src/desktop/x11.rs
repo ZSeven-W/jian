@@ -178,10 +178,11 @@ impl Presenter {
         };
         let recorded = start.map(|t| t.elapsed().as_micros()).unwrap_or_default();
         let size = host.physical_size();
-        if let Some(bytes) = self.publish(window, (size.width, size.height), &scene) {
+        if let Some((bytes, reused)) = self.publish(window, (size.width, size.height), &scene) {
+            self.shared.remember(scene);
             if let Some(start) = start {
                 let elapsed = start.elapsed().as_micros();
-                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes} transport={}",
+                eprintln!("jian-present frame={} path=x11 record_us={recorded} upload_copy_us={} total_us={elapsed} bytes={bytes} transport={} reused={reused}",
                     host.frame_count(),elapsed-recorded, self.shared.name());
             }
             if std::mem::take(&mut self.warm_layers) {
@@ -239,16 +240,24 @@ impl Presenter {
         window: &Window,
         size: (u32, u32),
         scene: &jian_render::RenderScene,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
+        if let Some(buffer) = self.shared.reuse(size, scene, &mut self.raster) {
+            window.pre_present_notify();
+            if buffer.present(&self.conn, self.window, self.gc, self.depth) {
+                return Some((0, true));
+            }
+            self.shared.disable(&self.conn);
+            self.raster.invalidate();
+        }
         let mut update = self.raster.update(size, scene)?;
         let (width, height) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
         let conn = &self.conn;
-        let buffer = self.shared.buffer(conn, width, height);
+        let buffer = self.shared.buffer(conn, width, height, &update);
         if let Some(buffer) = buffer {
             if buffer.write(&update).is_ok() {
                 window.pre_present_notify();
                 if buffer.present(conn, self.window, self.gc, self.depth) {
-                    return Some(update.bytes.len());
+                    return Some((update.bytes.len(), false));
                 }
             }
             // Recompose from scratch on a transport error. An ordinary
@@ -306,7 +315,7 @@ impl Presenter {
             .ok()?
             .check()
             .ok()?;
-        Some(update.bytes.len())
+        Some((update.bytes.len(), false))
     }
 }
 // Closing our private connection frees its GC and backing pixmap.

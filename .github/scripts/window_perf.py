@@ -128,11 +128,13 @@ def trial(binary, check_effects, event_driven=False):
                     raise RuntimeError("unexpected XDamage observer response")
 
             expect(b"ready")
-            keys = []
-            for i in range(20):
-                t0 = dispatch(code)
+            keys, changing = [], []
+            advance = conn.keysym_to_keycode(XK.string_to_keysym("n"))
+            for i in range(40):
+                t0 = dispatch(code if i < 20 else advance)
                 expect(str(i+1).encode())
-                keys.append((time.monotonic() - t0) * 1000)
+                elapsed = (time.monotonic() - t0) * 1000
+                (keys if i < 20 else changing).append(elapsed)
                 # Revalidate the full image and glyphs using the legacy reader.
                 observe(t0, i % 2 == 0)
             if observer.wait(timeout=5) != 0:
@@ -140,6 +142,8 @@ def trial(binary, check_effects, event_driven=False):
         else:
             keys = [press(code, i % 2 == 0) for i in range(20)]
         row = dict(mapped_ms=mapped_ms, grid_ms=grid_ms, keys_ms=keys)
+        if event_driven:
+            row["changing_ms"] = changing
         if check_effects:
             # Keep all extra samples separate from the original 60 Return events.
             space = conn.keysym_to_keycode(XK.string_to_keysym("space"))
@@ -221,13 +225,16 @@ def main():
                               "100 color checks and controller notification. Labels rechecked separately.")
     result["summary"]["event_key_to_grid_ms"] = quantiles(
         [v for t in event_trials for v in t["keys_ms"]])
+    result["summary"]["changing_key_to_grid_ms"] = quantiles(
+        [v for t in event_trials for v in t["changing_ms"]])
     result["targets"] = {
         "first_grid_under_350ms": trials[0]["grid_ms"] < 350,
         "all_grids_under_350ms": max(t["grid_ms"] for t in trials + event_trials) < 350,
     }
-    for source in ("key_to_grid_ms", "event_key_to_grid_ms"):
+    for source in ("key_to_grid_ms", "event_key_to_grid_ms", "changing_key_to_grid_ms"):
         for q, limit in (("p50", 3), ("p95", 5)):
             result["targets"][f"{source}_{q}_under_{limit}ms"] = result["summary"][source][q] < limit
+    result["changing_method"] = "20 further presses per event trial. All 100 labels advance on every press."
     path.write_text(json.dumps(result, indent=2))
     print(result["summary"])
     print(result["targets"])
