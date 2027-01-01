@@ -204,6 +204,7 @@ impl GpuRenderer {
             (vw, vh),
             format,
             sample_count,
+            false,
         )?;
         dirty.clear();
         let (src_texture, src_view, src_bucket, parent_bbox) = match layer_stack.last() {

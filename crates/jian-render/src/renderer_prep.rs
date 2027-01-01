@@ -190,6 +190,7 @@ impl GpuRenderer {
             viewport_size,
             format,
             sample_count,
+            false,
         )?;
         let finished = std::mem::replace(
             encoder,

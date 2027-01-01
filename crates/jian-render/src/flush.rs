@@ -220,6 +220,7 @@ pub(crate) fn flush_pending(
     format: wgpu::TextureFormat,
     sample_count: u32,
     clear_color_if_first: Option<Color4>,
+    discard_transient: bool,
     fc: &mut FlushContext<'_>,
 ) -> Result<(), RenderError> {
     if pending.is_empty() && clear_color_if_first.is_none() {
@@ -295,6 +296,20 @@ pub(crate) fn flush_pending(
         None => (wgpu::LoadOp::Load, wgpu::LoadOp::Load),
     };
 
+    // On the final pass of a target (no subsequent pass will load its MSAA
+    // samples or stencil values), discard transient attachments after resolve
+    // so TBDR GPUs skip writing full-res MSAA color and stencil back to RAM.
+    let color_store = if discard_transient && sample_count > 1 && resolve_view.is_some() {
+        wgpu::StoreOp::Discard
+    } else {
+        wgpu::StoreOp::Store
+    };
+    let stencil_store = if discard_transient {
+        wgpu::StoreOp::Discard
+    } else {
+        wgpu::StoreOp::Store
+    };
+
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("jian-render-main-pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -303,7 +318,7 @@ pub(crate) fn flush_pending(
             resolve_target: resolve_view,
             ops: wgpu::Operations {
                 load: color_load,
-                store: wgpu::StoreOp::Store,
+                store: color_store,
             },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -311,7 +326,7 @@ pub(crate) fn flush_pending(
             depth_ops: None,
             stencil_ops: Some(wgpu::Operations {
                 load: stencil_load,
-                store: wgpu::StoreOp::Store,
+                store: stencil_store,
             }),
         }),
         timestamp_writes: None,

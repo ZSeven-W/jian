@@ -410,6 +410,7 @@ impl GpuRenderer {
                 root_viewport,
                 format,
                 sample_count,
+                false,
             )?;
             parent_dirty.clear();
         }
@@ -501,6 +502,7 @@ impl GpuRenderer {
         root_viewport: (u32, u32),
         format: wgpu::TextureFormat,
         sample_count: u32,
+        discard_transient: bool,
     ) -> Result<(), RenderError> {
         let is_root = layer_stack.is_empty();
         // Take root scratch_batch & backdrop_snapshot before flushing root so scratch
@@ -558,6 +560,7 @@ impl GpuRenderer {
                     format,
                     sample_count,
                     sb_clear,
+                    true,
                     &mut fc,
                 )?;
             }
@@ -609,6 +612,7 @@ impl GpuRenderer {
             format,
             sample_count,
             clear_color_if_first,
+            discard_transient,
             &mut fc,
         );
 

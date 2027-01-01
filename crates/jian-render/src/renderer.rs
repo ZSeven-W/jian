@@ -624,6 +624,7 @@ impl GpuRenderer {
                                 (vw, vh),
                                 format,
                                 sample_count,
+                                false,
                             )?;
                             dirty.clear();
                         }
@@ -828,6 +829,7 @@ impl GpuRenderer {
                         (vw, vh),
                         format,
                         sample_count,
+                        true,
                     )?;
                     let mut popped = layer_stack.pop().expect("non-empty layer_stack");
                     cur_transform = popped.saved_transform;
@@ -855,6 +857,7 @@ impl GpuRenderer {
             }
         }
 
+        let is_final_root = layer_stack.is_empty();
         self.flush_current(
             ctx,
             &mut encoder,
@@ -866,6 +869,7 @@ impl GpuRenderer {
             (vw, vh),
             format,
             sample_count,
+            is_final_root,
         )?;
         self.release_pending_blits(&mut pending);
         self.release_scratch_and_backdrop();

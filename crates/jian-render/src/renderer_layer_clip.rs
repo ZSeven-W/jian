@@ -184,6 +184,7 @@ impl GpuRenderer {
             root_viewport,
             format,
             sample_count,
+            true,
         )?;
         let mut mask = layer_stack.pop().expect("mask layer just pushed");
         *cur_transform = mask.saved_transform;
