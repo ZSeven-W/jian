@@ -239,7 +239,12 @@ fn fused_3d_with_2d_hud_and_backdrop_blur_matches_offscreen_parity() {
             assert_eq!(fused_px.len(), ref_px.len());
             let mut max_diff = 0u8;
             let mut diff_px = 0usize;
-            for (a, b) in fused_px.chunks_exact(4).zip(ref_px.chunks_exact(4)) {
+            for (a, b) in fused_px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(ref_px.as_chunks::<4>().0)
+            {
                 let d = a
                     .iter()
                     .zip(b)
@@ -406,7 +411,7 @@ fn fused_3d_with_2d_hud_supports_bgra8_unorm_root_target() {
     let mut bgra_as_rgba = Vec::with_capacity((w * h * 4) as usize);
     for row in 0..h as usize {
         let start = row * padded_bpr as usize;
-        for px in mapped[start..start + (w * 4) as usize].chunks_exact(4) {
+        for &px in mapped[start..start + (w * 4) as usize].as_chunks::<4>().0 {
             bgra_as_rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
     }
