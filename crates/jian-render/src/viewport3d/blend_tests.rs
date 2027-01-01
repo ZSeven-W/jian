@@ -53,3 +53,63 @@ fn blend_depth_follows_mesh_when_actor_turns_in_a_stationary_frame() {
     assert!(blend_depth(&gpu, frame, Vec3::Z) < 0.);
     assert!(blend_depth(&mesh, frame, Vec3::Z) > 0.);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn direct_to_offscreen_transition_lazily_allocates_frame_without_rebuilding_target() {
+    let Ok(ctx) = GpuContext::new_headless(jian_gpu::GpuConfig::default()) else {
+        return;
+    };
+    let mut viewports = Viewports::default();
+    let mut cache = GpuImageCache::new(ctx.device(), ctx.device_epoch());
+    let root = OffscreenTarget::new(&ctx, 64, 64).expect("root offscreen");
+    let mut scene = Scene3d::default();
+    scene.objects.push(jian_widgets::scene3d::Object3d::new(
+        1,
+        Mesh3d::cube(),
+        Mat4::IDENTITY,
+        jian_widgets::Color::WHITE,
+    ));
+    let rect = RectF::new(0., 0., 64., 64.);
+
+    // Frame 1: direct draw leaves `Target::frame` unallocated.
+    viewports.begin_frame();
+    let mut enc1 = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    assert!(viewports
+        .draw_direct(
+            &ctx,
+            &mut enc1,
+            rect,
+            &scene,
+            ColorTargetViews {
+                render_view: root.render_view(),
+                resolve_target: root.resolve_target(),
+                depth_stencil_view: root.depth_stencil_view(),
+                sample_count: root.sample_count(),
+            },
+        )
+        .unwrap());
+    ctx.queue().submit(Some(enc1.finish()));
+    viewports.end_frame(&mut cache);
+    assert_eq!(viewports.targets.len(), 1);
+    assert!(viewports.targets[0].frame.is_none());
+    let camera_before = viewports.targets[0].camera.clone();
+
+    // Frame 2: offscreen draw at the same size lazily attaches `frame` and reuses
+    // the existing `Target` (camera/shadow/pose/instance allocations stay intact).
+    viewports.begin_frame();
+    let mut enc2 = ctx
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    assert!(viewports
+        .draw(&ctx, &mut enc2, &mut cache, rect, Some(1.0), &scene)
+        .unwrap()
+        .is_some());
+    ctx.queue().submit(Some(enc2.finish()));
+    viewports.end_frame(&mut cache);
+    assert_eq!(viewports.targets.len(), 1);
+    assert!(viewports.targets[0].frame.is_some());
+    assert_eq!(viewports.targets[0].camera, camera_before);
+}

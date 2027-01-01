@@ -264,7 +264,10 @@ impl Viewports {
         // groups are created so DX12 staging blocks recycle without pinning.
         self.arena.flush_batched(ctx);
         if let Some(resources) = &mut self.material_resources {
-            resources.flush_batched(ctx)?;
+            if let Err(err) = resources.flush_batched(ctx) {
+                self.invalidate_material_bind_groups();
+                return Err(err);
+            }
         }
         Ok(())
     }

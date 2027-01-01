@@ -334,10 +334,10 @@ impl GpuRenderer {
             let matching_target = scene.clear_color.a == 0.0
                 && format == wgpu::TextureFormat::Rgba8Unorm
                 && sample_count == ctx.capabilities().msaa_sample_count
-                && rect.x == 0.0
-                && rect.y == 0.0
-                && rect.w == vw as f32
-                && rect.h == vh as f32
+                && rect.x.round() == 0.0
+                && rect.y.round() == 0.0
+                && rect.w.round() == vw as f32
+                && rect.h.round() == vh as f32
                 && vw <= max_dim
                 && vh <= max_dim
                 && !scene3d

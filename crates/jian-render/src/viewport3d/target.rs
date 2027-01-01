@@ -133,4 +133,31 @@ impl Target {
             instances: instance_buffer(device, count),
         })
     }
+
+    /// Lazily allocate and register an offscreen color/depth target when a slot
+    /// transitions from direct root rendering back to offscreen compositing,
+    /// avoiding rebuilding the shadow map, pose pool, camera, and instance buffers.
+    pub(super) fn ensure_frame(
+        &mut self,
+        ctx: &GpuContext,
+        cache: Option<&mut GpuImageCache>,
+        slot: usize,
+    ) -> Result<(), RenderError> {
+        if self.frame.is_some() {
+            return Ok(());
+        }
+        let (width, height) = self.size;
+        let offscreen = OffscreenTarget::new(ctx, width, height)?;
+        if let Some(cache) = cache {
+            cache.insert_external(
+                key(slot),
+                offscreen.color_texture().clone(),
+                offscreen.color_view().clone(),
+                width,
+                height,
+            );
+        }
+        self.frame = Some(offscreen);
+        Ok(())
+    }
 }

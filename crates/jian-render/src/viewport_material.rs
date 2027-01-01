@@ -132,10 +132,13 @@ impl MaterialResources {
     /// DX12 permanent sampler-index buffers never interleave with temporary
     /// staging uploads inside the same host `UPLOAD` heap blocks.
     pub fn flush(&mut self, queue: &wgpu::Queue) -> Result<(), RenderError> {
-        let pending = std::mem::take(&mut self.pending_uploads);
-        for item in pending {
+        let mut pending = std::mem::take(&mut self.pending_uploads).into_iter();
+        while let Some(item) = pending.next() {
             if let Err(err) = write_texture_mipchain(queue, &item) {
                 self.textures.remove(&item.key);
+                // Re-queue remaining un-uploaded textures so cached views
+                // never stay uninitialized black on a later retry.
+                self.pending_uploads.extend(pending);
                 return Err(err);
             }
         }
@@ -152,12 +155,13 @@ impl MaterialResources {
         #[cfg(not(target_arch = "wasm32"))]
         {
             const MAX_BATCH_BYTES: u64 = 32 * 1024 * 1024;
-            let pending = std::mem::take(&mut self.pending_uploads);
-            if pending.is_empty() {
+            let mut pending = std::mem::take(&mut self.pending_uploads).into_iter();
+            let Some(first) = pending.next() else {
                 return Ok(());
-            }
+            };
             let mut batch_bytes = 0u64;
-            for item in pending {
+            let mut next_item = Some(first);
+            while let Some(item) = next_item.take() {
                 let [w, h] = item.source.size();
                 let mut bytes = u64::from(w) * u64::from(h) * 4;
                 if item.mipmapped {
@@ -173,9 +177,11 @@ impl MaterialResources {
                 }
                 if let Err(err) = write_texture_mipchain(ctx.queue(), &item) {
                     self.textures.remove(&item.key);
+                    self.pending_uploads.extend(pending);
                     return Err(err);
                 }
                 batch_bytes = batch_bytes.saturating_add(bytes);
+                next_item = pending.next();
             }
             if batch_bytes > 0 {
                 let sub = ctx.queue().submit(std::iter::empty());
@@ -402,6 +408,9 @@ impl Material {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     #[test]
     fn cutout_preserves_covered_area_at_distance() {
         let mut data = [255; 8 * 4 * 4];
@@ -411,5 +420,52 @@ mod tests {
         let half = super::half_rgba(&data, 8, 4);
         let quarter = super::half_rgba(&half, 4, 2);
         assert_eq!(quarter, [255, 255, 255, 128].repeat(2));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn flush_error_removes_failed_texture_and_requeues_remaining_uploads() {
+        static FAIL_DECODE: AtomicBool = AtomicBool::new(false);
+        fn flaky_decode(_: &[u8]) -> Result<Texture3d, String> {
+            if FAIL_DECODE.load(Ordering::SeqCst) {
+                return Err("injected decode failure".into());
+            }
+            Texture3d::from_rgba8(2, 2, vec![255; 2 * 2 * 4]).map_err(str::to_owned)
+        }
+
+        let Ok(ctx) = GpuContext::new_headless(jian_gpu::GpuConfig::default()) else {
+            return;
+        };
+        FAIL_DECODE.store(false, Ordering::SeqCst);
+        let bad = Texture3d::streamed(vec![1, 2, 3], flaky_decode).expect("valid streamed tex");
+        let good = Texture3d::from_rgba8(2, 2, vec![128; 2 * 2 * 4]).expect("valid rgba tex");
+
+        let mut resources = MaterialResources::new(&ctx);
+        let _ = resources.texture_view(&ctx, Some(&bad), false).unwrap();
+        let _ = resources.texture_view(&ctx, Some(&good), false).unwrap();
+        assert_eq!(resources.pending_uploads.len(), 2);
+
+        // Fail the first upload and verify the failed texture is evicted while
+        // the trailing valid texture stays queued for a subsequent flush.
+        FAIL_DECODE.store(true, Ordering::SeqCst);
+        let err = resources.flush(ctx.queue());
+        FAIL_DECODE.store(false, Ordering::SeqCst);
+        assert!(err.is_err());
+        assert!(!resources
+            .textures
+            .contains_key(&(bad.allocation_id(), false)));
+        assert!(resources
+            .textures
+            .contains_key(&(good.allocation_id(), false)));
+        assert_eq!(resources.pending_uploads.len(), 1);
+        assert_eq!(
+            resources.pending_uploads[0].key,
+            (good.allocation_id(), false)
+        );
+
+        resources
+            .flush(ctx.queue())
+            .expect("remaining texture flushes cleanly");
+        assert!(resources.pending_uploads.is_empty());
     }
 }

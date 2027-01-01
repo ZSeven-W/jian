@@ -88,6 +88,12 @@ impl Viewports {
             .expect("offscreen viewport target")
     }
 
+    fn invalidate_material_bind_groups(&mut self) {
+        self.mat_index.clear();
+        self.mat_slots.clear();
+        self.mat_free.clear();
+    }
+
     pub fn begin_frame(&mut self) {
         self.next = 0;
         for mat in self.mat_slots.iter_mut().flatten() {
@@ -525,8 +531,7 @@ impl Viewports {
         let init_cap = grow_instance_capacity(self.scratch_instances.len(), max_instances);
         let needs_new = slot == self.targets.len()
             || self.targets[slot].size != size
-            || self.targets[slot].shadow_bind.is_some() != depth.is_some()
-            || (need_frame && self.targets[slot].frame.is_none());
+            || self.targets[slot].shadow_bind.is_some() != depth.is_some();
         if needs_new {
             let init_pipeline = {
                 let colors = &self.colors[usize::from(scene.clay)];
@@ -551,6 +556,8 @@ impl Viewports {
             } else {
                 self.targets[slot] = new_target;
             }
+        } else if need_frame && self.targets[slot].frame.is_none() {
+            self.targets[slot].ensure_frame(ctx, cache, slot)?;
         }
         let layout = self.layout.as_ref().expect("color layout");
         let colors = &mut self.colors[usize::from(scene.clay)];
@@ -623,7 +630,10 @@ impl Viewports {
         // index buffers never interleave with temporary staging heap blocks.
         self.arena.flush(ctx.queue());
         if let Some(resources) = &mut self.material_resources {
-            resources.flush(ctx.queue())?;
+            if let Err(err) = resources.flush(ctx.queue()) {
+                self.invalidate_material_bind_groups();
+                return Err(err);
+            }
         }
         let target = &self.targets[slot];
         ctx.queue()
