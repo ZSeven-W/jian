@@ -7,12 +7,15 @@ use jian_widgets::scene3d::{Mesh3d, Object3d, SurfaceOptics, Texture3d};
 // shading at a split primitive. Keep the same coverage path when hiding
 // cutout hair above a vertex-painted surface in an orthographic inspection.
 // Plain geometry and perspective views retain the opaque specialization.
+pub(super) fn needs_alpha_test(mesh: &Mesh3d, orthographic: bool) -> bool {
+    mesh.texture().is_some_and(|tex| tex.cutoff > 0.) || (orthographic && mesh.colors().is_some())
+}
+
+#[cfg(test)]
 pub(super) fn fast_opaque(objects: &[Object3d], orthographic: bool) -> bool {
-    objects.iter().all(|obj| {
-        let mesh = &obj.mesh;
-        mesh.texture().is_none_or(|tex| tex.cutoff == 0.)
-            && !(orthographic && mesh.colors().is_some())
-    })
+    objects
+        .iter()
+        .all(|obj| !needs_alpha_test(&obj.mesh, orthographic))
 }
 
 fn same_image(a: Option<&Texture3d>, b: Option<&Texture3d>) -> bool {

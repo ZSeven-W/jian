@@ -27,10 +27,11 @@ use arena::{FastMap, Geometry, GeometryArena, GeometryStorage};
 pub(crate) use encode::ColorTargetViews;
 use encode::{
     encode_color_batches, encode_color_pass, encode_shadow_pass, grow_instance_capacity,
-    pack_color_row, pack_shadow_row, Box3, ColorBatch, ColorItem, Frustum, ShadowBatch, ShadowItem,
+    pack_color_row, pack_shadow_row, Box3, ColorBatch, ColorItem, Frustum, InstanceRow,
+    ShadowBatch, ShadowItem,
 };
-use pipeline::{color_layout, create_pipeline, FragmentMode, ShaderModules};
-use target::{instance_buffer, key, Target};
+use pipeline::{color_layout, create_pipeline, ColorLayoutBundle, FragmentMode, ShaderModules};
+use target::{instance_buffer, key, Target, INST_PER_ROW, INST_TEXELS, INST_TEX_WIDTH};
 
 mod layers;
 #[cfg(test)]
@@ -40,8 +41,7 @@ const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Position, UV, normal, visibility, then packed tint. Capture views are bound separately.
 const VERTEX_BYTES: u64 = 40;
-const INSTANCE_FLOATS: usize = 31;
-const INSTANCE_BYTES: u64 = (INSTANCE_FLOATS * 4) as u64;
+const INSTANCE_BYTES: u64 = std::mem::size_of::<InstanceRow>() as u64;
 
 /// Prepared full-viewport 3D draw state whose shadow pass and GPU uploads have
 /// already completed, ready to encode its color batches directly at the start
@@ -51,7 +51,6 @@ pub(crate) struct PreparedDirect3d {
     color_format: wgpu::TextureFormat,
     sample_count: u32,
     clay: bool,
-    opaque: bool,
     batches: Vec<ColorBatch>,
 }
 
@@ -59,7 +58,7 @@ pub(crate) struct PreparedDirect3d {
 pub(crate) struct Viewports {
     shaders: Option<ShaderModules>,
     colors: FastMap<(wgpu::TextureFormat, u32, bool), pipeline::SurfacePipelines>,
-    layout: Option<wgpu::PipelineLayout>,
+    layout: Option<ColorLayoutBundle>,
     rig_depth: Option<wgpu::RenderPipeline>,
     depth_pipeline: Option<wgpu::RenderPipeline>,
     targets: Vec<Target>,
@@ -74,7 +73,8 @@ pub(crate) struct Viewports {
     mat_index: FastMap<MaterialKey, u32>,
     material_resources: Option<MaterialResources>,
     vertex_scratch: Vec<[u32; 10]>,
-    scratch_instances: Vec<[f32; INSTANCE_FLOATS]>,
+    scratch_instances: Vec<InstanceRow>,
+    scratch_inst_data: Vec<[f32; 4]>,
     scratch_shadow: Vec<ShadowItem>,
     scratch_opaque: Vec<ColorItem>,
     scratch_blend: Vec<ColorItem>,
@@ -266,7 +266,7 @@ impl Viewports {
         color_format: wgpu::TextureFormat,
         sample_count: u32,
     ) -> Result<Option<PreparedDirect3d>, RenderError> {
-        let Some((slot, opaque)) = self.prepare_inner(
+        let Some(slot) = self.prepare_inner(
             ctx,
             encoder,
             None,
@@ -286,7 +286,6 @@ impl Viewports {
             color_format,
             sample_count,
             clay: scene.clay,
-            opaque,
             batches,
         }))
     }
@@ -303,15 +302,9 @@ impl Viewports {
             .colors
             .get(&(prepared.color_format, prepared.sample_count, prepared.clay))
             .expect("prepared 3D color pipelines");
-        let pipeline = if prepared.opaque {
-            colors.opaque_pipe.as_ref().expect("opaque pipeline")
-        } else {
-            colors.pipeline.as_ref().expect("color pipeline")
-        };
         encode_color_batches(
             pass,
             target,
-            pipeline,
             colors,
             &self.arena,
             &self.mesh_slots,
@@ -343,7 +336,7 @@ impl Viewports {
         direct: Option<ColorTargetViews<'_>>,
     ) -> Result<Option<usize>, RenderError> {
         let need_frame = direct.is_none();
-        let Some((slot, opaque)) = self.prepare_inner(
+        let Some(slot) = self.prepare_inner(
             ctx,
             encoder,
             cache,
@@ -362,11 +355,6 @@ impl Viewports {
             .colors
             .get(&(color_format, sample_count, scene.clay))
             .expect("3D color pipelines");
-        let pipeline = if opaque {
-            colors.opaque_pipe.as_ref().expect("opaque pipeline")
-        } else {
-            colors.pipeline.as_ref().expect("color pipeline")
-        };
         let color_views = match direct {
             Some(views) => views,
             None => {
@@ -385,7 +373,6 @@ impl Viewports {
             encoder,
             target,
             color_views,
-            pipeline,
             colors,
             &self.arena,
             &self.mesh_slots,
@@ -407,7 +394,7 @@ impl Viewports {
         color_format: wgpu::TextureFormat,
         samples: u32,
         need_frame: bool,
-    ) -> Result<Option<(usize, bool)>, RenderError> {
+    ) -> Result<Option<usize>, RenderError> {
         if scene.objects.is_empty()
             || !(rect.w > 0. && rect.h > 0.)
             || !rect.to_array().iter().all(|x| x.is_finite())
@@ -439,8 +426,7 @@ impl Viewports {
         if scene.objects.len() as u64 > max_instances {
             return Err(RenderError::GeometryTooLarge);
         }
-        let opaque =
-            inspection::fast_opaque(&scene.objects, scene.camera.orthographic_height.is_some());
+        let orthographic = scene.camera.orthographic_height.is_some();
         let forward = (scene.camera.target - scene.camera.eye).normalize_or_zero();
         // Keep the source objects separate for picking and scene edits.
         // Only the small, homogeneous inspection pass uses a shared draw.
@@ -451,76 +437,21 @@ impl Viewports {
         // Calculate sort depths once per transparent instance. Two subjects may
         // share the same rest mesh but have independent joint palettes.
         let mut visible = layers::visible_objects(objects, forward);
-        let mat_layout = {
-            let shaders = self
-                .shaders
-                .get_or_insert_with(|| ShaderModules::new(device));
-            let layout = self
-                .layout
-                .get_or_insert_with(|| color_layout(device, false));
-            let colors = self
-                .colors
-                .entry((color_format, samples, scene.clay))
-                .or_default();
-            if opaque {
-                colors.opaque_pipe.get_or_insert_with(|| {
-                    create_pipeline(
-                        device,
-                        shaders,
-                        color_format,
-                        samples,
-                        Some(layout),
-                        false,
-                        false,
-                        true,
-                        false,
-                        FragmentMode::for_scene(scene.clay),
-                    )
-                });
-            } else {
-                colors.pipeline.get_or_insert_with(|| {
-                    create_pipeline(
-                        device,
-                        shaders,
-                        color_format,
-                        samples,
-                        Some(layout),
-                        false,
-                        false,
-                        false,
-                        false,
-                        FragmentMode::for_scene(scene.clay),
-                    )
-                });
-            }
-            if visible.iter().any(|(_, depth)| depth.is_some()) {
-                colors.blend_pipeline.get_or_insert_with(|| {
-                    create_pipeline(
-                        device,
-                        shaders,
-                        color_format,
-                        samples,
-                        Some(layout),
-                        false,
-                        true,
-                        false,
-                        false,
-                        FragmentMode::for_scene(scene.clay),
-                    )
-                });
-                // Stable ties preserve material order within a layer.
-                visible.sort_by(|(_, a), (_, b)| match (a, b) {
-                    (Some(x), Some(y)) => y.total_cmp(x),
-                    _ => a.is_some().cmp(&b.is_some()),
-                });
-            }
-            let pipeline = if opaque {
-                colors.opaque_pipe.as_ref().expect("opaque pipeline")
-            } else {
-                colors.pipeline.as_ref().expect("color pipeline")
-            };
-            pipeline.get_bind_group_layout(1)
-        };
+        if visible.iter().any(|(_, depth)| depth.is_some()) {
+            // Stable ties preserve material order within a layer.
+            visible.sort_by(|(_, a), (_, b)| match (a, b) {
+                (Some(x), Some(y)) => y.total_cmp(x),
+                _ => a.is_some().cmp(&b.is_some()),
+            });
+        }
+        let _ = self
+            .shaders
+            .get_or_insert_with(|| ShaderModules::new(device));
+        let mat_layout = self
+            .layout
+            .get_or_insert_with(|| color_layout(device, false))
+            .mat_bgl
+            .clone();
         let light_dir = scene.light_direction.normalize_or_zero();
         let sun = scene.shadow.and_then(|(center, r)| {
             if !center.is_finite() || !r.is_finite() || r <= 0. || light_dir == Vec3::ZERO {
@@ -611,12 +542,16 @@ impl Viewports {
             }
             if in_view {
                 let optical = !scene.clay && mesh.optics() != SurfaceOptics::Standard;
+                let lite = !scene.clay && !optical && mesh.colors().is_none() && samples.is_none();
+                let cutout = blend || inspection::needs_alpha_test(mesh, orthographic);
                 let item = ColorItem {
                     geo_idx,
                     mat_idx,
                     slab_key,
                     views,
                     optical,
+                    lite,
+                    cutout,
                     pose,
                     item_idx,
                 };
@@ -639,23 +574,30 @@ impl Viewports {
                 item.geo_idx,
             )
         });
-        // Opaque color draws are depth-tested: group by pipeline, slab,
-        // material, geometry and radiance offsets while keeping stable tie order.
+        // Opaque color draws are depth-tested: draw non-cutout (`!cutout`) geometry
+        // first so Early-Z / TBDR HSR stays active before any discard shader runs,
+        // grouping by pipeline, slab, material, geometry, and radiance offsets.
         self.scratch_opaque.sort_by_key(|item| {
             let bucket = (u64::from(item.optical) << 63)
-                | (u64::from(item.pose.is_some()) << 62)
-                | ((u64::from(item.slab_key) & 0x3FFF_FFFF) << 32)
+                | (u64::from(item.cutout) << 62)
+                | (u64::from(item.pose.is_some()) << 61)
+                | (u64::from(!item.lite) << 60)
+                | ((u64::from(item.slab_key) & 0x0FFF_FFFF) << 32)
                 | u64::from(item.mat_idx);
             (bucket, item.geo_idx, item.views)
         });
 
-        let total_instances =
-            self.scratch_shadow.len() + self.scratch_opaque.len() + self.scratch_blend.len();
+        let color_instance_count = self.scratch_opaque.len() + self.scratch_blend.len();
+        let total_instances = self.scratch_shadow.len() + color_instance_count;
         if total_instances as u64 > max_instances || u32::try_from(total_instances).is_err() {
             return Err(RenderError::GeometryTooLarge);
         }
         self.scratch_instances.clear();
         self.scratch_instances.reserve(total_instances);
+        self.scratch_inst_data.clear();
+        let used_rows = color_instance_count.div_ceil(INST_PER_ROW).max(1);
+        self.scratch_inst_data
+            .reserve(used_rows * INST_PER_ROW * INST_TEXELS);
         self.scratch_shadow_batches.clear();
         self.scratch_color_batches.clear();
 
@@ -678,17 +620,26 @@ impl Viewports {
             }
         }
 
+        let mut next_inst_id = 0u32;
         for (blend, list) in [(false, &self.scratch_opaque), (true, &self.scratch_blend)] {
             for &item in list {
                 let first_instance = self.scratch_instances.len() as u32;
                 let (object, opacity) = draw_items[item.item_idx];
-                self.scratch_instances.push(pack_color_row(object, opacity));
+                self.scratch_instances.push(pack_color_row(
+                    object,
+                    opacity,
+                    next_inst_id,
+                    &mut self.scratch_inst_data,
+                ));
+                next_inst_id += 1;
                 if let Some(last) = self.scratch_color_batches.last_mut().filter(|last| {
                     last.geo_idx == item.geo_idx
                         && last.views == item.views
                         && last.mat_idx == item.mat_idx
                         && last.blend == blend
                         && last.optical == item.optical
+                        && last.lite == item.lite
+                        && last.cutout == item.cutout
                         && last.pose.is_none()
                         && item.pose.is_none()
                 }) {
@@ -701,12 +652,17 @@ impl Viewports {
                         count: 1,
                         blend,
                         optical: item.optical,
+                        lite: item.lite,
+                        cutout: item.cutout,
                         pose: item.pose,
                         views: item.views,
                     });
                 }
             }
         }
+        // Pad to full 1024-texel rows for `queue.write_texture`.
+        let padded_texels = used_rows * (INST_TEX_WIDTH as usize);
+        self.scratch_inst_data.resize(padded_texels, [0.0; 4]);
 
         // All passes share a command submission. A different slot per viewport
         // prevents later queue writes from overwriting earlier uniforms.
@@ -726,6 +682,7 @@ impl Viewports {
                     false,
                     false,
                     false,
+                    false,
                     FragmentMode::Color,
                 )
             });
@@ -735,25 +692,16 @@ impl Viewports {
             || self.targets[slot].size != size
             || self.targets[slot].shadow_bind.is_some() != has_depth;
         if needs_new {
-            let init_pipeline = {
-                let colors = self
-                    .colors
-                    .get(&(color_format, samples, scene.clay))
-                    .expect("3D color pipelines");
-                if opaque {
-                    colors.opaque_pipe.as_ref().expect("opaque pipeline")
-                } else {
-                    colors.pipeline.as_ref().expect("color pipeline")
-                }
-            };
+            let view_bgl = &self.layout.as_ref().expect("color layout").view_bgl;
             let depth = has_depth.then(|| self.depth_pipeline.as_ref().expect("shadow pipeline"));
             let new_target = Target::new(
                 ctx,
-                init_pipeline,
+                view_bgl,
                 cache,
                 slot,
                 size,
                 init_cap,
+                color_instance_count,
                 depth,
                 need_frame,
             )?;
@@ -762,40 +710,65 @@ impl Viewports {
             } else {
                 self.targets[slot] = new_target;
             }
-        } else if need_frame && self.targets[slot].frame.is_none() {
-            self.targets[slot].ensure_frame(ctx, cache, slot)?;
+        } else {
+            if need_frame && self.targets[slot].frame.is_none() {
+                self.targets[slot].ensure_frame(ctx, cache, slot)?;
+            }
+            let view_bgl = &self.layout.as_ref().expect("color layout").view_bgl;
+            self.targets[slot].ensure_inst_capacity(device, view_bgl, color_instance_count)?;
         }
         let shaders = self.shaders.as_mut().expect("3D shaders initialized");
-        let layout = self.layout.as_ref().expect("color layout");
+        let layout = &self.layout.as_ref().expect("color layout").pipeline_layout;
         let colors = self
             .colors
             .entry((color_format, samples, scene.clay))
             .or_default();
         let target = &mut self.targets[slot];
         if !poses.is_empty() {
-            let rig = colors.rig.get_or_insert_with(|| {
-                skin::Pipelines::new(
+            let rig = colors
+                .rig
+                .get_or_insert_with(|| skin::Pipelines::new(device, shaders, &mut self.rig_depth));
+            target.update_poses(ctx, rig, &poses)?;
+        } else {
+            target.poses.clear();
+        }
+        for batch in &self.scratch_color_batches {
+            if batch.optical {
+                colors.optical.prepare_variant(
+                    device,
+                    shaders,
+                    color_format,
+                    samples,
+                    layout,
+                    colors.rig.as_ref(),
+                    batch.pose.is_some(),
+                    batch.blend,
+                );
+            } else if batch.pose.is_some() {
+                colors.rig.as_mut().expect("active rig").prepare_variant(
                     device,
                     shaders,
                     color_format,
                     samples,
                     scene.clay,
-                    &mut self.rig_depth,
-                )
-            });
-            target.update_poses(ctx, rig, &poses)?;
-        } else {
-            target.poses.clear();
+                    batch.lite,
+                    batch.blend,
+                    batch.cutout,
+                );
+            } else {
+                colors.prepare_variant(
+                    device,
+                    shaders,
+                    color_format,
+                    samples,
+                    layout,
+                    scene.clay,
+                    batch.lite,
+                    batch.blend,
+                    batch.cutout,
+                );
+            }
         }
-        colors.optical.prepare(
-            device,
-            shaders,
-            color_format,
-            samples,
-            layout,
-            colors.rig.as_ref(),
-            &self.scratch_color_batches,
-        );
         let bytes = bytemuck::cast_slice(&self.scratch_instances);
         if target.instances.size() < bytes.len() as u64 {
             target.instances = instance_buffer(
@@ -832,11 +805,7 @@ impl Viewports {
                 scene.shadow.map_or(0., |(_, radius)| {
                     0.66 * radius / device.limits().max_texture_dimension_2d.min(2048) as f32
                 }),
-                if scene.camera.orthographic_height.is_some() {
-                    1.
-                } else {
-                    0.
-                },
+                if orthographic { 1. } else { 0. },
             ],
         ];
         // Flush queued geometry slab and texture uploads after all bind groups
@@ -860,6 +829,22 @@ impl Viewports {
         if !bytes.is_empty() {
             ctx.queue().write_buffer(&target.instances, 0, bytes);
         }
+        if color_instance_count > 0 {
+            ctx.queue().write_texture(
+                target.inst_data.as_image_copy(),
+                bytemuck::cast_slice(&self.scratch_inst_data),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(INST_TEX_WIDTH * 16),
+                    rows_per_image: Some(used_rows as u32),
+                },
+                wgpu::Extent3d {
+                    width: INST_TEX_WIDTH,
+                    height: used_rows as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         if let (Some(pipe), Some(bind)) = (depth, &target.shadow_bind) {
             encode_shadow_pass(
                 encoder,
@@ -872,7 +857,7 @@ impl Viewports {
                 &self.scratch_shadow_batches,
             );
         }
-        Ok(Some((slot, opaque)))
+        Ok(Some(slot))
     }
 }
 

@@ -114,6 +114,7 @@ mod shader_invariant_tests {
     fn rectangular_detail_maps_measure_screen_derivatives_in_texels() {
         for shader in [
             include_str!("shaders/viewport3d.wgsl"),
+            include_str!("shaders/viewport3d_lite.wgsl"),
             include_str!("shaders/optics3d.wgsl"),
         ] {
             let compact: String = shader.split_whitespace().collect();
@@ -127,6 +128,10 @@ mod shader_invariant_tests {
         let shaders = [
             ("clay3d.wgsl", include_str!("shaders/clay3d.wgsl")),
             ("viewport3d.wgsl", include_str!("shaders/viewport3d.wgsl")),
+            (
+                "viewport3d_lite.wgsl",
+                include_str!("shaders/viewport3d_lite.wgsl"),
+            ),
             ("optics3d.wgsl", include_str!("shaders/optics3d.wgsl")),
             ("sdf_quad.wgsl", include_str!("shaders/sdf_quad.wgsl")),
             (
