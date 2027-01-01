@@ -25,6 +25,7 @@ use crate::tables::{ClipScopeTable, TransformTable};
 use crate::types::{
     Color4, CustomShaderSource, FillRule, PathSeg, ShaderUniformBinding, StrokeStyle,
 };
+use crate::viewport3d::{PreparedDirect3d, Viewports};
 
 pub(crate) struct ImageDrawCmd {
     pub cache_key: String,
@@ -221,51 +222,54 @@ pub(crate) fn flush_pending(
     sample_count: u32,
     clear_color_if_first: Option<Color4>,
     discard_transient: bool,
+    leading_3d: Option<(&Viewports, &PreparedDirect3d)>,
     fc: &mut FlushContext<'_>,
 ) -> Result<(), RenderError> {
-    if pending.is_empty() && clear_color_if_first.is_none() {
+    if pending.is_empty() && clear_color_if_first.is_none() && leading_3d.is_none() {
         return Ok(());
     }
     let cmds = std::mem::take(pending);
     let device = ctx.device();
     let queue = ctx.queue();
 
-    fc.transform_table.upload(device, queue);
-    fc.clip_table.upload(device, queue);
+    let (vp_u_off, prepared, blit_textures_to_release) = if cmds.is_empty() {
+        (0u32, Vec::new(), Vec::new())
+    } else {
+        fc.transform_table.upload(device, queue);
+        fc.clip_table.upload(device, queue);
 
-    let viewport = ViewportUniform {
-        size: [pass_viewport.0 as f32, pass_viewport.1 as f32],
-        inv_size: [1.0 / pass_viewport.0 as f32, 1.0 / pass_viewport.1 as f32],
+        let viewport = ViewportUniform {
+            size: [pass_viewport.0 as f32, pass_viewport.1 as f32],
+            inv_size: [1.0 / pass_viewport.0 as f32, 1.0 / pass_viewport.1 as f32],
+        };
+        let vp_u_off = fc.arena.push_uniform(&viewport);
+
+        let (prepared, blit_textures_to_release) =
+            stage_and_prepare_cmds(device, queue, cmds, format, sample_count, fc)?;
+
+        // Ensure cached bind groups match current generations (0 allocations in steady state!)
+        let u_gen = fc.arena.uniform_generation();
+        let xf_gen = fc.transform_table.generation();
+        let cl_gen = fc.clip_table.generation();
+        let needs_bgs = fc
+            .cached_bgs
+            .as_ref()
+            .is_none_or(|b| !b.matches(format, sample_count, u_gen, xf_gen, cl_gen));
+        if needs_bgs {
+            *fc.cached_bgs = Some(CachedFrameBindGroups::new(
+                device,
+                fc.pipelines,
+                fc.custom_shaders.frame_bind_group_layout(),
+                fc.arena,
+                fc.transform_table,
+                fc.clip_table,
+                fc.gradient_atlas,
+                fc.glyph_atlas,
+            ));
+        }
+        (vp_u_off, prepared, blit_textures_to_release)
     };
-    let vp_u_off = fc.arena.push_uniform(&viewport);
-
-    let (prepared, blit_textures_to_release) =
-        stage_and_prepare_cmds(device, queue, cmds, format, sample_count, fc)?;
-
-    // Ensure cached bind groups match current generations (0 allocations in steady state!)
-    let u_gen = fc.arena.uniform_generation();
-    let xf_gen = fc.transform_table.generation();
-    let cl_gen = fc.clip_table.generation();
-    let needs_bgs = fc
-        .cached_bgs
-        .as_ref()
-        .is_none_or(|b| !b.matches(format, sample_count, u_gen, xf_gen, cl_gen));
-    if needs_bgs {
-        *fc.cached_bgs = Some(CachedFrameBindGroups::new(
-            device,
-            fc.pipelines,
-            fc.custom_shaders.frame_bind_group_layout(),
-            fc.arena,
-            fc.transform_table,
-            fc.clip_table,
-            fc.gradient_atlas,
-            fc.glyph_atlas,
-        ));
-    }
-    let bgs = fc
-        .cached_bgs
-        .as_ref()
-        .expect("cached bind groups initialized");
+    let bgs = fc.cached_bgs.as_ref();
     let vbuf = fc.arena.vertex_buffer();
     let ibuf = fc.arena.index_buffer();
 
@@ -323,7 +327,10 @@ pub(crate) fn flush_pending(
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: ds_view,
-            depth_ops: None,
+            depth_ops: leading_3d.map(|_| wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Discard,
+            }),
             stencil_ops: Some(wgpu::Operations {
                 load: stencil_load,
                 store: stencil_store,
@@ -341,220 +348,235 @@ pub(crate) fn flush_pending(
         0.0,
         1.0,
     );
+    if let Some((viewports, d3d)) = leading_3d {
+        viewports.encode_prepared_color(&mut pass, d3d);
+        pass.set_viewport(
+            0.0,
+            0.0,
+            pass_viewport.0 as f32,
+            pass_viewport.1 as f32,
+            0.0,
+            1.0,
+        );
+        pass.set_scissor_rect(0, 0, pass_viewport.0, pass_viewport.1);
+    }
 
-    let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
-    for item in &prepared {
-        match item {
-            PreparedCmd::SdfQuads {
-                v_off,
-                v_len,
-                count,
-                st,
-                sref,
-            } => {
-                pass.set_pipeline(fc.pipelines.sdf_quad.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
+    if !prepared.is_empty() {
+        let bgs = bgs.expect("cached bind groups initialized");
+        let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
+        for item in &prepared {
+            match item {
+                PreparedCmd::SdfQuads {
+                    v_off,
+                    v_len,
+                    count,
+                    st,
+                    sref,
+                } => {
+                    pass.set_pipeline(fc.pipelines.sdf_quad.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_grad_bg, &[vp_u_off]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.draw(0..6, 0..*count);
                 }
-                pass.set_bind_group(0, &bgs.global_grad_bg, &[vp_u_off]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.draw(0..6, 0..*count);
-            }
-            PreparedCmd::Shadows {
-                v_off,
-                v_len,
-                count,
-                st,
-                sref,
-            } => {
-                pass.set_pipeline(fc.pipelines.analytic_shadow.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.draw(0..6, 0..*count);
-            }
-            PreparedCmd::Sprites {
-                v_off,
-                v_len,
-                count,
-                st,
-                sref,
-            } => {
-                pass.set_pipeline(fc.pipelines.atlas_sprite.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                pass.set_bind_group(1, &bgs.atlas_bg, &[]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.draw(0..6, 0..*count);
-            }
-            PreparedCmd::Lines {
-                v_off,
-                v_len,
-                count,
-                st,
-                sref,
-            } => {
-                pass.set_pipeline(fc.pipelines.crisp_line.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.draw(0..6, 0..*count);
-            }
-            PreparedCmd::Image { bg, st, sref } => {
-                pass.set_pipeline(fc.pipelines.image_quad.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                pass.set_bind_group(1, bg, &[]);
-                pass.draw(0..6, 0..1);
-            }
-            PreparedCmd::Path {
-                v_off,
-                v_len,
-                i_off,
-                i_len,
-                idx_count,
-                u_off,
-                st,
-                sref,
-            } => {
-                pass.set_pipeline(fc.pipelines.vector_path.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_grad_bg, &[vp_u_off]);
-                pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.set_index_buffer(
-                    ibuf.slice(*i_off..*i_off + *i_len),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.draw_indexed(0..*idx_count, 0, 0..1);
-            }
-            PreparedCmd::StencilMask {
-                v_off,
-                v_len,
-                i_off,
-                i_len,
-                idx_count,
-                u_off,
-                is_push,
-                sref,
-            } => {
-                pass.set_pipeline(if *is_push {
-                    &fc.pipelines.stencil_push
-                } else {
-                    &fc.pipelines.stencil_pop
-                });
-                pass.set_stencil_reference(*sref);
-                pass.set_bind_group(0, &bgs.global_grad_bg, &[vp_u_off]);
-                pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.set_index_buffer(
-                    ibuf.slice(*i_off..*i_off + *i_len),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.draw_indexed(0..*idx_count, 0, 0..1);
-            }
-            PreparedCmd::Mesh {
-                v_off,
-                v_len,
-                i_off,
-                i_len,
-                idx_count,
-                u_off,
-                st,
-                sref,
-            } => {
-                pass.set_pipeline(fc.pipelines.mesh_gradient.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
-                pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
-                pass.set_index_buffer(
-                    ibuf.slice(*i_off..*i_off + *i_len),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.draw_indexed(0..*idx_count, 0, 0..1);
-            }
-            PreparedCmd::Turbulence { u_off, st, sref } => {
-                pass.set_pipeline(fc.pipelines.turbulence.pick(*st));
-                if *st {
-                    pass.set_stencil_reference(*sref);
-                }
-                pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
-                pass.draw(0..6, 0..1);
-            }
-            PreparedCmd::CustomCompiled {
-                source,
-                u_off,
-                st,
-                sref,
-            } => {
-                if let Some(compiled) = fc.custom_shaders.get_or_compile(
-                    device,
-                    &fc.pipelines.global_bgl,
-                    source,
-                    format,
-                    sample_count,
-                    *st,
-                ) {
-                    pass.set_pipeline(&compiled.pipeline);
+                PreparedCmd::Shadows {
+                    v_off,
+                    v_len,
+                    count,
+                    st,
+                    sref,
+                } => {
+                    pass.set_pipeline(fc.pipelines.analytic_shadow.pick(*st));
                     if *st {
                         pass.set_stencil_reference(*sref);
                     }
                     pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
-                    pass.set_bind_group(1, &bgs.custom_frame_bg, &[*u_off]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.draw(0..6, 0..*count);
+                }
+                PreparedCmd::Sprites {
+                    v_off,
+                    v_len,
+                    count,
+                    st,
+                    sref,
+                } => {
+                    pass.set_pipeline(fc.pipelines.atlas_sprite.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
+                    pass.set_bind_group(1, &bgs.atlas_bg, &[]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.draw(0..6, 0..*count);
+                }
+                PreparedCmd::Lines {
+                    v_off,
+                    v_len,
+                    count,
+                    st,
+                    sref,
+                } => {
+                    pass.set_pipeline(fc.pipelines.crisp_line.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.draw(0..6, 0..*count);
+                }
+                PreparedCmd::Image { bg, st, sref } => {
+                    pass.set_pipeline(fc.pipelines.image_quad.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
+                    pass.set_bind_group(1, bg, &[]);
                     pass.draw(0..6, 0..1);
                 }
-            }
-            PreparedCmd::LayerBlit {
-                bg,
-                dst_rect: (dx, dy, dw, dh),
-                blit_mode,
-            } => {
-                if *dw == 0 || *dh == 0 {
-                    continue;
+                PreparedCmd::Path {
+                    v_off,
+                    v_len,
+                    i_off,
+                    i_len,
+                    idx_count,
+                    u_off,
+                    st,
+                    sref,
+                } => {
+                    pass.set_pipeline(fc.pipelines.vector_path.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_grad_bg, &[vp_u_off]);
+                    pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.set_index_buffer(
+                        ibuf.slice(*i_off..*i_off + *i_len),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(0..*idx_count, 0, 0..1);
                 }
-                let pipeline = match blit_mode {
-                    BlitMode::Normal => &fc.pipelines.composite_over,
-                    BlitMode::Screen => &fc.pipelines.composite_screen,
-                    BlitMode::Multiply => &fc.pipelines.composite_multiply,
-                    BlitMode::Plus => &fc.pipelines.composite_plus,
-                    BlitMode::Replace => &fc.pipelines.composite_replace_target,
-                };
-                pass.set_viewport(*dx as f32, *dy as f32, *dw as f32, *dh as f32, 0.0, 1.0);
-                pass.set_scissor_rect(*dx, *dy, *dw, *dh);
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, bg, &[]);
-                pass.draw(0..6, 0..1);
-                pass.set_viewport(
-                    0.0,
-                    0.0,
-                    pass_viewport.0 as f32,
-                    pass_viewport.1 as f32,
-                    0.0,
-                    1.0,
-                );
-                let (sx, sy, sw, sh) =
-                    active_scissor.unwrap_or((0, 0, pass_viewport.0, pass_viewport.1));
-                pass.set_scissor_rect(sx, sy, sw, sh);
-            }
-            PreparedCmd::SetScissor(rect) => {
-                active_scissor = *rect;
-                let (sx, sy, sw, sh) =
-                    active_scissor.unwrap_or((0, 0, pass_viewport.0, pass_viewport.1));
-                pass.set_scissor_rect(sx, sy, sw, sh);
+                PreparedCmd::StencilMask {
+                    v_off,
+                    v_len,
+                    i_off,
+                    i_len,
+                    idx_count,
+                    u_off,
+                    is_push,
+                    sref,
+                } => {
+                    pass.set_pipeline(if *is_push {
+                        &fc.pipelines.stencil_push
+                    } else {
+                        &fc.pipelines.stencil_pop
+                    });
+                    pass.set_stencil_reference(*sref);
+                    pass.set_bind_group(0, &bgs.global_grad_bg, &[vp_u_off]);
+                    pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.set_index_buffer(
+                        ibuf.slice(*i_off..*i_off + *i_len),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(0..*idx_count, 0, 0..1);
+                }
+                PreparedCmd::Mesh {
+                    v_off,
+                    v_len,
+                    i_off,
+                    i_len,
+                    idx_count,
+                    u_off,
+                    st,
+                    sref,
+                } => {
+                    pass.set_pipeline(fc.pipelines.mesh_gradient.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
+                    pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
+                    pass.set_vertex_buffer(0, vbuf.slice(*v_off..*v_off + *v_len));
+                    pass.set_index_buffer(
+                        ibuf.slice(*i_off..*i_off + *i_len),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(0..*idx_count, 0, 0..1);
+                }
+                PreparedCmd::Turbulence { u_off, st, sref } => {
+                    pass.set_pipeline(fc.pipelines.turbulence.pick(*st));
+                    if *st {
+                        pass.set_stencil_reference(*sref);
+                    }
+                    pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
+                    pass.set_bind_group(1, &bgs.dynamic_uniform_bg, &[*u_off]);
+                    pass.draw(0..6, 0..1);
+                }
+                PreparedCmd::CustomCompiled {
+                    source,
+                    u_off,
+                    st,
+                    sref,
+                } => {
+                    if let Some(compiled) = fc.custom_shaders.get_or_compile(
+                        device,
+                        &fc.pipelines.global_bgl,
+                        source,
+                        format,
+                        sample_count,
+                        *st,
+                    ) {
+                        pass.set_pipeline(&compiled.pipeline);
+                        if *st {
+                            pass.set_stencil_reference(*sref);
+                        }
+                        pass.set_bind_group(0, &bgs.global_bg, &[vp_u_off]);
+                        pass.set_bind_group(1, &bgs.custom_frame_bg, &[*u_off]);
+                        pass.draw(0..6, 0..1);
+                    }
+                }
+                PreparedCmd::LayerBlit {
+                    bg,
+                    dst_rect: (dx, dy, dw, dh),
+                    blit_mode,
+                } => {
+                    if *dw == 0 || *dh == 0 {
+                        continue;
+                    }
+                    let pipeline = match blit_mode {
+                        BlitMode::Normal => &fc.pipelines.composite_over,
+                        BlitMode::Screen => &fc.pipelines.composite_screen,
+                        BlitMode::Multiply => &fc.pipelines.composite_multiply,
+                        BlitMode::Plus => &fc.pipelines.composite_plus,
+                        BlitMode::Replace => &fc.pipelines.composite_replace_target,
+                    };
+                    pass.set_viewport(*dx as f32, *dy as f32, *dw as f32, *dh as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(*dx, *dy, *dw, *dh);
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.draw(0..6, 0..1);
+                    pass.set_viewport(
+                        0.0,
+                        0.0,
+                        pass_viewport.0 as f32,
+                        pass_viewport.1 as f32,
+                        0.0,
+                        1.0,
+                    );
+                    let (sx, sy, sw, sh) =
+                        active_scissor.unwrap_or((0, 0, pass_viewport.0, pass_viewport.1));
+                    pass.set_scissor_rect(sx, sy, sw, sh);
+                }
+                PreparedCmd::SetScissor(rect) => {
+                    active_scissor = *rect;
+                    let (sx, sy, sw, sh) =
+                        active_scissor.unwrap_or((0, 0, pass_viewport.0, pass_viewport.1));
+                    pass.set_scissor_rect(sx, sy, sw, sh);
+                }
             }
         }
     }

@@ -1,6 +1,55 @@
 use super::skin::PALETTE_BYTES;
-use super::{wgpu, COLOR, DEPTH, INSTANCE_BYTES, VERTEX_BYTES};
+use super::{wgpu, DEPTH, INSTANCE_BYTES, VERTEX_BYTES};
 use std::num::NonZeroU64;
+
+/// Cached WGSL shader modules compiled once per device so creating format/mode
+/// pipeline variants avoids re-parsing the same WGSL source repeatedly.
+pub(super) struct ShaderModules {
+    main: wgpu::ShaderModule,
+    clay: Option<wgpu::ShaderModule>,
+    optical: Option<wgpu::ShaderModule>,
+}
+
+impl ShaderModules {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        Self {
+            main: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("jian-3d-shader"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/viewport3d.wgsl").into()),
+            }),
+            clay: None,
+            optical: None,
+        }
+    }
+
+    pub(super) fn main(&self) -> &wgpu::ShaderModule {
+        &self.main
+    }
+
+    pub(super) fn fragment(
+        &mut self,
+        device: &wgpu::Device,
+        mode: FragmentMode,
+    ) -> &wgpu::ShaderModule {
+        match mode {
+            FragmentMode::Color => &self.main,
+            FragmentMode::Clay => self.clay.get_or_insert_with(|| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("jian-3d-clay"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/clay3d.wgsl").into()),
+                })
+            }),
+            FragmentMode::Optical => self.optical.get_or_insert_with(|| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("jian-3d-optics"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!("../shaders/optics3d.wgsl").into(),
+                    ),
+                })
+            }),
+        }
+    }
+}
 
 pub(super) fn shadow_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLayout {
     use wgpu::{BindingType as B, ShaderStages as Stages};
@@ -116,6 +165,8 @@ impl FragmentMode {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_pipeline(
     device: &wgpu::Device,
+    shaders: &mut ShaderModules,
+    color_format: wgpu::TextureFormat,
     samples: u32,
     layout: Option<&wgpu::PipelineLayout>,
     depth: bool,
@@ -165,34 +216,27 @@ pub(super) fn create_pipeline(
         (false, true) => "vs_skin",
         (false, false) => "vs_main",
     };
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("jian-3d-shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/viewport3d.wgsl").into()),
-    });
-    // Keep shader expression budgets independent. Each surface mode
-    // uses the exact same projection, rig, depth pass and bindings.
-    let fragment = match mode {
-        FragmentMode::Clay => Some(("jian-3d-clay", include_str!("../shaders/clay3d.wgsl"))),
-        FragmentMode::Optical => Some(("jian-3d-optics", include_str!("../shaders/optics3d.wgsl"))),
-        FragmentMode::Color => None,
+    // Ensure fragment shader module is compiled before taking immutable borrows.
+    if !depth {
+        let _ = shaders.fragment(device, mode);
     }
-    .map(|(label, code)| {
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(code.into()),
-        })
-    });
+    let vertex_module = shaders.main();
+    let fragment_module = match mode {
+        FragmentMode::Color => &shaders.main,
+        FragmentMode::Clay => shaders.clay.as_ref().expect("clay shader"),
+        FragmentMode::Optical => shaders.optical.as_ref().expect("optical shader"),
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("jian-3d-pipeline"),
         layout,
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: vertex_module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
             buffers: &buffers,
         },
         fragment: (!depth).then_some(wgpu::FragmentState {
-            module: fragment.as_ref().unwrap_or(&shader),
+            module: fragment_module,
             entry_point: Some("fs_main"),
             // Specialize away discard on opaque draws. Alpha-tested or blended
             // textures still use the full shader.
@@ -201,7 +245,7 @@ pub(super) fn create_pipeline(
                 ..Default::default()
             },
             targets: &[Some(wgpu::ColorTargetState {
-                format: COLOR,
+                format: color_format,
                 blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -246,9 +290,12 @@ pub(super) struct OpticalPipelines {
 }
 
 impl OpticalPipelines {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_variant(
         &mut self,
         device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
         samples: u32,
         layout: &wgpu::PipelineLayout,
         rig: Option<&super::skin::Pipelines>,
@@ -263,6 +310,8 @@ impl OpticalPipelines {
             };
             create_pipeline(
                 device,
+                shaders,
+                color_format,
                 samples,
                 Some(active),
                 false,
@@ -274,9 +323,12 @@ impl OpticalPipelines {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
         samples: u32,
         layout: &wgpu::PipelineLayout,
         rig: Option<&super::skin::Pipelines>,
@@ -285,6 +337,8 @@ impl OpticalPipelines {
         for batch in batches.iter().filter(|batch| batch.optical) {
             self.prepare_variant(
                 device,
+                shaders,
+                color_format,
                 samples,
                 layout,
                 rig,

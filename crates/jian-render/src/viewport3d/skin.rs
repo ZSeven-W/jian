@@ -1,7 +1,7 @@
 //! Per-geometry skin attributes and a shared dynamic-offset joint uniform buffer.
 //! Poses may differ between instances of the same mesh and between viewports in one submit.
-use super::pipeline::{shadow_layout, FragmentMode};
-use super::{color_layout, create_pipeline, Target};
+use super::pipeline::{shadow_layout, FragmentMode, ShaderModules};
+use super::{color_layout, create_pipeline, Target, COLOR};
 use crate::RenderError;
 use jian_gpu::{
     wgpu::{self, util::DeviceExt},
@@ -40,6 +40,8 @@ pub(super) struct Pipelines {
 impl Pipelines {
     pub(super) fn new(
         device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
         samples: u32,
         clay: bool,
         depth: &mut Option<wgpu::RenderPipeline>,
@@ -49,6 +51,8 @@ impl Pipelines {
         Self {
             solid: create_pipeline(
                 device,
+                shaders,
+                color_format,
                 samples,
                 Some(&layout),
                 false,
@@ -59,6 +63,8 @@ impl Pipelines {
             ),
             blend: create_pipeline(
                 device,
+                shaders,
+                color_format,
                 samples,
                 Some(&layout),
                 false,
@@ -72,6 +78,8 @@ impl Pipelines {
                     let s_layout = shadow_layout(device, true);
                     create_pipeline(
                         device,
+                        shaders,
+                        COLOR,
                         1,
                         Some(&s_layout),
                         true,

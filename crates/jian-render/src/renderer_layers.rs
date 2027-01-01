@@ -396,7 +396,7 @@ impl GpuRenderer {
 
         let parent_needs_clear = match layer_stack.last() {
             Some(p) => p.needs_clear,
-            None => self.pending_root_clear.is_some(),
+            None => self.pending_root_clear.is_some() || self.leading_3d.is_some(),
         };
         if parent_needs_clear || parent_dirty.overlaps(dst_rect) {
             self.flush_current(
@@ -561,6 +561,7 @@ impl GpuRenderer {
                     sample_count,
                     sb_clear,
                     true,
+                    None,
                     &mut fc,
                 )?;
             }
@@ -577,6 +578,11 @@ impl GpuRenderer {
                 (clear, (layer.bbox.2, layer.bbox.3))
             }
             None => (self.pending_root_clear.take(), root_viewport),
+        };
+        let leading_3d = if is_root {
+            self.leading_3d.take()
+        } else {
+            None
         };
         let pipelines = self
             .pipelines
@@ -613,8 +619,12 @@ impl GpuRenderer {
             sample_count,
             clear_color_if_first,
             discard_transient,
+            leading_3d.as_ref().map(|d3d| (&self.viewports, d3d)),
             &mut fc,
         );
+        if let Some(d3d) = leading_3d {
+            self.viewports.recycle_prepared(d3d);
+        }
 
         if let Some(mut sb) = scratch {
             self.release_pending_blits(&mut sb.pending);

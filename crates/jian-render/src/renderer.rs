@@ -84,7 +84,7 @@ pub(crate) struct ActiveLayer {
 /// Unified pure-Rust GPU renderer executing [`RenderScene`] onto offscreen or
 /// swapchain targets.
 pub struct GpuRenderer {
-    viewports: crate::viewport3d::Viewports,
+    pub(crate) viewports: crate::viewport3d::Viewports,
     device_epoch: u64,
     pub(crate) pipelines: HashMap<(wgpu::TextureFormat, u32), PipelineSet>,
     pub(crate) transform_table: TransformTable,
@@ -100,6 +100,7 @@ pub struct GpuRenderer {
     pub(crate) frame_arena: FrameBufferArena,
     pub(crate) cached_bgs: Option<CachedFrameBindGroups>,
     pub(crate) pending_root_clear: Option<Color4>,
+    pub(crate) leading_3d: Option<crate::viewport3d::PreparedDirect3d>,
     pub(crate) scratch_batch: Option<ScratchBatch>,
     pub(crate) backdrop_snapshot: Option<TransientTexture>,
     pub(crate) linear_sampler: wgpu::Sampler,
@@ -139,6 +140,7 @@ impl GpuRenderer {
             frame_arena: FrameBufferArena::new(device),
             cached_bgs: None,
             pending_root_clear: None,
+            leading_3d: None,
             scratch_batch: None,
             backdrop_snapshot: None,
             linear_sampler,
@@ -216,6 +218,7 @@ impl GpuRenderer {
         self.frame_arena = FrameBufferArena::new(device);
         self.cached_bgs = None;
         self.pending_root_clear = None;
+        self.leading_3d = None;
         self.scratch_batch = None;
         self.backdrop_snapshot = None;
         self.linear_sampler = create_linear_sampler(device);
@@ -316,6 +319,7 @@ impl GpuRenderer {
         self.frame_arena.begin_frame();
         self.viewports.begin_frame();
         self.pending_root_clear = Some(scene.clear_color);
+        self.leading_3d = None;
 
         self.pipelines
             .entry((format, sample_count))
@@ -326,13 +330,9 @@ impl GpuRenderer {
             label: Some("jian-render-frame"),
         });
 
-        // Fast path: a lone, unclipped, full-viewport 3D scene over a
-        // transparent clear on a matching Rgba8Unorm target renders directly
-        // into the root attachments, avoiding a duplicate MSAA target and blit.
-        if let [SceneOp::Viewport3d(rect, scene3d)] = scene.ops.as_slice() {
+        let can_direct_3d = |rect: RectF, scene3d: &jian_widgets::scene3d::Scene3d| {
             let max_dim = device.limits().max_texture_dimension_2d.min(4096);
-            let matching_target = scene.clear_color.a == 0.0
-                && format == wgpu::TextureFormat::Rgba8Unorm
+            (scene.clear_color.a == 0.0 || scene.clear_color.a >= 0.999)
                 && sample_count == ctx.capabilities().msaa_sample_count
                 && rect.x.round() == 0.0
                 && rect.y.round() == 0.0
@@ -343,8 +343,15 @@ impl GpuRenderer {
                 && !scene3d
                     .objects
                     .iter()
-                    .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine());
-            if matching_target
+                    .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine())
+        };
+
+        // Fast path: a lone, unclipped, full-viewport 3D scene renders directly
+        // into the root attachments (Rgba8Unorm or Bgra8Unorm), avoiding both a
+        // duplicate MSAA target/blit and 2D table setup.
+        if let [SceneOp::Viewport3d(rect, scene3d)] = scene.ops.as_slice() {
+            let c = scene.clear_color.to_premul_array();
+            if can_direct_3d(*rect, scene3d)
                 && self.viewports.draw_direct(
                     ctx,
                     &mut encoder,
@@ -354,7 +361,14 @@ impl GpuRenderer {
                         render_view: root_render_view,
                         resolve_target: root_resolve_view,
                         depth_stencil_view: root_depth_stencil_view,
+                        color_format: format,
                         sample_count,
+                        clear_color: wgpu::Color {
+                            r: f64::from(c[0]),
+                            g: f64::from(c[1]),
+                            b: f64::from(c[2]),
+                            a: f64::from(c[3]),
+                        },
                     },
                 )?
             {
@@ -375,7 +389,31 @@ impl GpuRenderer {
         let mut pending: Vec<PendingDraw> = Vec::new();
         let mut dirty = DirtyState::Empty;
 
-        for op in &scene.ops {
+        // Single-pass 3D + 2D HUD fusion: when the scene opens with a full-
+        // viewport 3D scene followed by 2D overlays, prepare the 3D scene and
+        // run its shadow pass up front so its color pass executes directly
+        // inside the root 4x MSAA pass ahead of the 2D HUD draws.
+        let mut ops_start = 0usize;
+        if scene.ops.len() > 1 {
+            if let Some(SceneOp::Viewport3d(rect, scene3d)) = scene.ops.first() {
+                if can_direct_3d(*rect, scene3d) {
+                    self.leading_3d = self.viewports.prepare_direct(
+                        ctx,
+                        &mut encoder,
+                        *rect,
+                        scene3d,
+                        format,
+                        sample_count,
+                    )?;
+                    if self.leading_3d.is_some() {
+                        dirty.mark_full();
+                    }
+                    ops_start = 1;
+                }
+            }
+        }
+
+        for op in &scene.ops[ops_start..] {
             match op {
                 SceneOp::Save => save_stack.push(SavedState {
                     transform: cur_transform,
@@ -418,6 +456,7 @@ impl GpuRenderer {
                 }
                 SceneOp::SdfQuad(quad) => {
                     if self.pending_root_clear.is_some()
+                        && self.leading_3d.is_none()
                         && layer_stack.is_empty()
                         && pending.is_empty()
                         && stencil_stack.is_empty()

@@ -276,7 +276,9 @@ pub(crate) struct ColorTargetViews<'a> {
     pub(crate) render_view: &'a wgpu::TextureView,
     pub(crate) resolve_target: Option<&'a wgpu::TextureView>,
     pub(crate) depth_stencil_view: &'a wgpu::TextureView,
+    pub(crate) color_format: wgpu::TextureFormat,
     pub(crate) sample_count: u32,
+    pub(crate) clear_color: wgpu::Color,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -298,7 +300,7 @@ pub(super) fn encode_color_pass(
             depth_slice: None,
             resolve_target: views.resolve_target,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                load: wgpu::LoadOp::Clear(views.clear_color),
                 store: if views.sample_count > 1 && views.resolve_target.is_some() {
                     wgpu::StoreOp::Discard
                 } else {
@@ -318,6 +320,22 @@ pub(super) fn encode_color_pass(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    encode_color_batches(
+        &mut pass, target, pipeline, colors, arena, mesh_slots, mat_slots, batches,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_color_batches<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    target: &'a Target,
+    pipeline: &'a wgpu::RenderPipeline,
+    colors: &'a pipeline::SurfacePipelines,
+    arena: &'a GeometryArena,
+    mesh_slots: &'a [Option<Geometry>],
+    mat_slots: &'a [Option<Material>],
+    batches: &[ColorBatch],
+) {
     if batches.is_empty() {
         return;
     }

@@ -26,10 +26,10 @@ mod target;
 use arena::{FastMap, Geometry, GeometryArena, GeometryStorage};
 pub(crate) use encode::ColorTargetViews;
 use encode::{
-    encode_color_pass, encode_shadow_pass, grow_instance_capacity, pack_color_row, pack_shadow_row,
-    Box3, ColorBatch, ColorItem, Frustum, ShadowBatch, ShadowItem,
+    encode_color_batches, encode_color_pass, encode_shadow_pass, grow_instance_capacity,
+    pack_color_row, pack_shadow_row, Box3, ColorBatch, ColorItem, Frustum, ShadowBatch, ShadowItem,
 };
-use pipeline::{color_layout, create_pipeline, FragmentMode};
+use pipeline::{color_layout, create_pipeline, FragmentMode, ShaderModules};
 use target::{instance_buffer, key, Target};
 
 mod layers;
@@ -43,9 +43,22 @@ const VERTEX_BYTES: u64 = 40;
 const INSTANCE_FLOATS: usize = 31;
 const INSTANCE_BYTES: u64 = (INSTANCE_FLOATS * 4) as u64;
 
+/// Prepared full-viewport 3D draw state whose shadow pass and GPU uploads have
+/// already completed, ready to encode its color batches directly at the start
+/// of the fused 2D+3D root render pass.
+pub(crate) struct PreparedDirect3d {
+    slot: usize,
+    color_format: wgpu::TextureFormat,
+    sample_count: u32,
+    clay: bool,
+    opaque: bool,
+    batches: Vec<ColorBatch>,
+}
+
 #[derive(Default)]
 pub(crate) struct Viewports {
-    colors: [pipeline::SurfacePipelines; 2],
+    shaders: Option<ShaderModules>,
+    colors: FastMap<(wgpu::TextureFormat, u32, bool), pipeline::SurfacePipelines>,
     layout: Option<wgpu::PipelineLayout>,
     rig_depth: Option<wgpu::RenderPipeline>,
     depth_pipeline: Option<wgpu::RenderPipeline>,
@@ -191,6 +204,8 @@ impl Viewports {
             rect,
             composite_scale,
             scene,
+            COLOR,
+            ctx.capabilities().msaa_sample_count,
             None,
         )?
         else {
@@ -221,9 +236,97 @@ impl Viewports {
         scene: &Scene3d,
         views: ColorTargetViews<'_>,
     ) -> Result<bool, RenderError> {
+        let color_format = views.color_format;
+        let sample_count = views.sample_count;
         Ok(self
-            .draw_inner(ctx, encoder, None, rect, None, scene, Some(views))?
+            .draw_inner(
+                ctx,
+                encoder,
+                None,
+                rect,
+                None,
+                scene,
+                color_format,
+                sample_count,
+                Some(views),
+            )?
             .is_some())
+    }
+
+    /// Prepare GPU buffers, textures, pipelines, and the shadow pass for a
+    /// full-viewport 3D scene that will be fused into the start of the root
+    /// 2D+3D render pass (avoiding both offscreen target allocation and a
+    /// second MSAA store/load pass).
+    pub(crate) fn prepare_direct(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        rect: RectF,
+        scene: &Scene3d,
+        color_format: wgpu::TextureFormat,
+        sample_count: u32,
+    ) -> Result<Option<PreparedDirect3d>, RenderError> {
+        let Some((slot, opaque)) = self.prepare_inner(
+            ctx,
+            encoder,
+            None,
+            rect,
+            None,
+            scene,
+            color_format,
+            sample_count,
+            false,
+        )?
+        else {
+            return Ok(None);
+        };
+        let batches = std::mem::take(&mut self.scratch_color_batches);
+        Ok(Some(PreparedDirect3d {
+            slot,
+            color_format,
+            sample_count,
+            clay: scene.clay,
+            opaque,
+            batches,
+        }))
+    }
+
+    /// Encode color batches for a previously prepared direct 3D scene into an
+    /// active root render pass whose depth buffer was cleared to `1.0`.
+    pub(crate) fn encode_prepared_color<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        prepared: &PreparedDirect3d,
+    ) {
+        let target = &self.targets[prepared.slot];
+        let colors = self
+            .colors
+            .get(&(prepared.color_format, prepared.sample_count, prepared.clay))
+            .expect("prepared 3D color pipelines");
+        let pipeline = if prepared.opaque {
+            colors.opaque_pipe.as_ref().expect("opaque pipeline")
+        } else {
+            colors.pipeline.as_ref().expect("color pipeline")
+        };
+        encode_color_batches(
+            pass,
+            target,
+            pipeline,
+            colors,
+            &self.arena,
+            &self.mesh_slots,
+            &self.mat_slots,
+            &prepared.batches,
+        );
+    }
+
+    /// Return scratch batch capacity from a consumed [`PreparedDirect3d`] to
+    /// keep steady-state frames allocation-free.
+    pub(crate) fn recycle_prepared(&mut self, mut prepared: PreparedDirect3d) {
+        if prepared.batches.capacity() > self.scratch_color_batches.capacity() {
+            prepared.batches.clear();
+            self.scratch_color_batches = prepared.batches;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -235,8 +338,76 @@ impl Viewports {
         rect: RectF,
         composite_scale: Option<f32>,
         scene: &Scene3d,
+        color_format: wgpu::TextureFormat,
+        sample_count: u32,
         direct: Option<ColorTargetViews<'_>>,
     ) -> Result<Option<usize>, RenderError> {
+        let need_frame = direct.is_none();
+        let Some((slot, opaque)) = self.prepare_inner(
+            ctx,
+            encoder,
+            cache,
+            rect,
+            composite_scale,
+            scene,
+            color_format,
+            sample_count,
+            need_frame,
+        )?
+        else {
+            return Ok(None);
+        };
+        let target = &self.targets[slot];
+        let colors = self
+            .colors
+            .get(&(color_format, sample_count, scene.clay))
+            .expect("3D color pipelines");
+        let pipeline = if opaque {
+            colors.opaque_pipe.as_ref().expect("opaque pipeline")
+        } else {
+            colors.pipeline.as_ref().expect("color pipeline")
+        };
+        let color_views = match direct {
+            Some(views) => views,
+            None => {
+                let frame = target.frame.as_ref().expect("offscreen viewport target");
+                ColorTargetViews {
+                    render_view: frame.render_view(),
+                    resolve_target: frame.resolve_target(),
+                    depth_stencil_view: frame.depth_stencil_view(),
+                    color_format: COLOR,
+                    sample_count: frame.sample_count(),
+                    clear_color: wgpu::Color::TRANSPARENT,
+                }
+            }
+        };
+        encode_color_pass(
+            encoder,
+            target,
+            color_views,
+            pipeline,
+            colors,
+            &self.arena,
+            &self.mesh_slots,
+            &self.mat_slots,
+            &self.scratch_color_batches,
+        );
+        Ok(Some(slot))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_inner(
+        &mut self,
+        ctx: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        cache: Option<&mut GpuImageCache>,
+        rect: RectF,
+        composite_scale: Option<f32>,
+        scene: &Scene3d,
+        color_format: wgpu::TextureFormat,
+        samples: u32,
+        need_frame: bool,
+    ) -> Result<Option<(usize, bool)>, RenderError> {
         if scene.objects.is_empty()
             || !(rect.w > 0. && rect.h > 0.)
             || !rect.to_array().iter().all(|x| x.is_finite())
@@ -268,7 +439,6 @@ impl Viewports {
         if scene.objects.len() as u64 > max_instances {
             return Err(RenderError::GeometryTooLarge);
         }
-        let samples = ctx.capabilities().msaa_sample_count;
         let opaque =
             inspection::fast_opaque(&scene.objects, scene.camera.orthographic_height.is_some());
         let forward = (scene.camera.target - scene.camera.eye).normalize_or_zero();
@@ -282,33 +452,62 @@ impl Viewports {
         // share the same rest mesh but have independent joint palettes.
         let mut visible = layers::visible_objects(objects, forward);
         let mat_layout = {
+            let shaders = self
+                .shaders
+                .get_or_insert_with(|| ShaderModules::new(device));
             let layout = self
                 .layout
                 .get_or_insert_with(|| color_layout(device, false));
-            let colors = &mut self.colors[usize::from(scene.clay)];
-            let surface = |blend, solid| {
-                create_pipeline(
-                    device,
-                    samples,
-                    Some(layout),
-                    false,
-                    blend,
-                    solid,
-                    false,
-                    FragmentMode::for_scene(scene.clay),
-                )
-            };
+            let colors = self
+                .colors
+                .entry((color_format, samples, scene.clay))
+                .or_default();
             if opaque {
-                colors
-                    .opaque_pipe
-                    .get_or_insert_with(|| surface(false, true));
+                colors.opaque_pipe.get_or_insert_with(|| {
+                    create_pipeline(
+                        device,
+                        shaders,
+                        color_format,
+                        samples,
+                        Some(layout),
+                        false,
+                        false,
+                        true,
+                        false,
+                        FragmentMode::for_scene(scene.clay),
+                    )
+                });
             } else {
-                colors.pipeline.get_or_insert_with(|| surface(false, false));
+                colors.pipeline.get_or_insert_with(|| {
+                    create_pipeline(
+                        device,
+                        shaders,
+                        color_format,
+                        samples,
+                        Some(layout),
+                        false,
+                        false,
+                        false,
+                        false,
+                        FragmentMode::for_scene(scene.clay),
+                    )
+                });
             }
             if visible.iter().any(|(_, depth)| depth.is_some()) {
-                colors
-                    .blend_pipeline
-                    .get_or_insert_with(|| surface(true, false));
+                colors.blend_pipeline.get_or_insert_with(|| {
+                    create_pipeline(
+                        device,
+                        shaders,
+                        color_format,
+                        samples,
+                        Some(layout),
+                        false,
+                        true,
+                        false,
+                        false,
+                        FragmentMode::for_scene(scene.clay),
+                    )
+                });
                 // Stable ties preserve material order within a layer.
                 visible.sort_by(|(_, a), (_, b)| match (a, b) {
                     (Some(x), Some(y)) => y.total_cmp(x),
@@ -513,10 +712,14 @@ impl Viewports {
         // prevents later queue writes from overwriting earlier uniforms.
         let slot = self.next;
         self.next += 1;
-        let depth = sun.map(|_| {
-            &*self.depth_pipeline.get_or_insert_with(|| {
+        let has_depth = sun.is_some();
+        if has_depth {
+            let shaders = self.shaders.as_mut().expect("3D shaders initialized");
+            self.depth_pipeline.get_or_insert_with(|| {
                 create_pipeline(
                     device,
+                    shaders,
+                    COLOR,
                     1,
                     None,
                     true,
@@ -525,22 +728,25 @@ impl Viewports {
                     false,
                     FragmentMode::Color,
                 )
-            })
-        });
-        let need_frame = direct.is_none();
+            });
+        }
         let init_cap = grow_instance_capacity(self.scratch_instances.len(), max_instances);
         let needs_new = slot == self.targets.len()
             || self.targets[slot].size != size
-            || self.targets[slot].shadow_bind.is_some() != depth.is_some();
+            || self.targets[slot].shadow_bind.is_some() != has_depth;
         if needs_new {
             let init_pipeline = {
-                let colors = &self.colors[usize::from(scene.clay)];
+                let colors = self
+                    .colors
+                    .get(&(color_format, samples, scene.clay))
+                    .expect("3D color pipelines");
                 if opaque {
                     colors.opaque_pipe.as_ref().expect("opaque pipeline")
                 } else {
                     colors.pipeline.as_ref().expect("color pipeline")
                 }
             };
+            let depth = has_depth.then(|| self.depth_pipeline.as_ref().expect("shadow pipeline"));
             let new_target = Target::new(
                 ctx,
                 init_pipeline,
@@ -559,12 +765,23 @@ impl Viewports {
         } else if need_frame && self.targets[slot].frame.is_none() {
             self.targets[slot].ensure_frame(ctx, cache, slot)?;
         }
+        let shaders = self.shaders.as_mut().expect("3D shaders initialized");
         let layout = self.layout.as_ref().expect("color layout");
-        let colors = &mut self.colors[usize::from(scene.clay)];
+        let colors = self
+            .colors
+            .entry((color_format, samples, scene.clay))
+            .or_default();
         let target = &mut self.targets[slot];
         if !poses.is_empty() {
             let rig = colors.rig.get_or_insert_with(|| {
-                skin::Pipelines::new(device, samples, scene.clay, &mut self.rig_depth)
+                skin::Pipelines::new(
+                    device,
+                    shaders,
+                    color_format,
+                    samples,
+                    scene.clay,
+                    &mut self.rig_depth,
+                )
             });
             target.update_poses(ctx, rig, &poses)?;
         } else {
@@ -572,16 +789,13 @@ impl Viewports {
         }
         colors.optical.prepare(
             device,
+            shaders,
+            color_format,
             samples,
             layout,
             colors.rig.as_ref(),
             &self.scratch_color_batches,
         );
-        let pipeline = if opaque {
-            colors.opaque_pipe.as_ref().expect("opaque pipeline")
-        } else {
-            colors.pipeline.as_ref().expect("color pipeline")
-        };
         let bytes = bytemuck::cast_slice(&self.scratch_instances);
         if target.instances.size() < bytes.len() as u64 {
             target.instances = instance_buffer(
@@ -636,6 +850,11 @@ impl Viewports {
             }
         }
         let target = &self.targets[slot];
+        let colors = self
+            .colors
+            .get(&(color_format, samples, scene.clay))
+            .expect("3D color pipelines");
+        let depth = has_depth.then(|| self.depth_pipeline.as_ref().expect("shadow pipeline"));
         ctx.queue()
             .write_buffer(&target.camera, 0, bytemuck::cast_slice(&camera));
         if !bytes.is_empty() {
@@ -653,30 +872,7 @@ impl Viewports {
                 &self.scratch_shadow_batches,
             );
         }
-        let color_views = match direct {
-            Some(views) => views,
-            None => {
-                let frame = target.frame.as_ref().expect("offscreen viewport target");
-                ColorTargetViews {
-                    render_view: frame.render_view(),
-                    resolve_target: frame.resolve_target(),
-                    depth_stencil_view: frame.depth_stencil_view(),
-                    sample_count: frame.sample_count(),
-                }
-            }
-        };
-        encode_color_pass(
-            encoder,
-            target,
-            color_views,
-            pipeline,
-            colors,
-            &self.arena,
-            &self.mesh_slots,
-            &self.mat_slots,
-            &self.scratch_color_batches,
-        );
-        Ok(Some(slot))
+        Ok(Some((slot, opaque)))
     }
 }
 

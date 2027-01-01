@@ -2,8 +2,8 @@
 
 use super::{
     arena::{pack_vertices_into, Geometry, GeometryStorage},
-    pipeline::{color_layout, create_pipeline, FragmentMode},
-    skin, Viewports, VERTEX_BYTES,
+    pipeline::{color_layout, create_pipeline, FragmentMode, ShaderModules},
+    skin, Viewports, COLOR, VERTEX_BYTES,
 };
 use crate::{
     viewport_material::{GeometryKey, Material, MaterialKey, MaterialResources},
@@ -164,15 +164,20 @@ impl Viewports {
     ) -> Result<(), RenderError> {
         let device = ctx.device();
         let samples = ctx.capabilities().msaa_sample_count;
+        let shaders = self
+            .shaders
+            .get_or_insert_with(|| ShaderModules::new(device));
         let layout = self
             .layout
             .get_or_insert_with(|| color_layout(device, false));
-        let colors = &mut self.colors[usize::from(clay)];
+        let colors = self.colors.entry((COLOR, samples, clay)).or_default();
         let mat_layout = colors
             .pipeline
             .get_or_insert_with(|| {
                 create_pipeline(
                     device,
+                    shaders,
+                    COLOR,
                     samples,
                     Some(layout),
                     false,
@@ -187,6 +192,8 @@ impl Viewports {
             self.depth_pipeline.get_or_insert_with(|| {
                 create_pipeline(
                     device,
+                    shaders,
+                    COLOR,
                     1,
                     None,
                     true,
@@ -224,12 +231,15 @@ impl Viewports {
             let _ = self.ensure_geometry(ctx, mesh, rad_samples, supports_base_vertex, false)?;
         }
 
+        let shaders = self.shaders.as_mut().expect("preload shaders");
         let layout = self.layout.as_ref().expect("preload color layout");
-        let colors = &mut self.colors[usize::from(clay)];
+        let colors = self.colors.entry((COLOR, samples, clay)).or_default();
         if any_blend {
             colors.blend_pipeline.get_or_insert_with(|| {
                 create_pipeline(
                     device,
+                    shaders,
+                    COLOR,
                     samples,
                     Some(layout),
                     false,
@@ -242,7 +252,7 @@ impl Viewports {
         }
         if any_rig {
             colors.rig.get_or_insert_with(|| {
-                skin::Pipelines::new(device, samples, clay, &mut self.rig_depth)
+                skin::Pipelines::new(device, shaders, COLOR, samples, clay, &mut self.rig_depth)
             });
         }
         for (skin_idx, row) in optical_variants.iter().enumerate() {
@@ -250,6 +260,8 @@ impl Viewports {
                 if needed {
                     colors.optical.prepare_variant(
                         device,
+                        shaders,
+                        COLOR,
                         samples,
                         layout,
                         colors.rig.as_ref(),
