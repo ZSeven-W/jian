@@ -62,11 +62,19 @@ struct CachedTexture {
     used: bool,
 }
 
+struct PendingTextureUpload {
+    key: (usize, bool),
+    texture: wgpu::Texture,
+    source: Texture3d,
+    mipmapped: bool,
+}
+
 pub(crate) struct MaterialResources {
     white_view: wgpu::TextureView,
     flat_normal_view: wgpu::TextureView,
     samplers: HashMap<([Wrap3d; 2], bool), wgpu::Sampler>,
     textures: HashMap<(usize, bool), CachedTexture>,
+    pending_uploads: Vec<PendingTextureUpload>,
 }
 
 fn upload_1x1(ctx: &GpuContext, label: &str, rgba: [u8; 4]) -> wgpu::TextureView {
@@ -105,6 +113,7 @@ impl MaterialResources {
             flat_normal_view: upload_1x1(ctx, "jian-3d-default-normal", [128, 128, 255, 255]),
             samplers: HashMap::new(),
             textures: HashMap::new(),
+            pending_uploads: Vec::new(),
         }
     }
 
@@ -117,6 +126,66 @@ impl MaterialResources {
     pub fn end_frame(&mut self) {
         self.textures
             .retain(|_, tex| tex.used || tex.source.strong_count() > 0);
+    }
+
+    /// Upload queued textures after all bind groups have been created so
+    /// DX12 permanent sampler-index buffers never interleave with temporary
+    /// staging uploads inside the same host `UPLOAD` heap blocks.
+    pub fn flush(&mut self, queue: &wgpu::Queue) -> Result<(), RenderError> {
+        let pending = std::mem::take(&mut self.pending_uploads);
+        for item in pending {
+            if let Err(err) = write_texture_mipchain(queue, &item) {
+                self.textures.remove(&item.key);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    /// Flush queued textures in bounded staging batches (used by preload APIs)
+    /// so peak host `UPLOAD` working set stays small even for large 3D scenes.
+    pub fn flush_batched(&mut self, ctx: &GpuContext) -> Result<(), RenderError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.flush(ctx.queue())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            const MAX_BATCH_BYTES: u64 = 32 * 1024 * 1024;
+            let pending = std::mem::take(&mut self.pending_uploads);
+            if pending.is_empty() {
+                return Ok(());
+            }
+            let mut batch_bytes = 0u64;
+            for item in pending {
+                let [w, h] = item.source.size();
+                let mut bytes = u64::from(w) * u64::from(h) * 4;
+                if item.mipmapped {
+                    bytes = bytes.saturating_add(bytes / 3);
+                }
+                if batch_bytes > 0 && batch_bytes.saturating_add(bytes) > MAX_BATCH_BYTES {
+                    let sub = ctx.queue().submit(std::iter::empty());
+                    let _ = ctx.device().poll(wgpu::PollType::Wait {
+                        submission_index: Some(sub),
+                        timeout: None,
+                    });
+                    batch_bytes = 0;
+                }
+                if let Err(err) = write_texture_mipchain(ctx.queue(), &item) {
+                    self.textures.remove(&item.key);
+                    return Err(err);
+                }
+                batch_bytes = batch_bytes.saturating_add(bytes);
+            }
+            if batch_bytes > 0 {
+                let sub = ctx.queue().submit(std::iter::empty());
+                let _ = ctx.device().poll(wgpu::PollType::Wait {
+                    submission_index: Some(sub),
+                    timeout: None,
+                });
+            }
+            Ok(())
+        }
     }
 
     fn texture_view(
@@ -169,35 +238,17 @@ impl MaterialResources {
                     usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 });
-                let storage = tex.upload_pixels().map_err(RenderError::ImageDecode)?;
-                let mut data = std::borrow::Cow::Borrowed(storage.as_ref());
-                for level in 0..levels {
-                    let (w, h) = (width >> level, height >> level);
-                    let mut copy = texture.as_image_copy();
-                    copy.mip_level = level;
-                    ctx.queue().write_texture(
-                        copy,
-                        &data,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(w * 4),
-                            rows_per_image: Some(h),
-                        },
-                        wgpu::Extent3d {
-                            width: w,
-                            height: h,
-                            ..size
-                        },
-                    );
-                    if level + 1 < levels {
-                        data = std::borrow::Cow::Owned(half_rgba(&data, w, h));
-                    }
-                }
                 let view = texture.create_view(&Default::default());
                 entry.insert(CachedTexture {
                     source: tex.source_handle(),
                     view: view.clone(),
                     used: true,
+                });
+                self.pending_uploads.push(PendingTextureUpload {
+                    key,
+                    texture,
+                    source: tex.clone(),
+                    mipmapped,
                 });
                 Ok(view)
             }
@@ -240,6 +291,46 @@ pub(crate) struct Material {
     pub used: bool,
 }
 
+fn write_texture_mipchain(
+    queue: &wgpu::Queue,
+    item: &PendingTextureUpload,
+) -> Result<(), RenderError> {
+    let [width, height] = item.source.size();
+    let levels = if item.mipmapped {
+        width.min(height).ilog2() + 1
+    } else {
+        1
+    };
+    let storage = item
+        .source
+        .upload_pixels()
+        .map_err(RenderError::ImageDecode)?;
+    let mut data = std::borrow::Cow::Borrowed(storage.as_ref());
+    for level in 0..levels {
+        let (w, h) = (width >> level, height >> level);
+        let mut copy = item.texture.as_image_copy();
+        copy.mip_level = level;
+        queue.write_texture(
+            copy,
+            &data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        if level + 1 < levels {
+            data = std::borrow::Cow::Owned(half_rgba(&data, w, h));
+        }
+    }
+    Ok(())
+}
+
 // Box-filter the area covered by a repeated cutout. The mip chain is
 // generated once per cached mask, not once per object or animation frame.
 fn half_rgba(src: &[u8], w: u32, h: u32) -> Vec<u8> {
@@ -271,7 +362,7 @@ impl Material {
     }
     pub fn new(
         ctx: &GpuContext,
-        pipeline: &wgpu::RenderPipeline,
+        mat_layout: &wgpu::BindGroupLayout,
         resources: &mut MaterialResources,
         source: Option<&Texture3d>,
         normal: Option<&Texture3d>,
@@ -284,7 +375,7 @@ impl Material {
 
         let group = ctx.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("jian-3d-material"),
-            layout: &pipeline.get_bind_group_layout(1),
+            layout: mat_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,

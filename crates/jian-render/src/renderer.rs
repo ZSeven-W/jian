@@ -227,6 +227,38 @@ impl GpuRenderer {
         self.device_epoch = epoch;
     }
 
+    /// Pre-upload 3D meshes, their referenced textures/materials, and required
+    /// rendering pipelines into GPU caches ahead of rendering (e.g. on level
+    /// load) to eliminate mid-playback upload spikes on camera cuts or spawns.
+    ///
+    /// Uploads are flushed in bounded staging batches on native targets to keep
+    /// peak host `UPLOAD` working set small on DX12 and Vulkan. Cached entries
+    /// stay resident while the caller retains its `Mesh3d` / `Texture3d` handles.
+    pub fn preload_meshes_3d<'a>(
+        &mut self,
+        ctx: &GpuContext,
+        meshes: impl IntoIterator<Item = &'a jian_widgets::scene3d::Mesh3d>,
+    ) -> Result<(), RenderError> {
+        self.sync_epoch(ctx);
+        self.viewports.preload_meshes(ctx, meshes, false, false)
+    }
+
+    /// Pre-upload all 3D meshes, textures, materials, and pipelines referenced
+    /// by `scene` (matching `scene.clay` and `scene.shadow`) ahead of the first frame.
+    pub fn preload_scene_3d(
+        &mut self,
+        ctx: &GpuContext,
+        scene: &jian_widgets::scene3d::Scene3d,
+    ) -> Result<(), RenderError> {
+        self.sync_epoch(ctx);
+        self.viewports.preload_meshes(
+            ctx,
+            scene.objects.iter().map(|o| &o.mesh),
+            scene.clay,
+            scene.shadow.is_some(),
+        )
+    }
+
     /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.
     pub fn render_to_offscreen(
         &mut self,

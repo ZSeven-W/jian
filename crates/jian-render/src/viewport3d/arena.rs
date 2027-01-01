@@ -5,7 +5,7 @@
 //! slabs, and eliminates per-mesh buffer creation stalls when new assets stream in.
 
 use super::{encode::GeometryBinding, skin, VERTEX_BYTES};
-use jian_gpu::wgpu;
+use jian_gpu::{wgpu, GpuContext};
 use jian_widgets::scene3d::{Mesh3d, MeshSource, VertexWeights};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -168,6 +168,13 @@ impl GeometrySlab {
             pending_i: Vec::new(),
             pending_w: Vec::new(),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pending_bytes(&self) -> u64 {
+        (self.pending_v.len() as u64) * VERTEX_BYTES
+            + (self.pending_i.len() as u64) * 4
+            + (self.pending_w.len() as u64) * WEIGHT_BYTES
     }
 
     fn flush(&mut self, queue: &wgpu::Queue) {
@@ -341,6 +348,43 @@ impl GeometryArena {
     pub(super) fn flush(&mut self, queue: &wgpu::Queue) {
         for slab in self.slabs.iter_mut().flatten() {
             slab.flush(queue);
+        }
+    }
+
+    /// Flush queued slab uploads in bounded staging batches (used by preload APIs)
+    /// so peak host `UPLOAD` working set stays small on DX12/Vulkan.
+    pub(super) fn flush_batched(&mut self, ctx: &GpuContext) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.flush(ctx.queue());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            const MAX_BATCH_BYTES: u64 = 32 * 1024 * 1024;
+            let mut batch_bytes = 0u64;
+            for slab in self.slabs.iter_mut().flatten() {
+                let bytes = slab.pending_bytes();
+                if bytes == 0 {
+                    continue;
+                }
+                if batch_bytes > 0 && batch_bytes.saturating_add(bytes) > MAX_BATCH_BYTES {
+                    let sub = ctx.queue().submit(std::iter::empty());
+                    let _ = ctx.device().poll(wgpu::PollType::Wait {
+                        submission_index: Some(sub),
+                        timeout: None,
+                    });
+                    batch_bytes = 0;
+                }
+                slab.flush(ctx.queue());
+                batch_bytes = batch_bytes.saturating_add(bytes);
+            }
+            if batch_bytes > 0 {
+                let sub = ctx.queue().submit(std::iter::empty());
+                let _ = ctx.device().poll(wgpu::PollType::Wait {
+                    submission_index: Some(sub),
+                    timeout: None,
+                });
+            }
         }
     }
 

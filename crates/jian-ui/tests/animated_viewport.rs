@@ -431,3 +431,96 @@ fn direct_full_viewport_scene_matches_direct_capture_and_batches_opaque_instance
     assert_eq!(direct_ref, offscreen);
     Ok(())
 }
+
+#[test]
+fn preload_meshes_3d_matches_lazy_render_across_hidden_frames(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jian_gpu::{GpuContext, GpuContextOptions};
+    use jian_render::GpuRenderer;
+    use jian_ui::scene3d::{
+        Finish3d, Mat4, Mesh3d, Object3d, Scene3d, Texture3d, Vec3, VertexWeights,
+    };
+
+    let ctx = GpuContext::new_headless(GpuContextOptions::default())?;
+    let tex = Texture3d::from_rgba8(
+        2,
+        2,
+        vec![
+            240, 40, 40, 255, 40, 240, 40, 255, //
+            40, 40, 240, 255, 240, 240, 40, 255,
+        ],
+    )?;
+    let normal = Texture3d::from_rgba8(1, 1, vec![128, 128, 255, 255])?;
+    let textured = Mesh3d::cube().with_texture(tex)?.with_finish(Finish3d {
+        opacity: 1.0,
+        metallic: 0.0,
+        roughness: 0.6,
+        emission: 0.0,
+        normal_scale: 1.0,
+        normal_map: Some(normal),
+    })?;
+    let translucent = Mesh3d::cube().with_finish(Finish3d {
+        opacity: 0.5,
+        metallic: 0.0,
+        roughness: 0.5,
+        emission: 0.0,
+        normal_scale: 0.0,
+        normal_map: None,
+    })?;
+    let nv = Mesh3d::cube().positions().len();
+    let mut skinned = Mesh3d::cube().bind_skin(vec![VertexWeights::single(0); nv].into(), 1)?;
+    skinned.pose_skin(&[Mat4::from_translation(Vec3::new(0., 0.3, 0.))])?;
+
+    let empty_scene = Scene3d {
+        ambient: 1.,
+        objects: vec![Object3d::cuboid(
+            1,
+            Vec3::new(0., -1.5, 0.),
+            Vec3::new(6., 0.2, 6.),
+            Color::WHITE,
+        )],
+        ..Default::default()
+    };
+    let full_scene = Scene3d {
+        ambient: 0.85,
+        shadow: Some((Vec3::ZERO, 5.)),
+        objects: vec![
+            Object3d::new(
+                10,
+                textured.clone(),
+                Mat4::from_translation(Vec3::new(-1.3, 0., 0.)),
+                Color::WHITE,
+            ),
+            Object3d::new(
+                11,
+                skinned.clone(),
+                Mat4::from_translation(Vec3::new(0., 0., 0.)),
+                Color::rgb_u8(60, 200, 120),
+            ),
+            Object3d::new(
+                12,
+                translucent.clone(),
+                Mat4::from_translation(Vec3::new(1.3, 0., 0.3)),
+                Color::rgb_u8(80, 140, 255),
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let mut lazy = GpuRenderer::new(&ctx);
+    let expected = lazy
+        .render_viewport_rgba8(&ctx, &full_scene, 160, 120)?
+        .to_vec();
+
+    let mut preloaded = GpuRenderer::new(&ctx);
+    preloaded.preload_meshes_3d(&ctx, [&textured, &skinned, &translucent])?;
+    preloaded.preload_scene_3d(&ctx, &full_scene)?;
+    // Render an unrelated frame while the preloaded meshes stay hidden,
+    // verifying live asset retention keeps preloaded GPU resources resident.
+    let _hidden = preloaded.render_viewport_rgba8(&ctx, &empty_scene, 160, 120)?;
+    let actual = preloaded
+        .render_viewport_rgba8(&ctx, &full_scene, 160, 120)?
+        .to_vec();
+    assert_eq!(expected, actual);
+    Ok(())
+}

@@ -246,6 +246,34 @@ pub(super) struct OpticalPipelines {
 }
 
 impl OpticalPipelines {
+    pub(super) fn prepare_variant(
+        &mut self,
+        device: &wgpu::Device,
+        samples: u32,
+        layout: &wgpu::PipelineLayout,
+        rig: Option<&super::skin::Pipelines>,
+        skin: bool,
+        blend: bool,
+    ) {
+        self.variants[usize::from(skin)][usize::from(blend)].get_or_insert_with(|| {
+            let active = if skin {
+                &rig.expect("active rig").layout
+            } else {
+                layout
+            };
+            create_pipeline(
+                device,
+                samples,
+                Some(active),
+                false,
+                blend,
+                false,
+                skin,
+                FragmentMode::Optical,
+            )
+        });
+    }
+
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -255,24 +283,14 @@ impl OpticalPipelines {
         batches: &[super::ColorBatch],
     ) {
         for batch in batches.iter().filter(|batch| batch.optical) {
-            let skin = batch.pose.is_some();
-            self.variants[usize::from(skin)][usize::from(batch.blend)].get_or_insert_with(|| {
-                let active = if skin {
-                    &rig.expect("active rig").layout
-                } else {
-                    layout
-                };
-                create_pipeline(
-                    device,
-                    samples,
-                    Some(active),
-                    false,
-                    batch.blend,
-                    false,
-                    skin,
-                    FragmentMode::Optical,
-                )
-            });
+            self.prepare_variant(
+                device,
+                samples,
+                layout,
+                rig,
+                batch.pose.is_some(),
+                batch.blend,
+            );
         }
     }
 
