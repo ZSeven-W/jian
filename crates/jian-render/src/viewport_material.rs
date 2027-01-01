@@ -3,6 +3,7 @@
 use crate::RenderError;
 use jian_gpu::{wgpu, GpuContext};
 use jian_widgets::scene3d::{Mesh3d, Texture3d, Wrap3d};
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::Weak;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,10 +56,186 @@ impl MaterialKey {
     }
 }
 
+struct CachedTexture {
+    source: Weak<[u8]>,
+    view: wgpu::TextureView,
+    used: bool,
+}
+
+pub(crate) struct MaterialResources {
+    white_view: wgpu::TextureView,
+    flat_normal_view: wgpu::TextureView,
+    samplers: HashMap<([Wrap3d; 2], bool), wgpu::Sampler>,
+    textures: HashMap<(usize, bool), CachedTexture>,
+}
+
+fn upload_1x1(ctx: &GpuContext, label: &str, rgba: [u8; 4]) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width: 1,
+        height: 1,
+        depth_or_array_layers: 1,
+    };
+    let texture = ctx.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    ctx.queue().write_texture(
+        texture.as_image_copy(),
+        &rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
+}
+
+impl MaterialResources {
+    pub fn new(ctx: &GpuContext) -> Self {
+        Self {
+            white_view: upload_1x1(ctx, "jian-3d-default-white", [255; 4]),
+            flat_normal_view: upload_1x1(ctx, "jian-3d-default-normal", [128, 128, 255, 255]),
+            samplers: HashMap::new(),
+            textures: HashMap::new(),
+        }
+    }
+
+    pub fn begin_frame(&mut self) {
+        for tex in self.textures.values_mut() {
+            tex.used = false;
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.textures
+            .retain(|_, tex| tex.used || tex.source.strong_count() > 0);
+    }
+
+    fn texture_view(
+        &mut self,
+        ctx: &GpuContext,
+        source: Option<&Texture3d>,
+        is_normal: bool,
+    ) -> Result<wgpu::TextureView, RenderError> {
+        let Some(tex) = source else {
+            return Ok(if is_normal {
+                self.flat_normal_view.clone()
+            } else {
+                self.white_view.clone()
+            });
+        };
+        let [width, height] = tex.size();
+        let mipmapped =
+            tex.cutoff > 0. && !tex.nearest && width.is_power_of_two() && height.is_power_of_two();
+        let key = (tex.allocation_id(), mipmapped);
+        match self.textures.entry(key) {
+            Entry::Occupied(mut entry) => {
+                let cached = entry.get_mut();
+                cached.used = true;
+                Ok(cached.view.clone())
+            }
+            Entry::Vacant(entry) => {
+                let device = ctx.device();
+                if width.max(height) > device.limits().max_texture_dimension_2d {
+                    return Err(RenderError::ImageDecode(
+                        "3D texture exceeds device limit".into(),
+                    ));
+                }
+                let size = wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                };
+                let levels = if mipmapped {
+                    width.min(height).ilog2() + 1
+                } else {
+                    1
+                };
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("jian-3d-albedo"),
+                    size,
+                    mip_level_count: levels,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let storage = tex.upload_pixels().map_err(RenderError::ImageDecode)?;
+                let mut data = std::borrow::Cow::Borrowed(storage.as_ref());
+                for level in 0..levels {
+                    let (w, h) = (width >> level, height >> level);
+                    let mut copy = texture.as_image_copy();
+                    copy.mip_level = level;
+                    ctx.queue().write_texture(
+                        copy,
+                        &data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(w * 4),
+                            rows_per_image: Some(h),
+                        },
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            ..size
+                        },
+                    );
+                    if level + 1 < levels {
+                        data = std::borrow::Cow::Owned(half_rgba(&data, w, h));
+                    }
+                }
+                let view = texture.create_view(&Default::default());
+                entry.insert(CachedTexture {
+                    source: tex.source_handle(),
+                    view: view.clone(),
+                    used: true,
+                });
+                Ok(view)
+            }
+        }
+    }
+
+    fn sampler(
+        &mut self,
+        device: &wgpu::Device,
+        wrap: [Wrap3d; 2],
+        nearest: bool,
+    ) -> &wgpu::Sampler {
+        self.samplers.entry((wrap, nearest)).or_insert_with(|| {
+            let modes = wrap.map(|mode| match mode {
+                Wrap3d::Clamp => wgpu::AddressMode::ClampToEdge,
+                Wrap3d::Repeat => wgpu::AddressMode::Repeat,
+                Wrap3d::Mirror => wgpu::AddressMode::MirrorRepeat,
+            });
+            let filter = if nearest {
+                wgpu::FilterMode::Nearest
+            } else {
+                wgpu::FilterMode::Linear
+            };
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: modes[0],
+                address_mode_v: modes[1],
+                mag_filter: filter,
+                min_filter: filter,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            })
+        })
+    }
+}
+
 pub(crate) struct Material {
     source: Option<Weak<[u8]>>,
     normal: Option<Weak<[u8]>>,
-    streamed: bool,
     pub group: wgpu::BindGroup,
     pub used: bool,
 }
@@ -85,7 +262,7 @@ fn half_rgba(src: &[u8], w: u32, h: u32) -> Vec<u8> {
 
 impl Material {
     pub fn still_referenced(&self) -> bool {
-        self.streamed
+        (self.source.is_some() || self.normal.is_some())
             && self
                 .source
                 .iter()
@@ -95,95 +272,17 @@ impl Material {
     pub fn new(
         ctx: &GpuContext,
         pipeline: &wgpu::RenderPipeline,
+        resources: &mut MaterialResources,
         source: Option<&Texture3d>,
         normal: Option<&Texture3d>,
     ) -> Result<Self, RenderError> {
-        let device = ctx.device();
-        let upload = |source: Option<&Texture3d>,
-                      fallback: &[u8]|
-         -> Result<wgpu::TextureView, RenderError> {
-            let [width, height] = source.map_or([1, 1], Texture3d::size);
-            if width.max(height) > device.limits().max_texture_dimension_2d {
-                return Err(RenderError::ImageDecode(
-                    "3D texture exceeds device limit".into(),
-                ));
-            }
-            let size = wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            };
-            let levels = if source.is_some_and(|t| t.cutoff > 0. && !t.nearest)
-                && width.is_power_of_two()
-                && height.is_power_of_two()
-            {
-                width.min(height).ilog2() + 1
-            } else {
-                1
-            };
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("jian-3d-albedo"),
-                size,
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let storage = source
-                .map(Texture3d::upload_pixels)
-                .transpose()
-                .map_err(RenderError::ImageDecode)?;
-            let mut data = std::borrow::Cow::Borrowed(storage.as_deref().unwrap_or(fallback));
-            for level in 0..levels {
-                let (w, h) = (width >> level, height >> level);
-                let mut copy = texture.as_image_copy();
-                copy.mip_level = level;
-                ctx.queue().write_texture(
-                    copy,
-                    &data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(w * 4),
-                        rows_per_image: Some(h),
-                    },
-                    wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        ..size
-                    },
-                );
-                if level + 1 < levels {
-                    data = std::borrow::Cow::Owned(half_rgba(&data, w, h));
-                }
-            }
-            Ok(texture.create_view(&Default::default()))
-        };
-        let view = upload(source, &[255; 4])?;
-        let normal_view = upload(normal, &[128, 128, 255, 255])?;
-        let modes = source
-            .map_or([Wrap3d::Clamp; 2], |t| t.wrap)
-            .map(|mode| match mode {
-                Wrap3d::Clamp => wgpu::AddressMode::ClampToEdge,
-                Wrap3d::Repeat => wgpu::AddressMode::Repeat,
-                Wrap3d::Mirror => wgpu::AddressMode::MirrorRepeat,
-            });
-        let filter = if source.is_some_and(|t| t.nearest) {
-            wgpu::FilterMode::Nearest
-        } else {
-            wgpu::FilterMode::Linear
-        };
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: modes[0],
-            address_mode_v: modes[1],
-            mag_filter: filter,
-            min_filter: filter,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let view = resources.texture_view(ctx, source, false)?;
+        let normal_view = resources.texture_view(ctx, normal, true)?;
+        let wrap = source.map_or([Wrap3d::Clamp; 2], |t| t.wrap);
+        let nearest = source.is_some_and(|t| t.nearest);
+        let sampler = resources.sampler(ctx.device(), wrap, nearest);
 
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = ctx.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("jian-3d-material"),
             layout: &pipeline.get_bind_group_layout(1),
             entries: &[
@@ -193,7 +292,7 @@ impl Material {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -204,8 +303,6 @@ impl Material {
         Ok(Self {
             source: source.map(Texture3d::source_handle),
             normal: normal.map(Texture3d::source_handle),
-            streamed: source.is_some_and(Texture3d::is_streamed)
-                || normal.is_some_and(Texture3d::is_streamed),
             group,
             used: true,
         })
