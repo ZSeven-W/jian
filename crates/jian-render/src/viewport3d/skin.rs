@@ -1,7 +1,7 @@
 //! Per-geometry skin attributes and a shared dynamic-offset joint uniform buffer.
 //! Poses may differ between instances of the same mesh and between viewports in one submit.
-use super::pipeline::{shadow_layout, FragmentMode};
-use super::{color_layout, create_pipeline, Target};
+use super::pipeline::{shadow_layout, FragmentMode, ShaderModules};
+use super::{color_layout, create_pipeline, Target, COLOR};
 use crate::RenderError;
 use jian_gpu::{
     wgpu::{self, util::DeviceExt},
@@ -33,57 +33,80 @@ pub(super) fn attributes(device: &wgpu::Device, weights: &[VertexWeights]) -> wg
 
 pub(super) struct Pipelines {
     pub(super) layout: wgpu::PipelineLayout,
-    pub(super) solid: wgpu::RenderPipeline,
-    pub(super) blend: wgpu::RenderPipeline,
+    pub(super) view_bgl: wgpu::BindGroupLayout,
     pub(super) shadow: wgpu::RenderPipeline,
+    variants: [[[Option<wgpu::RenderPipeline>; 2]; 2]; 2],
 }
 impl Pipelines {
     pub(super) fn new(
         device: &wgpu::Device,
-        samples: u32,
-        clay: bool,
+        shaders: &mut ShaderModules,
         depth: &mut Option<wgpu::RenderPipeline>,
     ) -> Self {
-        let layout = color_layout(device, true);
-        let mode = FragmentMode::for_scene(clay);
+        let bundle = color_layout(device, true);
         Self {
-            solid: create_pipeline(
-                device,
-                samples,
-                Some(&layout),
-                false,
-                false,
-                false,
-                true,
-                mode,
-            ),
-            blend: create_pipeline(
-                device,
-                samples,
-                Some(&layout),
-                false,
-                true,
-                false,
-                true,
-                mode,
-            ),
             shadow: depth
                 .get_or_insert_with(|| {
                     let s_layout = shadow_layout(device, true);
                     create_pipeline(
                         device,
+                        shaders,
+                        COLOR,
                         1,
                         Some(&s_layout),
                         true,
                         false,
                         false,
                         true,
+                        false,
                         FragmentMode::Color,
                     )
                 })
                 .clone(),
-            layout,
+            layout: bundle.pipeline_layout,
+            view_bgl: bundle.view_bgl,
+            variants: Default::default(),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_variant(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
+        samples: u32,
+        clay: bool,
+        lite: bool,
+        blend: bool,
+        cutout: bool,
+    ) {
+        let use_lite = lite && !clay;
+        let cutout_key = usize::from(blend || cutout);
+        self.variants[usize::from(use_lite)][usize::from(blend)][cutout_key].get_or_insert_with(
+            || {
+                create_pipeline(
+                    device,
+                    shaders,
+                    color_format,
+                    samples,
+                    Some(&self.layout),
+                    false,
+                    blend,
+                    !blend && !cutout,
+                    true,
+                    use_lite,
+                    FragmentMode::for_scene(clay),
+                )
+            },
+        );
+    }
+
+    pub(super) fn get(&self, lite: bool, blend: bool, cutout: bool) -> &wgpu::RenderPipeline {
+        let cutout_key = usize::from(blend || cutout);
+        self.variants[usize::from(lite)][usize::from(blend)][cutout_key]
+            .as_ref()
+            .expect("skinned 3D color pipeline prepared")
     }
 }
 
@@ -106,6 +129,10 @@ impl PosePool {
         self.offsets.clear();
     }
 
+    pub(super) fn invalidate_gpu(&mut self) {
+        self.gpu = None;
+    }
+
     pub(super) fn color_bind(&self) -> &wgpu::BindGroup {
         &self.gpu.as_ref().expect("active pose pool").color
     }
@@ -124,6 +151,7 @@ fn create_pose_gpu(
     camera_buf: &wgpu::Buffer,
     shadow_view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    inst_view: &wgpu::TextureView,
     pipes: &Pipelines,
     capacity: u64,
 ) -> PoseGpu {
@@ -152,7 +180,7 @@ fn create_pose_gpu(
     });
     let color = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("jian-skinned-color"),
-        layout: &pipes.solid.get_bind_group_layout(0),
+        layout: &pipes.view_bgl,
         entries: &[
             camera,
             wgpu::BindGroupEntry {
@@ -164,6 +192,10 @@ fn create_pose_gpu(
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
             bones,
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(inst_view),
+            },
         ],
     });
     PoseGpu {
@@ -219,6 +251,7 @@ impl Target {
                 &self.camera,
                 &self.shadow_view,
                 &self.sampler,
+                &self.inst_view,
                 pipelines,
                 capacity,
             ));

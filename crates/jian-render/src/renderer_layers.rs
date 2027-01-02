@@ -396,7 +396,7 @@ impl GpuRenderer {
 
         let parent_needs_clear = match layer_stack.last() {
             Some(p) => p.needs_clear,
-            None => self.pending_root_clear.is_some(),
+            None => self.pending_root_clear.is_some() || self.leading_3d.is_some(),
         };
         if parent_needs_clear || parent_dirty.overlaps(dst_rect) {
             self.flush_current(
@@ -410,6 +410,7 @@ impl GpuRenderer {
                 root_viewport,
                 format,
                 sample_count,
+                false,
             )?;
             parent_dirty.clear();
         }
@@ -501,6 +502,7 @@ impl GpuRenderer {
         root_viewport: (u32, u32),
         format: wgpu::TextureFormat,
         sample_count: u32,
+        discard_transient: bool,
     ) -> Result<(), RenderError> {
         let is_root = layer_stack.is_empty();
         // Take root scratch_batch & backdrop_snapshot before flushing root so scratch
@@ -558,6 +560,8 @@ impl GpuRenderer {
                     format,
                     sample_count,
                     sb_clear,
+                    true,
+                    None,
                     &mut fc,
                 )?;
             }
@@ -574,6 +578,11 @@ impl GpuRenderer {
                 (clear, (layer.bbox.2, layer.bbox.3))
             }
             None => (self.pending_root_clear.take(), root_viewport),
+        };
+        let leading_3d = if is_root {
+            self.leading_3d.take()
+        } else {
+            None
         };
         let pipelines = self
             .pipelines
@@ -609,8 +618,13 @@ impl GpuRenderer {
             format,
             sample_count,
             clear_color_if_first,
+            discard_transient,
+            leading_3d.as_ref().map(|d3d| (&self.viewports, d3d)),
             &mut fc,
         );
+        if let Some(d3d) = leading_3d {
+            self.viewports.recycle_prepared(d3d);
+        }
 
         if let Some(mut sb) = scratch {
             self.release_pending_blits(&mut sb.pending);
