@@ -9,6 +9,16 @@ struct Camera {
     sun: mat4x4<f32>,
     fog: vec4<f32>,
     fog_end: vec4<f32>, // end distance, softbox, normal bias in world units, orthographic
+    env_cfg: vec4<f32>, // x=light_count, y=exposure, z=tonemap(0=legacy,1=aces), w=ibl_intensity
+    sky_top: vec4<f32>, // rgb=zenith, w=sun_size
+    sky_horizon: vec4<f32>, // rgb=horizon, w=sky_enabled
+    sky_ground: vec4<f32>, // rgb=ground, w=time
+    sky_sun: vec4<f32>, // rgb=sun_color, w=0
+    inv_vp: mat4x4<f32>,
+    lights_pos: array<vec4<f32>, 8>, // xyz=position, w=radius
+    lights_col: array<vec4<f32>, 8>, // rgb=color, w=intensity
+    lights_dir: array<vec4<f32>, 8>, // xyz=spot_dir, w=outer_cos (<= -1.5 => point)
+    lights_ext: array<vec4<f32>, 8>, // x=inner_cos
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 

@@ -5,20 +5,55 @@ use std::num::NonZeroU64;
 /// Cached WGSL shader modules compiled once per device so creating format/mode
 /// pipeline variants avoids re-parsing the same WGSL source repeatedly.
 pub(super) struct ShaderModules {
+    vert: Option<wgpu::ShaderModule>,
     main: Option<wgpu::ShaderModule>,
     lite: Option<wgpu::ShaderModule>,
     clay: Option<wgpu::ShaderModule>,
     optical: Option<wgpu::ShaderModule>,
+    shadow: Option<wgpu::ShaderModule>,
+    skybox: Option<wgpu::ShaderModule>,
 }
 
 impl ShaderModules {
     pub(super) fn new(_device: &wgpu::Device) -> Self {
         Self {
+            vert: None,
             main: None,
             lite: None,
             clay: None,
             optical: None,
+            shadow: None,
+            skybox: None,
         }
+    }
+
+    fn ensure_vert(&mut self, device: &wgpu::Device) {
+        self.vert.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("jian-3d-vert"),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("../shaders/viewport3d_vert.wgsl").into(),
+                ),
+            })
+        });
+    }
+
+    fn ensure_shadow(&mut self, device: &wgpu::Device) {
+        self.shadow.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("jian-3d-shadow"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/shadow3d.wgsl").into()),
+            })
+        });
+    }
+
+    fn ensure_skybox(&mut self, device: &wgpu::Device) {
+        self.skybox.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("jian-3d-skybox"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/skybox3d.wgsl").into()),
+            })
+        });
     }
 
     fn ensure_main(&mut self, device: &wgpu::Device) {
@@ -262,20 +297,24 @@ pub(super) fn create_pipeline(
     };
     let frag_entry = if lite { "fs_lite" } else { "fs_main" };
     let use_lite = !depth && lite;
-    if use_lite {
+    if depth {
+        shaders.ensure_shadow(device);
+    } else if use_lite {
         shaders.ensure_lite(device);
     } else {
-        shaders.ensure_main(device);
-        if !depth {
-            shaders.ensure_fragment(device, mode);
-        }
+        shaders.ensure_vert(device);
+        shaders.ensure_fragment(device, mode);
     }
-    let vertex_module = if use_lite {
+    let vertex_module = if depth {
+        shaders.shadow.as_ref().expect("shadow shader")
+    } else if use_lite {
         shaders.lite.as_ref().expect("lite shader")
     } else {
-        shaders.main.as_ref().expect("main shader")
+        shaders.vert.as_ref().expect("vert shader")
     };
-    let fragment_module = if use_lite {
+    let fragment_module = if depth {
+        shaders.shadow.as_ref().expect("shadow shader")
+    } else if use_lite {
         shaders.lite.as_ref().expect("lite shader")
     } else {
         match mode {
@@ -334,10 +373,67 @@ pub(super) fn create_pipeline(
 pub(super) struct SurfacePipelines {
     pub(super) optical: OpticalPipelines,
     pub(super) rig: Option<super::skin::Pipelines>,
+    skybox: Option<wgpu::RenderPipeline>,
     variants: [[[Option<wgpu::RenderPipeline>; 2]; 2]; 2],
 }
 
 impl SurfacePipelines {
+    pub(super) fn prepare_skybox(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
+        samples: u32,
+        view_bgl: &wgpu::BindGroupLayout,
+    ) {
+        self.skybox.get_or_insert_with(|| {
+            shaders.ensure_skybox(device);
+            let module = shaders.skybox.as_ref().expect("skybox shader");
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("jian-3d-skybox-layout"),
+                bind_group_layouts: &[Some(view_bgl)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("jian-3d-skybox-pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_sky"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_sky"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+    }
+
+    pub(super) fn skybox(&self) -> Option<&wgpu::RenderPipeline> {
+        self.skybox.as_ref()
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_variant(
         &mut self,

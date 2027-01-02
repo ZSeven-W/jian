@@ -7,7 +7,7 @@ use std::sync::Weak;
 use jian_gpu::{wgpu, GpuContext, OffscreenTarget};
 #[cfg(test)]
 use jian_widgets::scene3d::Mesh3d;
-use jian_widgets::scene3d::{Mat4, Scene3d, SurfaceOptics, Vec3};
+use jian_widgets::scene3d::{Mat4, Scene3d, SurfaceOptics, Tonemap3d, Vec3};
 
 use crate::{
     types::{CornerRadii, ImageColorAdjustments, ImageFitMode, ImageQuadPrimitive, RectF},
@@ -51,6 +51,7 @@ pub(crate) struct PreparedDirect3d {
     color_format: wgpu::TextureFormat,
     sample_count: u32,
     clay: bool,
+    draw_sky: bool,
     batches: Vec<ColorBatch>,
 }
 
@@ -286,6 +287,7 @@ impl Viewports {
             color_format,
             sample_count,
             clay: scene.clay,
+            draw_sky: scene.sky.is_some(),
             batches,
         }))
     }
@@ -310,6 +312,7 @@ impl Viewports {
             &self.mesh_slots,
             &self.mat_slots,
             &prepared.batches,
+            prepared.draw_sky,
         );
     }
 
@@ -378,6 +381,7 @@ impl Viewports {
             &self.mesh_slots,
             &self.mat_slots,
             &self.scratch_color_batches,
+            scene.sky.is_some(),
         );
         Ok(Some(slot))
     }
@@ -395,7 +399,7 @@ impl Viewports {
         samples: u32,
         need_frame: bool,
     ) -> Result<Option<usize>, RenderError> {
-        if scene.objects.is_empty()
+        if (scene.objects.is_empty() && scene.sky.is_none())
             || !(rect.w > 0. && rect.h > 0.)
             || !rect.to_array().iter().all(|x| x.is_finite())
         {
@@ -562,7 +566,7 @@ impl Viewports {
                 }
             }
         }
-        if !any_visible {
+        if !any_visible && scene.sky.is_none() {
             return Ok(None);
         }
 
@@ -718,11 +722,16 @@ impl Viewports {
             self.targets[slot].ensure_inst_capacity(device, view_bgl, color_instance_count)?;
         }
         let shaders = self.shaders.as_mut().expect("3D shaders initialized");
-        let layout = &self.layout.as_ref().expect("color layout").pipeline_layout;
+        let layout_bundle = self.layout.as_ref().expect("color layout");
+        let layout = &layout_bundle.pipeline_layout;
+        let view_bgl = &layout_bundle.view_bgl;
         let colors = self
             .colors
             .entry((color_format, samples, scene.clay))
             .or_default();
+        if scene.sky.is_some() {
+            colors.prepare_skybox(device, shaders, color_format, samples, view_bgl);
+        }
         let target = &mut self.targets[slot];
         if !poses.is_empty() {
             let rig = colors
@@ -783,31 +792,126 @@ impl Viewports {
             .fog
             .filter(|(_, s, e)| s.is_finite() && e.is_finite() && e > s)
             .unwrap_or((jian_widgets::Color::BLACK, 0., 0.));
-        let camera = [
-            x,
-            y,
-            z,
-            t,
-            light.to_array(),
-            scene
-                .camera
-                .eye
-                .extend(if sun.is_some() { 1. } else { 0. })
-                .to_array(),
-            s0,
-            s1,
-            s2,
-            s3,
-            [fog.r, fog.g, fog.b, start],
-            [
-                end,
-                if scene.softbox { 1. } else { 0. },
-                scene.shadow.map_or(0., |(_, radius)| {
-                    0.66 * radius / device.limits().max_texture_dimension_2d.min(2048) as f32
-                }),
-                if orthographic { 1. } else { 0. },
-            ],
+        let mut camera = [[0.0_f32; 4]; 53];
+        camera[0] = x;
+        camera[1] = y;
+        camera[2] = z;
+        camera[3] = t;
+        camera[4] = light.to_array();
+        camera[5] = scene
+            .camera
+            .eye
+            .extend(if sun.is_some() { 1. } else { 0. })
+            .to_array();
+        camera[6] = s0;
+        camera[7] = s1;
+        camera[8] = s2;
+        camera[9] = s3;
+        camera[10] = [fog.r, fog.g, fog.b, start];
+        camera[11] = [
+            end,
+            if scene.softbox { 1. } else { 0. },
+            scene.shadow.map_or(0., |(_, radius)| {
+                0.66 * radius / device.limits().max_texture_dimension_2d.min(2048) as f32
+            }),
+            if orthographic { 1. } else { 0. },
         ];
+        let mut light_count = 0usize;
+        for pl in &scene.point_lights {
+            if light_count >= 8 {
+                break;
+            }
+            if !pl.position.is_finite()
+                || !pl.radius.is_finite()
+                || pl.radius <= 0.
+                || !pl.intensity.is_finite()
+                || pl.intensity <= 0.
+            {
+                continue;
+            }
+            let (dir, outer, inner) = match pl.direction {
+                Some(d) if d.is_finite() && d.length_squared() > 1e-8 && pl.outer_cos > -1.5 => {
+                    let nd = d.normalize();
+                    (
+                        [nd.x, nd.y, nd.z],
+                        pl.outer_cos.clamp(-1.0, 0.999),
+                        pl.inner_cos.clamp(-1.0, 1.0),
+                    )
+                }
+                _ => ([0., -1., 0.], -2.0, -2.0),
+            };
+            camera[21 + light_count] = [pl.position.x, pl.position.y, pl.position.z, pl.radius];
+            camera[29 + light_count] = [
+                pl.color.r.max(0.0).powf(2.2),
+                pl.color.g.max(0.0).powf(2.2),
+                pl.color.b.max(0.0).powf(2.2),
+                pl.intensity,
+            ];
+            camera[37 + light_count] = [dir[0], dir[1], dir[2], outer];
+            camera[45 + light_count] = [inner, 0., 0., 0.];
+            light_count += 1;
+        }
+        let ibl_intensity = scene
+            .sky
+            .map(|s| s.ibl_intensity.clamp(0.0, 8.0))
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let exposure = if scene.exposure.is_finite() && scene.exposure > 0. {
+            scene.exposure
+        } else {
+            1.0
+        };
+        let tonemap = match scene.tonemap {
+            Tonemap3d::Legacy => 0.0,
+            Tonemap3d::Aces => 1.0,
+        };
+        camera[12] = [light_count as f32, exposure, tonemap, ibl_intensity];
+        if let Some(sky) = scene.sky {
+            camera[13] = [
+                sky.top.r.max(0.0).powf(2.2),
+                sky.top.g.max(0.0).powf(2.2),
+                sky.top.b.max(0.0).powf(2.2),
+                sky.sun_size.clamp(0.0, 0.5),
+            ];
+            camera[14] = [
+                sky.horizon.r.max(0.0).powf(2.2),
+                sky.horizon.g.max(0.0).powf(2.2),
+                sky.horizon.b.max(0.0).powf(2.2),
+                1.0,
+            ];
+            camera[15] = [
+                sky.ground.r.max(0.0).powf(2.2),
+                sky.ground.g.max(0.0).powf(2.2),
+                sky.ground.b.max(0.0).powf(2.2),
+                if scene.time.is_finite() {
+                    scene.time
+                } else {
+                    0.0
+                },
+            ];
+            camera[16] = [
+                sky.sun_color.r.max(0.0).powf(2.2),
+                sky.sun_color.g.max(0.0).powf(2.2),
+                sky.sun_color.b.max(0.0).powf(2.2),
+                0.0,
+            ];
+        } else {
+            camera[15][3] = if scene.time.is_finite() {
+                scene.time
+            } else {
+                0.0
+            };
+        }
+        let inv_vp = vp.inverse();
+        let [iv0, iv1, iv2, iv3] = if inv_vp.is_finite() {
+            inv_vp.to_cols_array_2d()
+        } else {
+            Mat4::IDENTITY.to_cols_array_2d()
+        };
+        camera[17] = iv0;
+        camera[18] = iv1;
+        camera[19] = iv2;
+        camera[20] = iv3;
         // Flush queued geometry slab and texture uploads after all bind groups
         // (materials, target, pose pool) are created so DX12 permanent sampler
         // index buffers never interleave with temporary staging heap blocks.

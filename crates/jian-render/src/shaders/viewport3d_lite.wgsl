@@ -10,8 +10,44 @@ struct Camera {
     sun: mat4x4<f32>,
     fog: vec4<f32>,
     fog_end: vec4<f32>, // end distance, softbox, normal bias in world units, orthographic
+    env_cfg: vec4<f32>, // x=light_count, y=exposure, z=tonemap(0=legacy,1=aces), w=ibl_intensity
+    sky_top: vec4<f32>, // rgb=zenith, w=sun_size
+    sky_horizon: vec4<f32>, // rgb=horizon, w=sky_enabled
+    sky_ground: vec4<f32>, // rgb=ground, w=time
+    sky_sun: vec4<f32>, // rgb=sun_color, w=0
+    inv_vp: mat4x4<f32>,
+    lights_pos: array<vec4<f32>, 8>, // xyz=position, w=radius
+    lights_col: array<vec4<f32>, 8>, // rgb=color, w=intensity
+    lights_dir: array<vec4<f32>, 8>, // xyz=spot_dir, w=outer_cos (<= -1.5 => point)
+    lights_ext: array<vec4<f32>, 8>, // x=inner_cos
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
+
+fn eval_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>, f0: vec3<f32>, m: f32, rough: f32) -> vec3<f32> {
+    let n_lights = u32(clamp(camera.env_cfg.x, 0.0, 8.0));
+    var acc = vec3<f32>(0.0);
+    let shin = mix(64.0, 4.0, rough);
+    for (var i = 0u; i < 8u; i += 1u) {
+        if (i >= n_lights) { break; }
+        let lp = camera.lights_pos[i];
+        let to_l = lp.xyz - world;
+        let d2 = dot(to_l, to_l);
+        let r2 = d2 / max(lp.w * lp.w, 1e-4);
+        if (r2 >= 1.0) { continue; }
+        let w = 1.0 - r2 * r2;
+        var att = (w * w) / (d2 + 1.0);
+        let l = to_l * inverseSqrt(max(d2, 1e-8));
+        let sp = camera.lights_dir[i];
+        if (sp.w > -1.5) {
+            att *= smoothstep(sp.w, max(camera.lights_ext[i].x, sp.w + 0.001), dot(-l, sp.xyz));
+        }
+        let ndl = max(0.0, dot(n, l));
+        let lc = camera.lights_col[i];
+        let spec = pow(max(dot(n, normalize(v + l)), 0.0), shin) * (1.0 - rough * 0.7);
+        acc += (base * (1.0 - m) * 0.84 + f0 * spec * 1.4) * (lc.rgb * (lc.w * att * ndl));
+    }
+    return acc;
+}
 
 @group(1) @binding(0) var albedo: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
@@ -208,6 +244,17 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
     var rgb = surface * texel.rgb * light * occlusion;
+    if (finish.x < 0.0 && (camera.env_cfg.x > 0.0 || camera.env_cfg.z > 0.5)) {
+        var c = rgb;
+        if (camera.env_cfg.x > 0.0) {
+            c += eval_lights(world, normal, toward, surface * texel.rgb, vec3<f32>(0.18), 0.0, 0.5) * occlusion;
+        }
+        if (camera.env_cfg.z > 0.5) {
+            let e = pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2)) * max(camera.env_cfg.y, 0.01);
+            c = pow(clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        }
+        rgb = c;
+    }
     if (finish.x >= 0.0) {
         let m = finish.x;
         let rough = clamp(finish.y,0.12,1.0);
@@ -228,13 +275,23 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
         let spec = D*f*0.25/max((nv*(1.0-k)+k)*(diffuse*(1.0-k)+k),0.0001);
         let refl = reflect(-V,normal);
         let skylight = smoothstep(-0.48,0.72,refl.y);
-        let sky = mix(vec3<f32>(0.20,0.16,0.16),vec3<f32>(1.36,1.54,1.87),skylight);
+        var sky = mix(vec3<f32>(0.20,0.16,0.16),vec3<f32>(1.36,1.54,1.87),skylight);
         let strip = exp(-pow(abs(refl.y-0.36)/(0.065+rough*0.22),2.0));
         let rim = pow(1.0-nv,4.0);
-        let env = (sky+vec3<f32>(2.65*strip*(1.0-rough)))*(f0+(1.0-f0)*rim)*(1.0-rough*0.72);
-        let indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
+        var env = (sky+vec3<f32>(2.65*strip*(1.0-rough)))*(f0+(1.0-f0)*rim)*(1.0-rough*0.72);
+        var indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
+        if (camera.env_cfg.w > 0.0) {
+            let ibl = camera.env_cfg.w;
+            sky = select(mix(camera.sky_horizon.rgb, camera.sky_ground.rgb, -refl.y), mix(camera.sky_horizon.rgb, camera.sky_top.rgb, refl.y), refl.y >= 0.0) * ibl;
+            let sun_r = pow(max(dot(refl, L), 0.0), mix(96.0, 4.0, rough)) * (1.0 - rough * 0.75);
+            env = (sky + camera.sky_sun.rgb * sun_r * ibl * 1.8) * (f0 + (1.0 - f0) * rim) * (1.0 - rough * 0.62);
+            indirect = select(mix(camera.sky_horizon.rgb, camera.sky_ground.rgb, -normal.y), mix(camera.sky_horizon.rgb, camera.sky_top.rgb, normal.y), normal.y >= 0.0) * camera.light.w * ibl;
+        }
         let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
-        let lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
+        var lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
+        if (camera.env_cfg.x > 0.0) {
+            lit += eval_lights(world, normal, V, base, f0, m, rough);
+        }
         var energy = lit*pow(occlusion,1.8)+base*finish.z*2.6;
         if (camera.fog_end.y > 0.5) {
             let ndl = dot(normal,L);
@@ -329,7 +386,11 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
                 + sheenTint*glossLevel*(ribbon*1.58 + 0.48*rimCard);
             energy = mix(energy,cloth*select(0.765,1.,faceOut)*ao + base*finish.z, satinWeight);
         }
-        let film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
+        var film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
+        if (camera.env_cfg.z > 0.5) {
+            let e = energy * max(camera.env_cfg.y, 0.01);
+            film = clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));
     }
     if (camera.fog_end.y > 0.5 && fabric.z <= 0.0) {
