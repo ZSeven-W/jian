@@ -686,3 +686,129 @@ fn inst_data_table_growth_and_mixed_shader_variants_render_cleanly() {
         "clay pass must render visible pixels"
     );
 }
+
+#[test]
+fn dynamic_lights_skybox_ibl_and_aces_tonemap_render() {
+    use crate::{Color4, GpuRenderer, RenderScene, SceneOp};
+    use jian_widgets::scene3d::{Camera3d, Finish3d, Object3d, PointLight3d, Sky3d, Tonemap3d};
+    use std::sync::Arc;
+    let Ok(ctx) = GpuContext::new_headless(jian_gpu::GpuConfig::default()) else {
+        return;
+    };
+    let (w, h) = (128u32, 128u32);
+    let target = OffscreenTarget::with_sample_count(&ctx, w, h, 1).expect("offscreen target");
+    let mut renderer = GpuRenderer::new(&ctx);
+
+    let camera = Camera3d {
+        eye: Vec3::new(0.0, 0.5, 4.5),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_y: 0.9,
+        orthographic_height: None,
+        near: 0.1,
+        far: 50.0,
+    };
+    let pbr_cube = Mesh3d::cube()
+        .with_finish(Finish3d {
+            metallic: 0.1,
+            roughness: 0.45,
+            emission: 0.0,
+            opacity: 1.0,
+            normal_scale: 0.0,
+            normal_map: None,
+        })
+        .unwrap();
+
+    // 1. Dark scene with no point lights vs bright red point light right in front of cube.
+    let dark = Scene3d {
+        camera,
+        light_direction: Vec3::new(0.0, -1.0, 0.0),
+        ambient: 0.02,
+        objects: vec![Object3d::new(
+            1,
+            pbr_cube.clone(),
+            Mat4::from_scale(Vec3::splat(1.8)),
+            jian_widgets::Color::WHITE,
+        )],
+        ..Default::default()
+    };
+    let mut lit = dark.clone();
+    lit.point_lights.push(PointLight3d::point(
+        Vec3::new(0.0, 0.2, 2.2),
+        jian_widgets::Color::rgb_u8(255, 60, 40),
+        8.0,
+        10.0,
+    ));
+
+    let render = |r: &mut GpuRenderer, sc: &Scene3d| {
+        let mut rs = RenderScene::new(Color4::TRANSPARENT);
+        rs.push(SceneOp::Viewport3d(
+            RectF::new(0.0, 0.0, w as f32, h as f32),
+            Arc::new(sc.clone()),
+        ));
+        r.capture_offscreen(&ctx, &target, &rs)
+            .expect("viewport render")
+    };
+
+    let px_dark = render(&mut renderer, &dark);
+    let px_lit = render(&mut renderer, &lit);
+    let center = ((h / 2) * w + (w / 2)) as usize * 4;
+    assert!(
+        px_lit[center] > px_dark[center].saturating_add(40)
+            && px_lit[center] > px_lit[center + 2].saturating_add(30),
+        "red point light must brighten center red channel: dark={:?} lit={:?}",
+        &px_dark[center..center + 4],
+        &px_lit[center..center + 4]
+    );
+
+    // 2. Spotlight pointing away should not illuminate cube; pointing at cube should illuminate it.
+    let mut spot_away = dark.clone();
+    spot_away.point_lights.push(PointLight3d::spot(
+        Vec3::new(0.0, 0.2, 2.2),
+        Vec3::new(0.0, 0.0, 1.0), // pointing away from cube at origin
+        jian_widgets::Color::rgb_u8(40, 255, 80),
+        10.0,
+        10.0,
+        0.5,
+        0.2,
+    ));
+    let mut spot_hit = dark.clone();
+    spot_hit.point_lights.push(PointLight3d::spot(
+        Vec3::new(0.0, 0.2, 2.2),
+        Vec3::new(0.0, -0.1, -1.0), // pointing at cube
+        jian_widgets::Color::rgb_u8(40, 255, 80),
+        10.0,
+        10.0,
+        0.6,
+        0.25,
+    ));
+    let px_away = render(&mut renderer, &spot_away);
+    let px_hit = render(&mut renderer, &spot_hit);
+    assert!(
+        px_hit[center + 1] > px_away[center + 1].saturating_add(40),
+        "spotlight aimed at cube must brighten green channel vs aimed away: away={:?} hit={:?}",
+        &px_away[center..center + 4],
+        &px_hit[center..center + 4]
+    );
+
+    // 3. Procedural Skybox + IBL + ACES Filmic tonemapping renders non-transparent sky behind cube.
+    let mut sky_scene = lit.clone();
+    sky_scene.sky = Some(Sky3d {
+        top: jian_widgets::Color::rgb_u8(20, 80, 210),
+        horizon: jian_widgets::Color::rgb_u8(180, 210, 250),
+        ground: jian_widgets::Color::rgb_u8(40, 35, 30),
+        sun_color: jian_widgets::Color::rgb_u8(255, 240, 190),
+        sun_size: 0.02,
+        ibl_intensity: 1.4,
+    });
+    sky_scene.tonemap = Tonemap3d::Aces;
+    sky_scene.exposure = 1.25;
+    let px_sky = render(&mut renderer, &sky_scene);
+    // Top-left corner is empty sky (alpha = 255, blue-dominant sky gradient).
+    let corner = (4 * w + 4) as usize * 4;
+    assert!(
+        px_sky[corner + 3] == 255 && px_sky[corner + 2] > px_sky[corner],
+        "procedural skybox must fill background with blue sky: corner={:?}",
+        &px_sky[corner..corner + 4]
+    );
+}

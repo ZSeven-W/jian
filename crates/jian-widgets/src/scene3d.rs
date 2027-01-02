@@ -508,7 +508,98 @@ pub struct Hit3d {
     pub normal: Vec3,
 }
 
-/// A viewport with a transparent background. The light vector points toward the sun.
+/// Dynamic point light or cone spotlight in world space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointLight3d {
+    pub position: Vec3,
+    pub color: Color,
+    /// Luminous intensity multiplier (typical 0.5..12.0).
+    pub intensity: f32,
+    /// Smooth attenuation cutoff radius in world units (> 0).
+    pub radius: f32,
+    /// Optional cone direction for a spotlight (world unit vector).
+    pub direction: Option<Vec3>,
+    /// Cosine of outer spotlight cone angle (`<= -1.5` for omnidirectional point lights).
+    pub outer_cos: f32,
+    /// Cosine of inner full-intensity spotlight cone angle.
+    pub inner_cos: f32,
+}
+
+impl PointLight3d {
+    pub fn point(position: Vec3, color: Color, intensity: f32, radius: f32) -> Self {
+        Self {
+            position,
+            color,
+            intensity,
+            radius,
+            direction: None,
+            outer_cos: -2.0,
+            inner_cos: -2.0,
+        }
+    }
+
+    pub fn spot(
+        position: Vec3,
+        direction: Vec3,
+        color: Color,
+        intensity: f32,
+        radius: f32,
+        outer_angle_rad: f32,
+        inner_angle_rad: f32,
+    ) -> Self {
+        let outer = outer_angle_rad.clamp(0.02, std::f32::consts::PI).cos();
+        let inner = inner_angle_rad
+            .clamp(0.01, outer_angle_rad.clamp(0.02, std::f32::consts::PI))
+            .cos();
+        Self {
+            position,
+            color,
+            intensity,
+            radius,
+            direction: Some(direction.normalize_or_zero()),
+            outer_cos: outer,
+            inner_cos: inner,
+        }
+    }
+}
+
+/// Procedural skybox and hemisphere IBL reflection parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sky3d {
+    pub top: Color,
+    pub horizon: Color,
+    pub ground: Color,
+    pub sun_color: Color,
+    /// Angular size of the procedural solar disc in `1 - dot(dir, sun)` units (typical 0.002..0.06).
+    pub sun_size: f32,
+    /// Specular and indirect IBL reflection strength multiplier (typical 0.5..2.0).
+    pub ibl_intensity: f32,
+}
+
+impl Default for Sky3d {
+    fn default() -> Self {
+        Self {
+            top: Color::rgb_u8(28, 72, 148),
+            horizon: Color::rgb_u8(152, 196, 232),
+            ground: Color::rgb_u8(46, 44, 48),
+            sun_color: Color::rgb_u8(255, 240, 206),
+            sun_size: 0.012,
+            ibl_intensity: 1.0,
+        }
+    }
+}
+
+/// Optional HDR tone mapping curve applied to 3D viewport lighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tonemap3d {
+    /// Legacy Jian 3D film curve (default; pixel-exact with prior releases).
+    #[default]
+    Legacy,
+    /// ACES Filmic HDR tone mapping with configurable exposure.
+    Aces,
+}
+
+/// A viewport with a transparent background (or optional procedural skybox). The light vector points toward the sun.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene3d {
     pub camera: Camera3d,
@@ -525,6 +616,16 @@ pub struct Scene3d {
     pub shadow: Option<(Vec3, f32)>,
     /// Optional fog color and start/end distances from the camera.
     pub fog: Option<(Color, f32, f32)>,
+    /// Up to 8 dynamic point or spot lights evaluated in world space.
+    pub point_lights: Vec<PointLight3d>,
+    /// Optional procedural skybox & hemisphere IBL reflection override.
+    pub sky: Option<Sky3d>,
+    /// HDR tone mapping curve (`Legacy` by default for pixel-exact compatibility).
+    pub tonemap: Tonemap3d,
+    /// Linear exposure multiplier applied when `Tonemap3d::Aces` is active (default `1.0`).
+    pub exposure: f32,
+    /// Optional elapsed scene time in seconds for animated 3D shader effects.
+    pub time: f32,
     pub objects: Vec<Object3d>,
 }
 
@@ -538,6 +639,11 @@ impl Default for Scene3d {
             clay: false,
             shadow: None,
             fog: None,
+            point_lights: Vec::new(),
+            sky: None,
+            tonemap: Tonemap3d::Legacy,
+            exposure: 1.0,
+            time: 0.0,
             objects: Vec::new(),
         }
     }

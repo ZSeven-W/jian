@@ -7,8 +7,41 @@ struct Camera {
     sun: mat4x4<f32>,
     fog: vec4<f32>,
     fog_end: vec4<f32>, // end distance, softbox, normal bias in world units, orthographic
+    env_cfg: vec4<f32>, // x=light_count, y=exposure, z=tonemap(0=legacy,1=aces), w=ibl_intensity
+    sky_top: vec4<f32>, // rgb=zenith, w=sun_size
+    sky_horizon: vec4<f32>, // rgb=horizon, w=sky_enabled
+    sky_ground: vec4<f32>, // rgb=ground, w=time
+    sky_sun: vec4<f32>, // rgb=sun_color, w=0
+    inv_vp: mat4x4<f32>,
+    lights_pos: array<vec4<f32>, 8>, // xyz=position, w=radius
+    lights_col: array<vec4<f32>, 8>, // rgb=color, w=intensity
+    lights_dir: array<vec4<f32>, 8>, // xyz=spot_dir, w=outer_cos (<= -1.5 => point)
+    lights_ext: array<vec4<f32>, 8>, // x=inner_cos
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
+
+fn eval_lights(world: vec3<f32>, n: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let n_lights = u32(camera.env_cfg.x);
+    var acc = vec3<f32>(0.0);
+    for (var i = 0u; i < 8u; i += 1u) {
+        if (i >= n_lights) { break; }
+        let lp = camera.lights_pos[i];
+        let to_l = lp.xyz - world;
+        let d2 = dot(to_l, to_l);
+        let r2 = d2 / max(lp.w * lp.w, 1e-4);
+        if (r2 >= 1.0) { continue; }
+        let w = 1.0 - r2 * r2;
+        var att = (w * w) / (d2 + 1.0);
+        let l = to_l * inverseSqrt(max(d2, 1e-8));
+        let sp = camera.lights_dir[i];
+        if (sp.w > -1.5) {
+            att *= smoothstep(sp.w, max(camera.lights_ext[i].x, sp.w + 0.001), dot(-l, sp.xyz));
+        }
+        let lc = camera.lights_col[i];
+        acc += base * lc.rgb * (lc.w * att * max(0.0, dot(n, l)));
+    }
+    return acc;
+}
 
 @group(1) @binding(0) var albedo: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
@@ -24,18 +57,6 @@ fn load_inst(id: u32, slot: i32) -> vec4<f32> {
     let row = i32(id >> 8u);
     let col = i32((id & 255u) << 2u) + slot;
     return textureLoad(inst_data, vec2<i32>(col, row), 0);
-}
-
-fn affine(x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> mat4x4<f32> {
-    return mat4x4<f32>(vec4<f32>(x.xyz,0.), vec4<f32>(y.xyz,0.),
-                       vec4<f32>(z.xyz,0.), vec4<f32>(x.w,y.w,z.w,1.));
-}
-
-@vertex
-fn vs_shadow(@location(0) p: vec3<f32>,
-             @location(1) x: vec4<f32>, @location(2) y: vec4<f32>,
-             @location(3) z: vec4<f32>) -> @builtin(position) vec4<f32> {
-    return camera.sun * affine(x,y,z) * vec4<f32>(p, 1.0);
 }
 
 fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>, captured: bool) -> f32 {
@@ -92,82 +113,6 @@ struct Fragment {
     @location(3) tint: vec4<f32>, // vertex color, strand coat
     @location(4) radiance: vec4<f32>, // display RGB, capture weight
     @location(5) @interpolate(flat, either) inst: u32,
-}
-
-// Rigid meshes keep their original vertex layout. Animated draws bind a
-// palette in the vertex stage only (256 matrices fit a 16 KiB uniform block).
-@group(0) @binding(3) var<uniform> palette: array<mat4x4<f32>, 256>;
-
-struct Skin {
-    @location(14) joints: vec4<u32>,
-    @location(15) weights: vec4<f32>,
-}
-
-fn skin_matrix(s: Skin) -> mat4x4<f32> {
-    return palette[s.joints.x] * s.weights.x + palette[s.joints.y] * s.weights.y
-         + palette[s.joints.z] * s.weights.z + palette[s.joints.w] * s.weights.w;
-}
-
-fn transformed_normal(b: mat3x3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let cof = mat3x3<f32>(cross(b[1], b[2]), cross(b[2], b[0]), cross(b[0], b[1]));
-    // An inverse transpose preserves the sign even when the joint is mirrored.
-    return (cof * n) * select(1.0, -1.0, dot(b[0], cof[0]) < 0.0);
-}
-
-@vertex
-fn vs_shadow_skin(@location(0) p: vec3<f32>, @location(1) x: vec4<f32>,
-                  @location(2) y: vec4<f32>, @location(3) z: vec4<f32>,
-                  s: Skin) -> @builtin(position) vec4<f32> {
-    let pos = skin_matrix(s) * vec4<f32>(p, 1.);
-    return camera.sun * affine(x,y,z) * vec4<f32>(pos.xyz, 1.);
-}
-
-struct Vertex {
-    @location(0) position: vec3<f32>,
-    @location(1) x: vec4<f32>,
-    @location(2) y: vec4<f32>,
-    @location(3) z: vec4<f32>,
-    @location(4) params: vec2<f32>, // capture fraction, weight
-    @location(5) inst_id: u32,
-    @location(6) uv: vec2<f32>,
-    @location(7) normal_occlusion: vec4<f32>,
-    @location(8) radiance: vec4<f32>,
-    @location(10) next_view: vec4<f32>,
-    @location(13) tint: vec4<f32>,
-}
-
-// Blend in display space, before rasterization. Quantize to the same
-// RGBA8 precision as a precomputed single-view map.
-fn capture(v: Vertex) -> vec4<f32> {
-    if (v.params.x < -1.5) { return vec4<f32>(0.); }
-    if (v.params.x < 0.) { return v.radiance; }
-    let a = v.radiance;
-    let b = v.next_view;
-    let wa = (1. - v.params.x) * (0.24 + 0.76 * a.a);
-    let wb = v.params.x * (0.24 + 0.76 * b.a);
-    let rgb = (wa * a.rgb + wb * b.rgb) / (wa + wb);
-    return vec4<f32>(floor(rgb * 255. + 0.5) / 255., v.params.y);
-}
-
-fn project(v: Vertex, position: vec3<f32>, normal: vec3<f32>) -> Fragment {
-    let world = affine(v.x, v.y, v.z) * vec4<f32>(position, 1.);
-    let n = transformed_normal(mat3x3<f32>(v.x.xyz, v.y.xyz, v.z.xyz), normal);
-    return Fragment(camera.view_projection * world, vec4<f32>(world.xyz, v.normal_occlusion.w),
-                    n, v.uv, v.tint, capture(v), v.inst_id);
-}
-
-@vertex
-fn vs_main(v: Vertex) -> Fragment {
-    return project(v, v.position, v.normal_occlusion.xyz);
-}
-
-@vertex
-fn vs_skin(v: Vertex, s: Skin) -> Fragment {
-    let transform = skin_matrix(s);
-    let p = transform * vec4<f32>(v.position, 1.);
-    let n = transformed_normal(mat3x3<f32>(transform[0].xyz,transform[1].xyz,transform[2].xyz),v.normal_occlusion.xyz);
-    let len = dot(n,n);
-    return project(v, p.xyz, select(v.normal_occlusion.xyz, n * inverseSqrt(max(len,1e-20)), len>1e-20));
 }
 
 @fragment
@@ -293,6 +238,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
     var rgb = surface * texel.rgb * light * occlusion;
+    if (finish.x < 0.0 && camera.env_cfg.x > 0.0) {
+        rgb += eval_lights(world, normal, surface * texel.rgb) * occlusion;
+    }
     // Opt-in metallic/roughness lighting. The original flat material path
     // stays unchanged for clients that do not provide a surface finish.
     if (finish.x >= 0.0) {
@@ -317,13 +265,21 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let spec = D*f*0.25/max((nv*(1.0-k)+k)*(diffuse*(1.0-k)+k),0.0001);
         let refl = reflect(-V,normal);
         let skylight = smoothstep(-0.48,0.72,refl.y);
-        let sky = mix(vec3<f32>(0.20,0.16,0.16),vec3<f32>(1.36,1.54,1.87),skylight);
+        var sky = mix(vec3<f32>(0.20,0.16,0.16),vec3<f32>(1.36,1.54,1.87),skylight);
         let strip = exp(-pow(abs(refl.y-0.36)/(0.065+rough*0.22),2.0));
         let rim = pow(1.0-nv,4.0);
-        let env = (sky+vec3<f32>(2.65*strip*(1.0-rough)))*(f0+(1.0-f0)*rim)*(1.0-rough*0.72);
-        let indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
+        var env = (sky+vec3<f32>(2.65*strip*(1.0-rough)))*(f0+(1.0-f0)*rim)*(1.0-rough*0.72);
+        var indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
+        if (camera.env_cfg.w > 0.0) {
+            sky = mix(camera.sky_ground.rgb, camera.sky_top.rgb, refl.y * 0.5 + 0.5) * camera.env_cfg.w;
+            env = (sky + camera.sky_sun.rgb * pow(max(dot(refl, L), 0.0), 32.0) * camera.env_cfg.w) * (f0 + (1.0 - f0) * rim) * (1.0 - rough * 0.62);
+            indirect = mix(camera.sky_ground.rgb, camera.sky_top.rgb, normal.y * 0.5 + 0.5) * (camera.light.w * camera.env_cfg.w);
+        }
         let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
-        let lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
+        var lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
+        if (camera.env_cfg.x > 0.0) {
+            lit += eval_lights(world, normal, base * (1.0 - m) + f0 * 0.35);
+        }
         var energy = lit*pow(occlusion,1.8)+base*finish.z*2.6;
         if (camera.fog_end.y > 0.5) {
             // Broad source with a continuous terminator and a cool edge bounce.
@@ -443,7 +399,11 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
                 + sheenTint*glossLevel*(ribbon*1.58 + 0.48*rimCard);
             energy = mix(energy,cloth*select(0.765,1.,faceOut)*ao + base*finish.z, satinWeight);
         }
-        let film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
+        var film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
+        if (camera.env_cfg.z > 0.5) {
+            let e = energy * max(camera.env_cfg.y, 0.01);
+            film = clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));
     }
     // Calibrated colours describe outgoing light. Mixing before the BRDF

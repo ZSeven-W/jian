@@ -314,6 +314,7 @@ pub(super) fn encode_color_pass(
     mesh_slots: &[Option<Geometry>],
     mat_slots: &[Option<Material>],
     batches: &[ColorBatch],
+    draw_sky: bool,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("jian-viewport3d"),
@@ -343,7 +344,7 @@ pub(super) fn encode_color_pass(
         multiview_mask: None,
     });
     encode_color_batches(
-        &mut pass, target, colors, arena, mesh_slots, mat_slots, batches,
+        &mut pass, target, colors, arena, mesh_slots, mat_slots, batches, draw_sky,
     );
 }
 
@@ -356,11 +357,15 @@ pub(super) fn encode_color_batches<'a>(
     mesh_slots: &'a [Option<Geometry>],
     mat_slots: &'a [Option<Material>],
     batches: &[ColorBatch],
+    draw_sky: bool,
 ) {
-    if batches.is_empty() {
+    if batches.is_empty() && !draw_sky {
         return;
     }
-    pass.set_vertex_buffer(1, target.instances.slice(..));
+    let mut sky_drawn = !draw_sky;
+    if !batches.is_empty() {
+        pass.set_vertex_buffer(1, target.instances.slice(..));
+    }
     let mut bound_pipe: Option<(bool, bool, bool, bool, bool)> = None;
     let mut bound_rig_group: Option<bool> = None;
     let mut bound_mat: Option<u32> = None;
@@ -380,6 +385,17 @@ pub(super) fn encode_color_batches<'a>(
         views,
     } in batches
     {
+        if blend && !sky_drawn {
+            if let Some(sky_pipe) = colors.skybox() {
+                pass.set_pipeline(sky_pipe);
+                pass.set_bind_group(0, &target.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+                bound_pipe = None;
+                bound_rig_group = Some(false);
+                bound_mat = None;
+            }
+            sky_drawn = true;
+        }
         let g = mesh_slots[geo_idx as usize]
             .as_ref()
             .expect("live color mesh");
@@ -475,5 +491,12 @@ pub(super) fn encode_color_batches<'a>(
             base_vertex,
             first_instance..first_instance + count,
         );
+    }
+    if !sky_drawn {
+        if let Some(sky_pipe) = colors.skybox() {
+            pass.set_pipeline(sky_pipe);
+            pass.set_bind_group(0, &target.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }

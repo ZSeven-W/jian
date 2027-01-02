@@ -99,12 +99,14 @@ mod shader_invariant_tests {
 
     #[test]
     fn clay_and_material_stages_share_the_vertex_contract() {
+        let vert = include_str!("shaders/viewport3d_vert.wgsl");
         let material = include_str!("shaders/viewport3d.wgsl");
         let clay = include_str!("shaders/clay3d.wgsl");
         let optics = include_str!("shaders/optics3d.wgsl");
         for key in ["struct Fragment {", "struct Camera {"] {
             let contract =
                 |shader: &'static str| shader.split_once(key).unwrap().1.split_once('}').unwrap().0;
+            assert_eq!(contract(vert), contract(material));
             assert_eq!(contract(material), contract(clay));
             assert_eq!(contract(material), contract(optics));
         }
@@ -129,10 +131,16 @@ mod shader_invariant_tests {
             ("clay3d.wgsl", include_str!("shaders/clay3d.wgsl")),
             ("viewport3d.wgsl", include_str!("shaders/viewport3d.wgsl")),
             (
+                "viewport3d_vert.wgsl",
+                include_str!("shaders/viewport3d_vert.wgsl"),
+            ),
+            (
                 "viewport3d_lite.wgsl",
                 include_str!("shaders/viewport3d_lite.wgsl"),
             ),
             ("optics3d.wgsl", include_str!("shaders/optics3d.wgsl")),
+            ("shadow3d.wgsl", include_str!("shaders/shadow3d.wgsl")),
+            ("skybox3d.wgsl", include_str!("shaders/skybox3d.wgsl")),
             ("sdf_quad.wgsl", include_str!("shaders/sdf_quad.wgsl")),
             (
                 "analytic_shadow.wgsl",

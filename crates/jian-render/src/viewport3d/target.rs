@@ -6,6 +6,9 @@ use super::{skin, INSTANCE_BYTES};
 use crate::{GpuImageCache, RenderError};
 use jian_gpu::{wgpu, GpuContext, OffscreenTarget};
 
+/// Camera + lighting + skybox + 8 dynamic lights uniform buffer size (`53 * 16 = 848` bytes).
+pub(super) const CAMERA_UNIFORM_BYTES: u64 = 53 * 16;
+
 /// 4 `Rgba32Float` texels per color instance × 256 instances per 1024-texel row.
 /// Width 1024 fits within WebGL2's 2048 `max_texture_dimension_2d` downlevel floor.
 pub(super) const INST_TEX_WIDTH: u32 = 1024;
@@ -134,7 +137,7 @@ impl Target {
         };
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("jian-3d-camera"),
-            size: 12 * 16,
+            size: CAMERA_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
