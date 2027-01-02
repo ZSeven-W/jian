@@ -812,3 +812,122 @@ fn dynamic_lights_skybox_ibl_and_aces_tonemap_render() {
         &px_sky[corner..corner + 4]
     );
 }
+
+#[test]
+fn world_sky_lighting_distinguishes_noon_and_night_and_applies_point_lights() {
+    use crate::{Color4, GpuRenderer, RenderScene, SceneOp};
+    use jian_widgets::scene3d::{Camera3d, Finish3d, Object3d, PointLight3d, Sky3d, Tonemap3d};
+    use std::sync::Arc;
+    let Ok(ctx) = GpuContext::new_headless(jian_gpu::GpuConfig::default()) else {
+        return;
+    };
+    let (w, h) = (96u32, 96u32);
+    let target = OffscreenTarget::with_sample_count(&ctx, w, h, 1).expect("offscreen target");
+    let mut renderer = GpuRenderer::new(&ctx);
+
+    let camera = Camera3d {
+        eye: Vec3::new(0.0, 2.2, 4.2),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_y: 0.9,
+        orthographic_height: None,
+        near: 0.1,
+        far: 120.0,
+    };
+    // Exercise both `viewport3d.wgsl` (with vertex colors) and `viewport3d_lite.wgsl` (without).
+    let base_cube = Mesh3d::cube();
+    let vcolors = vec![[124u8, 178, 76, 0]; base_cube.positions().len()];
+    let meadow_cube = base_cube
+        .with_colors(vcolors)
+        .unwrap()
+        .with_finish(Finish3d {
+            metallic: 0.0,
+            roughness: 0.88,
+            emission: 0.0,
+            opacity: 1.0,
+            normal_scale: 0.0,
+            normal_map: None,
+        })
+        .unwrap();
+
+    let render = |r: &mut GpuRenderer, sc: &Scene3d| {
+        let mut rs = RenderScene::new(Color4::TRANSPARENT);
+        rs.push(SceneOp::Viewport3d(
+            RectF::new(0.0, 0.0, w as f32, h as f32),
+            Arc::new(sc.clone()),
+        ));
+        r.capture_offscreen(&ctx, &target, &rs)
+            .expect("world-sky viewport render")
+    };
+
+    let noon = Scene3d {
+        camera,
+        light_direction: Vec3::new(0.45, 0.85, 0.35).normalize(),
+        ambient: 0.42,
+        softbox: false,
+        fog: Some((jian_widgets::Color::rgb_u8(191, 224, 245), 40.0, 185.0)),
+        sky: Some(Sky3d {
+            top: jian_widgets::Color::rgb_u8(32, 108, 212),
+            horizon: jian_widgets::Color::rgb_u8(184, 226, 250),
+            ground: jian_widgets::Color::rgb_u8(76, 118, 76),
+            sun_color: jian_widgets::Color::rgb_u8(255, 246, 224),
+            sun_size: 0.012,
+            ibl_intensity: 1.05,
+        }),
+        tonemap: Tonemap3d::Aces,
+        exposure: 1.04,
+        time: 12.0,
+        objects: vec![Object3d::new(
+            1,
+            meadow_cube.clone(),
+            Mat4::from_scale(Vec3::new(4.0, 1.0, 4.0)),
+            jian_widgets::Color::WHITE,
+        )],
+        ..Default::default()
+    };
+
+    let mut night = noon.clone();
+    night.ambient = 0.22;
+    night.fog = Some((jian_widgets::Color::rgb_u8(31, 58, 102), 40.0, 185.0));
+    night.sky = Some(Sky3d {
+        top: jian_widgets::Color::rgb_u8(8, 16, 46),
+        horizon: jian_widgets::Color::rgb_u8(26, 48, 92),
+        ground: jian_widgets::Color::rgb_u8(10, 18, 36),
+        sun_color: jian_widgets::Color::rgb_u8(112, 148, 206),
+        sun_size: 0.016,
+        ibl_intensity: 0.56,
+    });
+    night.exposure = 0.98;
+
+    let mut night_beacon = night.clone();
+    night_beacon.point_lights.push(PointLight3d::point(
+        Vec3::new(0.0, 1.6, 0.4),
+        jian_widgets::Color::rgb_u8(96, 245, 220),
+        6.5,
+        14.0,
+    ));
+
+    let px_noon = render(&mut renderer, &noon);
+    let px_night = render(&mut renderer, &night);
+    let px_beacon = render(&mut renderer, &night_beacon);
+
+    let center = ((h / 2) * w + (w / 2)) as usize * 4;
+    let luma = |px: &[u8]| -> f32 {
+        0.2126 * f32::from(px[center])
+            + 0.7152 * f32::from(px[center + 1])
+            + 0.0722 * f32::from(px[center + 2])
+    };
+    assert!(
+        luma(&px_night) < luma(&px_noon) * 0.65,
+        "world-sky night ground must be substantially darker than noon: noon={:?} night={:?}",
+        &px_noon[center..center + 4],
+        &px_night[center..center + 4]
+    );
+    assert!(
+        px_beacon[center + 1] > px_night[center + 1].saturating_add(35)
+            && px_beacon[center + 2] > px_night[center + 2].saturating_add(35),
+        "point light must visibly illuminate non-metallic night ground: night={:?} beacon={:?}",
+        &px_night[center..center + 4],
+        &px_beacon[center..center + 4]
+    );
+}
