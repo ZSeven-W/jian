@@ -3,11 +3,23 @@
 
 use super::{
     arena::{Geometry, GeometryArena, GeometryStorage},
-    pipeline, Target, INSTANCE_FLOATS,
+    pipeline, Target,
 };
 use crate::viewport_material::Material;
 use jian_gpu::wgpu;
 use jian_widgets::scene3d::{Mat4, Mesh3d, Object3d, Vec3, Vec4};
+
+/// 64-byte per-instance vertex buffer row (transform + capture blend + material table ID).
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct InstanceRow {
+    pub(super) x: [f32; 4],
+    pub(super) y: [f32; 4],
+    pub(super) z: [f32; 4],
+    pub(super) params: [f32; 2],
+    pub(super) inst_id: u32,
+    pub(super) _pad: u32,
+}
 
 #[derive(Copy, Clone)]
 pub(super) struct ShadowItem {
@@ -24,6 +36,8 @@ pub(super) struct ColorItem {
     pub(super) slab_key: u32,
     pub(super) views: [u64; 2],
     pub(super) optical: bool,
+    pub(super) lite: bool,
+    pub(super) cutout: bool,
     pub(super) pose: Option<usize>,
     pub(super) item_idx: usize,
 }
@@ -44,6 +58,8 @@ pub(super) struct ColorBatch {
     pub(super) count: u32,
     pub(super) blend: bool,
     pub(super) optical: bool,
+    pub(super) lite: bool,
+    pub(super) cutout: bool,
     pub(super) pose: Option<usize>,
     pub(super) views: [u64; 2],
 }
@@ -99,74 +115,81 @@ impl Box3 {
 }
 
 #[inline]
-pub(super) fn pack_shadow_row(transform: Mat4) -> [f32; INSTANCE_FLOATS] {
+pub(super) fn pack_shadow_row(transform: Mat4) -> InstanceRow {
     let [mut x, mut y, mut z, t] = transform.to_cols_array_2d();
     x[3] = t[0];
     y[3] = t[1];
     z[3] = t[2];
-    let mut row = [0.0_f32; INSTANCE_FLOATS];
-    row[0..4].copy_from_slice(&x);
-    row[4..8].copy_from_slice(&y);
-    row[8..12].copy_from_slice(&z);
-    row
+    InstanceRow {
+        x,
+        y,
+        z,
+        params: [0.0, 0.0],
+        inst_id: 0,
+        _pad: 0,
+    }
 }
 
+/// Pack transform + capture blend into the 64-byte instance vertex row and
+/// append 4 `Rgba32Float` texels of per-instance material data into `inst_data`.
 #[inline]
-pub(super) fn pack_color_row(object: &Object3d, opacity: f32) -> [f32; INSTANCE_FLOATS] {
+pub(super) fn pack_color_row(
+    object: &Object3d,
+    opacity: f32,
+    inst_id: u32,
+    inst_data: &mut Vec<[f32; 4]>,
+) -> InstanceRow {
     let mesh = &object.mesh;
     let ring = mesh.radiance_views();
     let has_samples = ring.is_some() || mesh.radiance().is_some();
     let normal = mesh.finish().and_then(|f| f.normal_map.as_ref());
-    // The bottom row is always [0,0,0,1]. Store translation in the
-    // three free components, leaving a whole attribute for material data.
+    // The bottom row is always [0,0,0,1]. Store translation in the free `.w` slots.
     let [mut x, mut y, mut z, t] = object.transform.to_cols_array_2d();
     x[3] = t[0];
     y[3] = t[1];
     z[3] = t[2];
     // A negative fraction denotes a single map or no capture.
-    let [fraction, weight] = ring.map_or([if has_samples { -1. } else { -2. }, 0.], |v| v.blend());
+    let params = ring.map_or([if has_samples { -1. } else { -2. }, 0.], |v| v.blend());
     let c = object.color;
     // Negative wrap values select a multiplicative radiance ring.
-    // Keep the instance stride and all vertex locations unchanged.
-    let wrap = if mesh.radiance_gain() {
+    let wrap_signed = if mesh.radiance_gain() {
         -1. - mesh.diffusion()
     } else {
         mesh.diffusion()
     };
-    let fields = [
+    let color = [
+        c.r,
+        c.g,
+        c.b,
+        mesh.texture()
+            .map_or(0., |t| if t.unlit { -1. - t.cutoff } else { t.cutoff }),
+    ];
+    let finish = mesh.finish().map_or([-1., 0., 0., 0.], |f| {
+        [
+            f.metallic,
+            f.roughness,
+            f.emission,
+            if normal.is_some() { f.normal_scale } else { 0. },
+        ]
+    });
+    let r = mesh.reflectance();
+    let layer = [r.specular, r.clearcoat, r.coat_roughness, r.sheen];
+    // Encode `optics` (0..=4) cleanly in increments of 2.0 above `opacity` in [0, 1].
+    // Standard surfaces (`optics == 0`) store exact bit-for-bit `opacity`.
+    let opacity_optics = opacity.clamp(0.0, 1.0) + 2.0 * f32::from(mesh.optics() as u8);
+    let meta = [r.sheen_roughness, r.anisotropy, wrap_signed, opacity_optics];
+    inst_data.push(color);
+    inst_data.push(finish);
+    inst_data.push(layer);
+    inst_data.push(meta);
+    InstanceRow {
         x,
         y,
         z,
-        [fraction, weight, opacity, wrap],
-        [
-            c.r,
-            c.g,
-            c.b,
-            mesh.texture()
-                .map_or(0., |t| if t.unlit { -1. - t.cutoff } else { t.cutoff }),
-        ],
-        mesh.finish().map_or([-1., 0., 0., 0.], |f| {
-            [
-                f.metallic,
-                f.roughness,
-                f.emission,
-                if normal.is_some() { f.normal_scale } else { 0. },
-            ]
-        }),
-    ];
-    let mut row = [0.0_f32; INSTANCE_FLOATS];
-    row[..24].copy_from_slice(fields.as_flattened());
-    let r = mesh.reflectance();
-    row[24..].copy_from_slice(&[
-        r.specular,
-        r.clearcoat,
-        r.coat_roughness,
-        r.sheen,
-        r.sheen_roughness,
-        r.anisotropy,
-        mesh.optics() as u8 as f32,
-    ]);
-    row
+        params,
+        inst_id,
+        _pad: 0,
+    }
 }
 
 pub(super) fn grow_instance_capacity(needed: usize, max_instances: u64) -> usize {
@@ -276,7 +299,9 @@ pub(crate) struct ColorTargetViews<'a> {
     pub(crate) render_view: &'a wgpu::TextureView,
     pub(crate) resolve_target: Option<&'a wgpu::TextureView>,
     pub(crate) depth_stencil_view: &'a wgpu::TextureView,
+    pub(crate) color_format: wgpu::TextureFormat,
     pub(crate) sample_count: u32,
+    pub(crate) clear_color: wgpu::Color,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,7 +309,6 @@ pub(super) fn encode_color_pass(
     encoder: &mut wgpu::CommandEncoder,
     target: &Target,
     views: ColorTargetViews<'_>,
-    pipeline: &wgpu::RenderPipeline,
     colors: &pipeline::SurfacePipelines,
     arena: &GeometryArena,
     mesh_slots: &[Option<Geometry>],
@@ -298,7 +322,7 @@ pub(super) fn encode_color_pass(
             depth_slice: None,
             resolve_target: views.resolve_target,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                load: wgpu::LoadOp::Clear(views.clear_color),
                 store: if views.sample_count > 1 && views.resolve_target.is_some() {
                     wgpu::StoreOp::Discard
                 } else {
@@ -318,16 +342,31 @@ pub(super) fn encode_color_pass(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    encode_color_batches(
+        &mut pass, target, colors, arena, mesh_slots, mat_slots, batches,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn encode_color_batches<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    target: &'a Target,
+    colors: &'a pipeline::SurfacePipelines,
+    arena: &'a GeometryArena,
+    mesh_slots: &'a [Option<Geometry>],
+    mat_slots: &'a [Option<Material>],
+    batches: &[ColorBatch],
+) {
     if batches.is_empty() {
         return;
     }
     pass.set_vertex_buffer(1, target.instances.slice(..));
-    let mut bound_pipe: Option<(bool, bool, bool)> = None;
+    let mut bound_pipe: Option<(bool, bool, bool, bool, bool)> = None;
     let mut bound_rig_group: Option<bool> = None;
     let mut bound_mat: Option<u32> = None;
     let mut bound_vb_ib: Option<GeometryBinding> = None;
     let mut bound_rad: Option<(GeometryBinding, [u64; 2])> = None;
-    let mut bound_weights: Option<GeometryBinding> = None;
+    let mut bound_weights: Option<(u32, GeometryBinding)> = None;
     for &ColorBatch {
         geo_idx,
         mat_idx,
@@ -335,6 +374,8 @@ pub(super) fn encode_color_pass(
         count,
         blend,
         optical,
+        lite,
+        cutout,
         pose,
         views,
     } in batches
@@ -344,20 +385,18 @@ pub(super) fn encode_color_pass(
             .expect("live color mesh");
         let binding = g.binding(geo_idx);
         let is_rig = pose.is_some();
-        if bound_pipe != Some((blend, is_rig, optical)) {
+        let pipe_key = (blend, is_rig, optical, lite, blend || cutout);
+        if bound_pipe != Some(pipe_key) {
             let active = if optical {
                 colors.optical.get(is_rig, blend)
             } else if is_rig {
-                let rig = colors.rig.as_ref().expect("active rig");
-                if blend {
-                    &rig.blend
-                } else {
-                    &rig.solid
-                }
-            } else if blend {
-                colors.blend_pipeline.as_ref().expect("blend prepared")
+                colors
+                    .rig
+                    .as_ref()
+                    .expect("active rig")
+                    .get(lite, blend, cutout)
             } else {
-                pipeline
+                colors.get(lite, blend, cutout)
             };
             pass.set_pipeline(active);
             if bound_rig_group != Some(is_rig) {
@@ -369,11 +408,12 @@ pub(super) fn encode_color_pass(
                 }
                 bound_rig_group = Some(is_rig);
             }
-            bound_pipe = Some((blend, is_rig, optical));
+            bound_pipe = Some(pipe_key);
         }
         if let Some(i) = pose {
             pass.set_bind_group(0, target.poses.color_bind(), &[target.poses.offset(i)]);
-            if bound_weights != Some(binding) {
+            let w_slot = if lite { 2 } else { 4 };
+            if bound_weights != Some((w_slot, binding)) {
                 let wbuf = match &g.storage {
                     GeometryStorage::Slab { slab_idx, .. } => arena
                         .slab(*slab_idx)
@@ -384,8 +424,11 @@ pub(super) fn encode_color_pass(
                         weights.as_ref().expect("bound weights")
                     }
                 };
-                pass.set_vertex_buffer(4, wbuf.slice(..));
-                bound_weights = Some(binding);
+                pass.set_vertex_buffer(w_slot, wbuf.slice(..));
+                if w_slot == 2 {
+                    bound_rad = None;
+                }
+                bound_weights = Some((w_slot, binding));
             }
         }
         if bound_mat != Some(mat_idx) {
@@ -410,7 +453,7 @@ pub(super) fn encode_color_pass(
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
             bound_vb_ib = Some(binding);
         }
-        if bound_rad != Some((binding, views)) {
+        if !lite && bound_rad != Some((binding, views)) {
             // Uncalibrated meshes ignore both inputs. Reuse their vertex
             // allocation as a valid binding instead of creating a zero map.
             let samples = match &g.storage {
@@ -421,6 +464,9 @@ pub(super) fn encode_color_pass(
             };
             pass.set_vertex_buffer(2, samples.slice(views[0]..));
             pass.set_vertex_buffer(3, samples.slice(views[1]..));
+            if bound_weights.is_some_and(|(s, _)| s == 2) {
+                bound_weights = None;
+            }
             bound_rad = Some((binding, views));
         }
         let (base_vertex, first_index) = g.draw_offsets();
