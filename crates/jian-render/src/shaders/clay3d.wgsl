@@ -18,21 +18,22 @@ struct Camera {
 
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(4) var inst_data: texture_2d<f32>;
+
+fn load_inst(id: u32, slot: i32) -> vec4<f32> {
+    let row = i32(id >> 8u);
+    let col = i32((id & 255u) << 2u) + slot;
+    return textureLoad(inst_data, vec2<i32>(col, row), 0);
+}
 
 struct Fragment {
     @builtin(position) clip: vec4<f32>,
-    @location(0) world: vec3<f32>,
-    @location(1) color: vec4<f32>,
+    @location(0) world_occ: vec4<f32>, // world.xyz, occlusion
+    @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) normal: vec3<f32>,
-    @location(4) occlusion: f32,
-    @location(5) finish: vec4<f32>,
-    @location(6) opacity: f32,
-    @location(7) layer: vec4<f32>, // specular, coat weight, coat roughness, sheen weight
-    @location(8) fabric: vec4<f32>, // sheen roughness, anisotropy, diffuse wrap, gain mode
-    @location(9) tint: vec4<f32>, // vertex color, strand coat
-    @location(10) radiance: vec4<f32>, // display RGB, capture weight
-    @location(11) @interpolate(flat) optics: u32,
+    @location(3) tint: vec4<f32>, // vertex color, strand coat
+    @location(4) radiance: vec4<f32>, // display RGB, capture weight
+    @location(5) @interpolate(flat, either) inst: u32,
 }
 
 // Low-amplitude plaster finish for softbox clay only. Sample a
@@ -103,20 +104,25 @@ fn clay_visibility(p: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
+    let world = in.world_occ.xyz;
+    let occlusion = in.world_occ.w;
+    let color = load_inst(in.inst, 0);
+    let inst_meta = load_inst(in.inst, 3);
+    let opacity = inst_meta.w - 2.0 * floor(inst_meta.w * 0.5);
     // Face normals derived after non-uniform scale, for two-sided flat shading.
     let texel = textureSample(albedo, tex_sampler, in.uv);
-    let px = dpdx(in.world);
-    let py = dpdy(in.world);
+    let px = dpdx(world);
+    let py = dpdy(world);
     let face = cross(px,py);
     let n = normalize(select(face, in.normal, dot(in.normal,in.normal)>1e-16));
     // A negative instance value encodes an unlit texture and its cutoff.
-    let unlit = in.color.a < 0.0;
-    let cutoff = select(in.color.a, -1.0-in.color.a, unlit);
+    let unlit = color.a < 0.0;
+    let cutoff = select(color.a, -1.0-color.a, unlit);
     // Preserve the area covered by subpixel threads as the camera moves.
     // A solid cutout still tests its original, full-resolution silhouette.
-    var alpha = in.opacity;
+    var alpha = opacity;
     if (alpha_test && cutoff > 0.0) {
-        if (in.opacity < 1.0) {
+        if (opacity < 1.0) {
             alpha *= texel.a;
         } else if (textureSampleLevel(albedo, tex_sampler, in.uv, 0.0).a < cutoff) {
             discard;
@@ -126,7 +132,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // depth row so a moving part does not drag the studio highlights.
     let vp = camera.view_projection;
     let parallel = camera.fog_end.w > 0.5;
-    let toward = normalize(select(camera.eye.xyz - in.world,
+    let toward = normalize(select(camera.eye.xyz - world,
         -vec3<f32>(vp[0].z,vp[1].z,vp[2].z), parallel));
     // The same neutral material on every visible part. Do not sample
     // painted normals, fibre shine, view gains or the albedo for lighting.
@@ -147,7 +153,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     let nl = dot(surf, key);
     var vis = 1.0;
     if (camera.eye.w > 0.) {
-        vis = mix(0.585, 1.0, clay_visibility(in.world, surf));
+        vis = mix(0.585, 1.0, clay_visibility(world, surf));
     }
     // Integrate a broad overhead emitter. A continuous diffuse ramp
     // avoids a contour at the terminator. Use a small cool grazing fill
@@ -162,12 +168,12 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     let satin = 0.068 * pow(highlight, 21.) + 0.033 * pow(highlight, 8.);
     let fringe = 0.034 * (1.0 - nv) * (1.0 - nv) * (0.88 + 0.26 * up);
     let incident = 0.040 + fill * 0.598 + (0.743 * wrap + satin) * vis + fringe;
-    let soft = incident * pow(clamp(in.occlusion, 0.0, 1.0), 1.71);
+    let soft = incident * pow(clamp(occlusion, 0.0, 1.0), 1.71);
     var value = pow(max(soft, 0.0), 1.0 / 2.2);
     if (camera.fog_end.y > 0.5) {
         let foot = max(length(px),length(py));
-        let grain = clay_height(in.world * 13.9) * (1.0-smoothstep(0.028,0.086,foot))
-            + 0.77*clay_height(in.world * 29.1) * (1.0-smoothstep(0.012,0.042,foot));
+        let grain = clay_height(world * 13.9) * (1.0-smoothstep(0.028,0.086,foot))
+            + 0.77*clay_height(world * 29.1) * (1.0-smoothstep(0.012,0.042,foot));
         let falloff = 0.978 + 0.046 * up;
         value = value*falloff + (0.012 + 0.041*value) * grain;
     }

@@ -2,6 +2,7 @@
 
 use super::{
     arena::{pack_vertices_into, Geometry, GeometryStorage},
+    inspection,
     pipeline::{color_layout, create_pipeline, FragmentMode, ShaderModules},
     skin, Viewports, COLOR, VERTEX_BYTES,
 };
@@ -167,27 +168,11 @@ impl Viewports {
         let shaders = self
             .shaders
             .get_or_insert_with(|| ShaderModules::new(device));
-        let layout = self
+        let mat_layout = self
             .layout
-            .get_or_insert_with(|| color_layout(device, false));
-        let colors = self.colors.entry((COLOR, samples, clay)).or_default();
-        let mat_layout = colors
-            .pipeline
-            .get_or_insert_with(|| {
-                create_pipeline(
-                    device,
-                    shaders,
-                    COLOR,
-                    samples,
-                    Some(layout),
-                    false,
-                    false,
-                    false,
-                    false,
-                    FragmentMode::for_scene(clay),
-                )
-            })
-            .get_bind_group_layout(1);
+            .get_or_insert_with(|| color_layout(device, false))
+            .mat_bgl
+            .clone();
         if with_shadow {
             self.depth_pipeline.get_or_insert_with(|| {
                 create_pipeline(
@@ -197,6 +182,7 @@ impl Viewports {
                     1,
                     None,
                     true,
+                    false,
                     false,
                     false,
                     false,
@@ -210,17 +196,16 @@ impl Viewports {
             .flags
             .contains(wgpu::DownlevelFlags::BASE_VERTEX);
 
-        let mut any_blend = false;
+        // Track exact pipeline variants referenced by this mesh set:
+        // [skinned][lite][blend][cutout] and optical [skinned][blend].
+        let mut needed = [[[[false; 2]; 2]; 2]; 2];
         let mut any_rig = false;
         let mut optical_variants = [[false; 2]; 2];
         for mesh in meshes {
             let blend = mesh.opacity() < 1.0;
             let skinned = mesh.joints().is_some();
-            any_blend |= blend;
+            let optical = !clay && mesh.optics() != SurfaceOptics::Standard;
             any_rig |= skinned;
-            if !clay && mesh.optics() != SurfaceOptics::Standard {
-                optical_variants[usize::from(skinned)][usize::from(blend)] = true;
-            }
             let normal = mesh.finish().and_then(|f| f.normal_map.as_ref());
             let mat = MaterialKey::of(mesh.texture(), normal);
             let _ = self.ensure_material(ctx, &mat_layout, mat, mesh.texture(), normal)?;
@@ -229,35 +214,70 @@ impl Viewports {
                 .map(|v| v.samples())
                 .or_else(|| mesh.radiance().map(bytemuck::cast_slice));
             let _ = self.ensure_geometry(ctx, mesh, rad_samples, supports_base_vertex, false)?;
+            if optical {
+                optical_variants[usize::from(skinned)][usize::from(blend)] = true;
+            } else {
+                let lite = !clay && mesh.colors().is_none() && rad_samples.is_none();
+                let cutout = blend || inspection::needs_alpha_test(mesh, false);
+                needed[usize::from(skinned)][usize::from(lite)][usize::from(blend)]
+                    [usize::from(cutout)] = true;
+            }
         }
 
         let shaders = self.shaders.as_mut().expect("preload shaders");
-        let layout = self.layout.as_ref().expect("preload color layout");
+        let layout = &self
+            .layout
+            .as_ref()
+            .expect("preload color layout")
+            .pipeline_layout;
         let colors = self.colors.entry((COLOR, samples, clay)).or_default();
-        if any_blend {
-            colors.blend_pipeline.get_or_insert_with(|| {
-                create_pipeline(
-                    device,
-                    shaders,
-                    COLOR,
-                    samples,
-                    Some(layout),
-                    false,
-                    true,
-                    false,
-                    false,
-                    FragmentMode::for_scene(clay),
-                )
-            });
-        }
         if any_rig {
-            colors.rig.get_or_insert_with(|| {
-                skin::Pipelines::new(device, shaders, COLOR, samples, clay, &mut self.rig_depth)
-            });
+            colors
+                .rig
+                .get_or_insert_with(|| skin::Pipelines::new(device, shaders, &mut self.rig_depth));
+        }
+        for (lite_idx, by_blend) in needed[0].iter().enumerate() {
+            for (blend_idx, by_cutout) in by_blend.iter().enumerate() {
+                for (cutout_idx, &used) in by_cutout.iter().enumerate() {
+                    if used {
+                        colors.prepare_variant(
+                            device,
+                            shaders,
+                            COLOR,
+                            samples,
+                            layout,
+                            clay,
+                            lite_idx == 1,
+                            blend_idx == 1,
+                            cutout_idx == 1,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(rig) = &mut colors.rig {
+            for (lite_idx, by_blend) in needed[1].iter().enumerate() {
+                for (blend_idx, by_cutout) in by_blend.iter().enumerate() {
+                    for (cutout_idx, &used) in by_cutout.iter().enumerate() {
+                        if used {
+                            rig.prepare_variant(
+                                device,
+                                shaders,
+                                COLOR,
+                                samples,
+                                clay,
+                                lite_idx == 1,
+                                blend_idx == 1,
+                                cutout_idx == 1,
+                            );
+                        }
+                    }
+                }
+            }
         }
         for (skin_idx, row) in optical_variants.iter().enumerate() {
-            for (blend_idx, &needed) in row.iter().enumerate() {
-                if needed {
+            for (blend_idx, &used) in row.iter().enumerate() {
+                if used {
                     colors.optical.prepare_variant(
                         device,
                         shaders,

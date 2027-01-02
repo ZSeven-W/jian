@@ -18,21 +18,22 @@ struct Camera {
 
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(4) var inst_data: texture_2d<f32>;
+
+fn load_inst(id: u32, slot: i32) -> vec4<f32> {
+    let row = i32(id >> 8u);
+    let col = i32((id & 255u) << 2u) + slot;
+    return textureLoad(inst_data, vec2<i32>(col, row), 0);
+}
 
 struct Fragment {
     @builtin(position) clip: vec4<f32>,
-    @location(0) world: vec3<f32>,
-    @location(1) color: vec4<f32>,
+    @location(0) world_occ: vec4<f32>, // world.xyz, occlusion
+    @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) normal: vec3<f32>,
-    @location(4) occlusion: f32,
-    @location(5) finish: vec4<f32>,
-    @location(6) opacity: f32,
-    @location(7) layer: vec4<f32>, // specular, coat weight, coat roughness, sheen weight
-    @location(8) fabric: vec4<f32>, // sheen roughness, anisotropy, diffuse wrap, gain mode
-    @location(9) tint: vec4<f32>, // vertex color, strand coat
-    @location(10) radiance: vec4<f32>, // display RGB, capture weight
-    @location(11) @interpolate(flat) optics: u32,
+    @location(3) tint: vec4<f32>, // vertex color, strand coat
+    @location(4) radiance: vec4<f32>, // display RGB, capture weight
+    @location(5) @interpolate(flat, either) inst: u32,
 }
 
 fn visibility(p: vec3<f32>, diffuse: f32, geo: vec3<f32>, captured: bool) -> f32 {
@@ -197,35 +198,46 @@ fn nacre_light(base: vec3<f32>, N: vec3<f32>, V: vec3<f32>, L: vec3<f32>,
 
 @fragment
 fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
+    let world = in.world_occ.xyz;
+    let occlusion = in.world_occ.w;
+    let color = load_inst(in.inst, 0);
+    let inst_meta = load_inst(in.inst, 3);
+    let optics_f = floor(inst_meta.w * 0.5);
+    let optics = u32(optics_f);
+    let opacity = inst_meta.w - 2.0 * optics_f;
     // Face normals derived after non-uniform scale, for two-sided flat shading.
     let texel = textureSample(albedo, tex_sampler, in.uv);
-    let surface = in.color.rgb * in.tint.rgb;
-    let px = dpdx(in.world);
-    let py = dpdy(in.world);
+    let surface = color.rgb * in.tint.rgb;
+    let px = dpdx(world);
+    let py = dpdy(world);
     let tx = dpdx(in.uv);
     let ty = dpdy(in.uv);
-    var bump = textureSample(detail_map, tex_sampler, in.uv).xyz*2.0-1.0;
     let face = cross(px,py);
     let n = normalize(select(face, in.normal, dot(in.normal,in.normal)>1e-16));
     // A negative instance value encodes an unlit texture and its cutoff.
-    let unlit = in.color.a < 0.0;
-    let cutoff = select(in.color.a, -1.0-in.color.a, unlit);
+    let unlit = color.a < 0.0;
+    let cutoff = select(color.a, -1.0-color.a, unlit);
     // Preserve the area covered by subpixel threads as the camera moves.
     // A solid cutout still tests its original, full-resolution silhouette.
-    var alpha = in.opacity;
+    var alpha = opacity;
     if (alpha_test && cutoff > 0.0) {
-        if (in.opacity < 1.0) {
+        if (opacity < 1.0) {
             alpha *= texel.a;
         } else if (textureSampleLevel(albedo, tex_sampler, in.uv, 0.0).a < cutoff) {
             discard;
         }
     }
     if (unlit) {return vec4<f32>(surface * texel.rgb,alpha);}
+    let finish = load_inst(in.inst, 1);
+    let layer = load_inst(in.inst, 2);
+    let gain = inst_meta.z < 0.0;
+    let wrap_val = select(inst_meta.z, -1.0 - inst_meta.z, gain);
+    let fabric = vec4<f32>(inst_meta.x, inst_meta.y, wrap_val, select(0.0, 1.0, gain));
     // Orthographic view rays are parallel. Recover the view axis from the
     // depth row so a moving part does not drag the studio highlights.
     let vp = camera.view_projection;
     let parallel = camera.fog_end.w > 0.5;
-    let toward = normalize(select(camera.eye.xyz - in.world,
+    let toward = normalize(select(camera.eye.xyz - world,
         -vec3<f32>(vp[0].z,vp[1].z,vp[2].z), parallel));
     let norm_px = max(length(dpdx(n)),length(dpdy(n)));
     let facing = dot(n, toward);
@@ -247,14 +259,15 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     let raw_t = (px*ty.y-py*tx.y)*sign(determinant);
     let raw_b = (py*tx.x-px*ty.x)*sign(determinant);
     let tangent = raw_t-normal*dot(raw_t,normal);
-    if (in.finish.w > 0.0 && dot(tangent,tangent)>1e-18) {
+    if (finish.w > 0.0 && dot(tangent,tangent)>1e-18) {
+        let bump = textureSampleGrad(detail_map, tex_sampler, in.uv, tx, ty).xyz*2.0-1.0;
         let t = normalize(tangent);
         let b = cross(normal,t)*sign(dot(cross(normal,t),raw_b));
         // Measure both differential vectors in texels. UVs are normalized
         // independently on the two axes, including on packed strip atlases.
         let extent = vec2<f32>(textureDimensions(detail_map));
         let footprint = max(length(tx * extent), length(ty * extent));
-        let strength = in.finish.w/(1.0+0.12*footprint);
+        let strength = finish.w/(1.0+0.12*footprint);
         normal = normalize(normal*max(bump.z,0.15)+(t*bump.x+b*bump.y)*strength);
     }
     let diffuse = max(0.0, dot(normal, camera.light.xyz));
@@ -262,22 +275,22 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     var sunlight = 1.0;
     if (camera.eye.w > 0.0) {
         let measured = camera.fog_end.y > 0.5 && in.radiance.a > 0.0;
-        let lit = visibility(in.world, diffuse, shadow_axis, measured);
+        let lit = visibility(world, diffuse, shadow_axis, measured);
         // Avoid multiplying the baked fill by the new direct-light shadow.
         let protection = select(0.0, in.radiance.a, measured);
-        sunlight = mix(lit, 1.0, protection * mix(0.54, 0.87, in.fabric.z));
+        sunlight = mix(lit, 1.0, protection * mix(0.54, 0.87, fabric.z));
         let fill = vec3<f32>(0.87,0.91,1.0) * camera.light.w;
         light = mix(fill,light,lit);
         let view = toward;
         let edge = pow(1.0-clamp(dot(view,normal),0.0,1.0),3.0);
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
-    var rgb = surface * texel.rgb * light * in.occlusion;
+    var rgb = surface * texel.rgb * light * occlusion;
     // Opt-in metallic/roughness lighting. The original flat material path
     // stays unchanged for clients that do not provide a surface finish.
-    if (in.finish.x >= 0.0) {
-        let m = in.finish.x;
-        let rough = clamp(in.finish.y,0.12,1.0);
+    if (finish.x >= 0.0) {
+        let m = finish.x;
+        let rough = clamp(finish.y,0.12,1.0);
         let V = toward;
         let L = camera.light.xyz;
         let H = normalize(V+L);
@@ -287,7 +300,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let nh = max(dot(normal,H),0.0);
         let hv = max(dot(H,V),0.0);
         let base = pow(max(surface*texel.rgb,vec3<f32>(0.0)),vec3<f32>(2.2));
-        let specularWeight = in.layer.x;
+        let specularWeight = layer.x;
         let f0 = mix(vec3<f32>(0.04*specularWeight),base,m);
         let f = f0+(1.0-f0)*pow(1.0-hv,5.0);
         let a2 = rough*rough*rough*rough;
@@ -304,14 +317,14 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
         let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
         let lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
-        var energy = lit*pow(in.occlusion,1.8)+base*in.finish.z*2.6;
-        let ao = in.occlusion*in.occlusion;
+        var energy = lit*pow(occlusion,1.8)+base*finish.z*2.6;
+        let ao = occlusion*occlusion;
         // These are opt-in surfaces. Ordinary materials, captured scans
         // and the independent matte inspection pass keep their defaults.
-        if (in.optics == 1u) {
-            let leather = coated_leather(base,refl,nv,diffuse,sunlight,ao,in.layer,rough,norm_px);
-            energy = mix(energy, leather, (1.-m)*smoothstep(0.,0.33,in.layer.y)) + base*in.finish.z;
-        } else if (in.optics == 2u) {
+        if (optics == 1u) {
+            let leather = coated_leather(base,refl,nv,diffuse,sunlight,ao,layer,rough,norm_px);
+            energy = mix(energy, leather, (1.-m)*smoothstep(0.,0.33,layer.y)) + base*finish.z;
+        } else if (optics == 2u) {
             // A sheer knit is more opaque towards the silhouette. Apply
             // the longer optical path to the true texture coverage once.
             let path = 1. / (0.147 + 0.853*pow(nv,0.944));
@@ -331,17 +344,17 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let card = exp(-span*span)*(1.-grazing);
             let silk = vec3<f32>(0.98,0.935,0.89)*specularWeight*
                 (0.048*gloss+0.015*pow(nv,2.1)+0.414*card);
-            energy = ao*(nylon+silk*sunlight+0.009*in.layer.w*grazing) + base*in.finish.z;
-        } else if (in.optics == 3u) {
+            energy = ao*(nylon+silk*sunlight+0.009*layer.w*grazing) + base*finish.z;
+        } else if (optics == 3u) {
             let along = raw_b-n*dot(raw_b,n);
             var T = cross(normal,vec3<f32>(0.,0.,1.));
             if (dot(along,along)>1e-14) { T=along; }
             if (dot(T,T)<1e-14) { T=vec3<f32>(0.,1.,0.); }
-            let hair = fiber_optics(base,normal,V,L,normalize(T),ao,sunlight,rough,specularWeight,in.fabric.y);
-            energy = mix(energy,hair,1.-m)+base*in.finish.z;
-        } else if (in.optics == 4u) {
-            let pearl = nacre_light(base,normal,V,L,rough,in.layer,camera.light.w,sunlight,norm_px);
-            energy = mix(pearl*ao + base*in.finish.z*2.6,energy,m);
+            let hair = fiber_optics(base,normal,V,L,normalize(T),ao,sunlight,rough,specularWeight,fabric.y);
+            energy = mix(energy,hair,1.-m)+base*finish.z;
+        } else if (optics == 4u) {
+            let pearl = nacre_light(base,normal,V,L,rough,layer,camera.light.w,sunlight,norm_px);
+            energy = mix(pearl*ao + base*finish.z*2.6,energy,m);
         }
         let film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));
@@ -352,11 +365,11 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // dynamic lighting, tangent-space detail and the physical silhouette.
     let cast_weight = select(1.0, mix(0.71, 1.0, sunlight),
                       camera.eye.w > 0.0 && camera.fog_end.y > 0.5);
-    let captured = select(in.radiance.rgb * in.color.rgb * cast_weight,
-                          rgb * in.radiance.rgb * (255. / 128.), in.fabric.w > 0.5);
+    let captured = select(in.radiance.rgb * color.rgb * cast_weight,
+                          rgb * in.radiance.rgb * (255. / 128.), fabric.w > 0.5);
     rgb = mix(rgb, captured, in.radiance.a);
     if (camera.fog_end.x > camera.fog.w) {
-        let depth = distance(camera.eye.xyz,in.world);
+        let depth = distance(camera.eye.xyz,world);
         rgb = mix(rgb,camera.fog.rgb,smoothstep(camera.fog.w,camera.fog_end.x,depth)*0.80);
     }
     return vec4<f32>(rgb, alpha);

@@ -435,3 +435,254 @@ fn fused_3d_with_2d_hud_supports_bgra8_unorm_root_target() {
         "Bgra8Unorm vs Rgba8Unorm max_diff={max_diff}"
     );
 }
+
+#[test]
+fn opacity_optics_packing_round_trips_all_surface_optics() {
+    let cube = Mesh3d::cube();
+    let all_optics = [
+        SurfaceOptics::Standard,
+        SurfaceOptics::Patent,
+        SurfaceOptics::Sheer,
+        SurfaceOptics::Hair,
+        SurfaceOptics::Nacre,
+    ];
+    for optics in all_optics {
+        for opacity in [0.0_f32, 0.25, 0.5, 0.99, 1.0] {
+            let obj = jian_widgets::scene3d::Object3d::new(
+                1,
+                cube.clone().with_optics(optics),
+                Mat4::IDENTITY,
+                jian_widgets::Color::WHITE,
+            );
+            let mut inst_data = Vec::new();
+            let row = pack_color_row(&obj, opacity, 300, &mut inst_data);
+            assert_eq!(row.inst_id, 300);
+            assert_eq!(inst_data.len(), 4);
+            let packed = inst_data[3][3];
+            let decoded_optics = (packed * 0.5).floor() as u8;
+            let decoded_opacity = packed - 2.0 * f32::from(decoded_optics);
+            assert_eq!(decoded_optics, optics as u8, "opacity={opacity}");
+            assert!(
+                (decoded_opacity - opacity).abs() <= 1e-6,
+                "optics={optics:?} opacity={opacity} decoded={decoded_opacity}"
+            );
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn inst_data_table_growth_and_mixed_shader_variants_render_cleanly() {
+    use crate::{Color4, GpuRenderer, RenderScene, SceneOp};
+    use jian_widgets::scene3d::{Camera3d, Finish3d, Object3d, Texture3d};
+    use std::sync::Arc;
+
+    let Ok(ctx) = GpuContext::new_headless(jian_gpu::GpuConfig::default()) else {
+        return;
+    };
+    let (w, h) = (96u32, 96u32);
+    let target = OffscreenTarget::new(&ctx, w, h).expect("offscreen");
+    let mut renderer = GpuRenderer::new(&ctx);
+
+    let camera = Camera3d {
+        eye: Vec3::new(0.0, 0.0, 5.0),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_y: 0.9,
+        orthographic_height: None,
+        near: 0.1,
+        far: 100.0,
+    };
+
+    // Frame 1: mixed pipeline variants in one pass (lite rigid opaque + cutout,
+    // full vertex-colored, lite skinned opaque + cutout, optical Patent/Sheer/Hair/Nacre).
+    let base_cube = Mesh3d::cube();
+    let vcount = base_cube.positions().len();
+    let vcol_cube = base_cube
+        .clone()
+        .with_colors(vec![[255, 220, 120, 255]; vcount])
+        .unwrap();
+    let mut cutout_tex = Texture3d::from_rgba8(1, 1, vec![255, 255, 255, 255]).unwrap();
+    cutout_tex.cutoff = 0.5;
+    let cutout_cube = base_cube.clone().with_texture(cutout_tex.clone()).unwrap();
+    let mut rig_cube = base_cube
+        .clone()
+        .bind_skin(vec![VertexWeights::single(0); vcount].into(), 1)
+        .unwrap();
+    rig_cube.pose_skin(&[Mat4::IDENTITY]).unwrap();
+    let mut rig_cutout = cutout_cube
+        .clone()
+        .bind_skin(vec![VertexWeights::single(0); vcount].into(), 1)
+        .unwrap();
+    rig_cutout.pose_skin(&[Mat4::IDENTITY]).unwrap();
+
+    let mut mixed_scene = Scene3d {
+        camera,
+        light_direction: Vec3::new(0.3, 0.8, 0.5).normalize(),
+        ambient: 0.35,
+        shadow: Some((Vec3::ZERO, 6.0)),
+        ..Default::default()
+    };
+    let variants: Vec<(Mesh3d, Vec3, jian_widgets::Color)> = vec![
+        (
+            base_cube.clone(),
+            Vec3::new(-1.8, 1.0, 0.0),
+            jian_widgets::Color::rgb_u8(220, 60, 60),
+        ),
+        (
+            cutout_cube,
+            Vec3::new(-0.6, 1.0, 0.0),
+            jian_widgets::Color::rgb_u8(60, 200, 80),
+        ),
+        (
+            vcol_cube,
+            Vec3::new(0.6, 1.0, 0.0),
+            jian_widgets::Color::WHITE,
+        ),
+        (
+            rig_cube.clone(),
+            Vec3::new(1.8, 1.0, 0.0),
+            jian_widgets::Color::rgb_u8(70, 120, 230),
+        ),
+        (
+            rig_cutout,
+            Vec3::new(-1.8, -1.0, 0.0),
+            jian_widgets::Color::rgb_u8(210, 140, 50),
+        ),
+        (
+            base_cube
+                .clone()
+                .with_finish(Finish3d {
+                    opacity: 1.0,
+                    metallic: 0.0,
+                    roughness: 0.25,
+                    emission: 0.0,
+                    normal_scale: 0.0,
+                    normal_map: None,
+                })
+                .unwrap()
+                .with_optics(SurfaceOptics::Patent),
+            Vec3::new(-0.6, -1.0, 0.0),
+            jian_widgets::Color::rgb_u8(40, 40, 50),
+        ),
+        (
+            base_cube
+                .clone()
+                .with_finish(Finish3d {
+                    opacity: 0.5,
+                    metallic: 0.0,
+                    roughness: 0.35,
+                    emission: 0.0,
+                    normal_scale: 0.0,
+                    normal_map: None,
+                })
+                .unwrap()
+                .with_optics(SurfaceOptics::Sheer),
+            Vec3::new(0.6, -1.0, 0.0),
+            jian_widgets::Color::rgb_u8(180, 160, 220),
+        ),
+        (
+            base_cube
+                .clone()
+                .with_finish(Finish3d {
+                    opacity: 1.0,
+                    metallic: 0.0,
+                    roughness: 0.3,
+                    emission: 0.0,
+                    normal_scale: 0.0,
+                    normal_map: None,
+                })
+                .unwrap()
+                .with_optics(SurfaceOptics::Nacre),
+            Vec3::new(1.8, -1.0, 0.0),
+            jian_widgets::Color::rgb_u8(230, 225, 220),
+        ),
+    ];
+    for (idx, (mesh, pos, color)) in variants.into_iter().enumerate() {
+        mixed_scene.objects.push(Object3d::new(
+            idx as u64 + 1,
+            mesh,
+            Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(0.55)),
+            color,
+        ));
+    }
+
+    let mut r1 = RenderScene::new(Color4::TRANSPARENT);
+    r1.push(SceneOp::Viewport3d(
+        RectF::new(0.0, 0.0, w as f32, h as f32),
+        Arc::new(mixed_scene.clone()),
+    ));
+    let px1 = renderer
+        .capture_offscreen(&ctx, &target, &r1)
+        .expect("mixed variants render");
+    assert!(
+        px1.as_chunks::<4>().0.iter().any(|p| p[3] > 200),
+        "mixed variants frame must render visible pixels"
+    );
+    assert_eq!(renderer.viewports.targets[0].inst_rows, 4);
+
+    // Frame 2: grow past 1,024 color instances (4 initial rows -> 8 rows) with
+    // a skinned mesh active so `ensure_inst_capacity` refreshes both rigid and
+    // skinned Group 0 bind groups, and put the last instance (`inst_id > 1024`)
+    // centered in front of the camera in bright red to prove row >= 4 lookup.
+    let mut big_scene = Scene3d {
+        camera,
+        light_direction: Vec3::new(0.0, 0.0, 1.0),
+        ambient: 0.9,
+        shadow: Some((Vec3::ZERO, 6.0)),
+        ..Default::default()
+    };
+    for i in 0..1050u64 {
+        big_scene.objects.push(Object3d::new(
+            i + 1,
+            base_cube.clone(),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -8.0)) * Mat4::from_scale(Vec3::splat(0.05)),
+            jian_widgets::Color::rgb_u8(20, 40, 220),
+        ));
+    }
+    big_scene.objects.push(Object3d::new(
+        2000,
+        rig_cube,
+        Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)) * Mat4::from_scale(Vec3::splat(2.0)),
+        jian_widgets::Color::rgb_u8(240, 30, 30),
+    ));
+    let mut r2 = RenderScene::new(Color4::TRANSPARENT);
+    r2.push(SceneOp::Viewport3d(
+        RectF::new(0.0, 0.0, w as f32, h as f32),
+        Arc::new(big_scene),
+    ));
+    let px2 = renderer
+        .capture_offscreen(&ctx, &target, &r2)
+        .expect("grown inst_data render");
+    assert!(
+        renderer.viewports.targets[0].inst_rows >= 8,
+        "inst_rows should grow to >= 8, got {}",
+        renderer.viewports.targets[0].inst_rows
+    );
+    let center = ((h / 2) * w + (w / 2)) as usize * 4;
+    let [r, g, b, a] = [
+        px2[center],
+        px2[center + 1],
+        px2[center + 2],
+        px2[center + 3],
+    ];
+    assert!(
+        a > 240 && r > 150 && g < 90 && b < 90,
+        "expected red skinned hero cube from inst_data row >= 4, got rgba=({r},{g},{b},{a})"
+    );
+
+    // Frame 3: clay inspection pass sharing the same `Fragment` contract.
+    mixed_scene.clay = true;
+    let mut r3 = RenderScene::new(Color4::TRANSPARENT);
+    r3.push(SceneOp::Viewport3d(
+        RectF::new(0.0, 0.0, w as f32, h as f32),
+        Arc::new(mixed_scene),
+    ));
+    let px3 = renderer
+        .capture_offscreen(&ctx, &target, &r3)
+        .expect("clay pass render");
+    assert!(
+        px3.as_chunks::<4>().0.iter().any(|p| p[3] > 200),
+        "clay pass must render visible pixels"
+    );
+}
