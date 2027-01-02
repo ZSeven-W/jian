@@ -193,6 +193,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         }
         normal = normalize(mix(normal, strand, in.tint.a));
     }
+    let softbox = camera.fog_end.y > 0.5;
+    let world_sky = !softbox && (camera.sky_horizon.w > 0.5);
+    let L_dir = camera.light.xyz;
     let determinant = tx.x*ty.y-tx.y*ty.x;
     let raw_t = (px*ty.y-py*tx.y)*sign(determinant);
     let raw_b = (py*tx.x-px*ty.x)*sign(determinant);
@@ -205,7 +208,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         // independently on the two axes, including on packed strip atlases.
         let extent = vec2<f32>(textureDimensions(detail_map));
         let footprint = max(length(tx * extent), length(ty * extent));
-        if (fabric.z > 0.0 && camera.fog_end.y > 0.5) {
+        if (fabric.z > 0.0 && softbox) {
             // Keep dimples on the bind UVs. Jitter each cell centre and
             // taper to zero inside the cell, before the wrap seam.
             let grid = round(extent * clamp(1056.0/max(extent.x, extent.y), 1.0, 7.0));
@@ -222,11 +225,11 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let strength = finish.w/(1.0+0.12*footprint);
         normal = normalize(normal*max(bump.z,0.15)+(t*bump.x+b*bump.y)*strength);
     }
-    let diffuse = max(0.0, dot(normal, camera.light.xyz));
+    let diffuse = max(0.0, dot(normal, L_dir));
     var light = vec3<f32>(mix(diffuse, 1.0, camera.light.w));
     var sunlight = 1.0;
     if (camera.eye.w > 0.0) {
-        let measured = camera.fog_end.y > 0.5 && in.radiance.a > 0.0;
+        let measured = softbox && in.radiance.a > 0.0;
         let lit = visibility(world, diffuse, shadow_axis, measured);
         // Avoid multiplying the baked fill by the new direct-light shadow.
         let protection = select(0.0, in.radiance.a, measured);
@@ -247,7 +250,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let m = finish.x;
         let rough = clamp(finish.y,0.12,1.0);
         let V = toward;
-        let L = camera.light.xyz;
+        let L = L_dir;
         let H = normalize(V+L);
         // The lifted strand normal can coincide with V. Round-off above
         // one would give the softbox fringe a negative base for pow.
@@ -273,15 +276,16 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         if (camera.env_cfg.w > 0.0) {
             sky = mix(camera.sky_ground.rgb, camera.sky_top.rgb, refl.y * 0.5 + 0.5) * camera.env_cfg.w;
             env = (sky + camera.sky_sun.rgb * pow(max(dot(refl, L), 0.0), 32.0) * camera.env_cfg.w) * (f0 + (1.0 - f0) * rim) * (1.0 - rough * 0.62);
-            indirect = mix(camera.sky_ground.rgb, camera.sky_top.rgb, normal.y * 0.5 + 0.5) * (camera.light.w * camera.env_cfg.w);
+            indirect = mix(camera.sky_horizon.rgb, camera.sky_top.rgb, max(normal.y, 0.0)) * (camera.light.w * camera.env_cfg.w);
         }
-        let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
-        var lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
+        let key_rgb = select(vec3<f32>(1.0, 0.91, 0.80), camera.sky_sun.rgb * 1.4, world_sky);
+        let key = key_rgb * diffuse * sunlight;
+        var lit = base * (1.0 - m) * (indirect + key * 0.88) + key * spec * 2.4 + env;
         if (camera.env_cfg.x > 0.0) {
             lit += eval_lights(world, normal, base * (1.0 - m) + f0 * 0.35);
         }
-        var energy = lit*pow(occlusion,1.8)+base*finish.z*2.6;
-        if (camera.fog_end.y > 0.5) {
+        var energy = lit*pow(occlusion,1.65)+base*finish.z*2.8;
+        if (softbox) {
             // Broad source with a continuous terminator and a cool edge bounce.
             // Derive the frame from the view so highlights track a moving pose.
             let ndl = dot(normal,L);
@@ -361,7 +365,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
                 (vec3<f32>(0.33)*exp(-p*p)+sqrt(base)*0.38*exp(-s*s));
             energy += mix(fabric_spec, strand_spec, in.tint.a)*fabric.y*sunlight*ao;
         }
-        if (layer.w>0.0) {
+        if (!world_sky && layer.w>0.0) {
             let nap = fabric.x;
             let tint_sheen = mix(vec3<f32>(1.0),sqrt(base),0.68);
             let fuzz = pow(clamp(1.0-nv,0.0,1.0),mix(6.0,1.1,nap));
@@ -375,7 +379,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let fresnel = 0.04 + 0.96*pow(clamp(1.0-nv,0.0,1.0),5.0);
             let coat = layer.y*fresnel;
             let direct = pow(nh,mix(360.0,4.0,cr*cr))*(1.0-0.88*cr);
-            let band = exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0));
+            let band = select(exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0)), 0.0, world_sky);
             let coatEnv = sky*(1.0-0.72*cr)+vec3<f32>(band*4.0*(1.0-cr));
             energy = energy*(1.0-coat)+ao*(coat*coatEnv+vec3<f32>(layer.y*direct*sunlight*0.68));
         }
@@ -383,7 +387,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         // narrow, tinted bands on woven satin. The underside receives only
         // attenuated bounce and the opposite card, not a mirror of the key.
         let satinWeight = smoothstep(0.54,0.86,fabric.y) * smoothstep(0.16,0.38,layer.w) * (1.0-m);
-        if (parallel && camera.fog_end.y > 0.5 && satinWeight > 0.0) {
+        if (parallel && softbox && satinWeight > 0.0) {
             let sideAxis = normalize(vec3<f32>(vp[0].x,vp[1].x,vp[2].x));
             let sx = dot(normal,sideAxis);
             let main = clamp(1.21*dot(L,sideAxis),-0.84,0.84);
@@ -411,13 +415,13 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // Relative capture only changes exposure. It preserves paint,
     // dynamic lighting, tangent-space detail and the physical silhouette.
     let cast_weight = select(1.0, mix(0.71, 1.0, sunlight),
-                      camera.eye.w > 0.0 && camera.fog_end.y > 0.5);
+                      camera.eye.w > 0.0 && softbox);
     let captured = select(in.radiance.rgb * color.rgb * cast_weight,
                           rgb * in.radiance.rgb * (255. / 128.), fabric.w > 0.5);
     rgb = mix(rgb, captured, in.radiance.a);
     // The woven-cloth grain is unrelated to a strand's material. Keep
     // captured strand radiance intact, even for highly anisotropic hair.
-    if (camera.fog_end.y > 0.5 && in.tint.a == 0.0 && fabric.z <= 0.0) {
+    if (softbox && in.tint.a == 0.0 && fabric.z <= 0.0) {
         // Subtle matte grain. Pixel-locked to avoid noise flicker at rest.
         var seed = vec2<u32>(in.clip.xy);
         seed = ((seed >> vec2<u32>(4u)) ^ seed.yx) * vec2<u32>(2246822519u,3266489917u);
@@ -437,8 +441,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             vec3<f32>(1.,0.66,0.8)*fibers*yarn,in.radiance.a*(1.-fabric.w));
     }
     if (camera.fog_end.x > camera.fog.w) {
-        let depth = distance(camera.eye.xyz,world);
-        rgb = mix(rgb,camera.fog.rgb,smoothstep(camera.fog.w,camera.fog_end.x,depth)*0.80);
+        let depth = distance(camera.eye.xyz, world);
+        let fog_f = select(smoothstep(camera.fog.w, camera.fog_end.x, depth), 1.0 - exp(-depth * 1.12 / camera.fog_end.x), world_sky);
+        rgb = mix(rgb, camera.fog.rgb, fog_f * 0.80);
     }
     return vec4<f32>(rgb, alpha);
 }

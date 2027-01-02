@@ -243,6 +243,7 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
         let edge = pow(1.0-clamp(dot(view,normal),0.0,1.0),3.0);
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
+    let world_sky = (camera.fog_end.y <= 0.5) && (camera.sky_horizon.w > 0.5);
     var rgb = surface * texel.rgb * light * occlusion;
     if (finish.x < 0.0 && (camera.env_cfg.x > 0.0 || camera.env_cfg.z > 0.5)) {
         var c = rgb;
@@ -287,12 +288,13 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
             env = (sky + camera.sky_sun.rgb * sun_r * ibl * 1.8) * (f0 + (1.0 - f0) * rim) * (1.0 - rough * 0.62);
             indirect = select(mix(camera.sky_horizon.rgb, camera.sky_ground.rgb, -normal.y), mix(camera.sky_horizon.rgb, camera.sky_top.rgb, normal.y), normal.y >= 0.0) * camera.light.w * ibl;
         }
-        let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
-        var lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
+        let key_rgb = select(vec3<f32>(1.0, 0.91, 0.80), camera.sky_sun.rgb * 1.4, world_sky);
+        let key = key_rgb * diffuse * sunlight;
+        var lit = base * (1.0 - m) * (indirect + key * 0.88) + key * spec * 2.4 + env;
         if (camera.env_cfg.x > 0.0) {
             lit += eval_lights(world, normal, V, base, f0, m, rough);
         }
-        var energy = lit*pow(occlusion,1.8)+base*finish.z*2.6;
+        var energy = lit*pow(occlusion,1.65)+base*finish.z*2.8;
         if (camera.fog_end.y > 0.5) {
             let ndl = dot(normal,L);
             let wrap = smoothstep(-0.80, 1.13, ndl);
@@ -351,7 +353,7 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
             let fabric_spec = (0.12+3.6*f0)*mix(specularWeight,1.0,m)*lobe;
             energy += fabric_spec*fabric.y*sunlight*ao;
         }
-        if (layer.w>0.0) {
+        if (!world_sky && layer.w>0.0) {
             let nap = fabric.x;
             let tint_sheen = mix(vec3<f32>(1.0),sqrt(base),0.68);
             let fuzz = pow(clamp(1.0-nv,0.0,1.0),mix(6.0,1.1,nap));
@@ -365,7 +367,7 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
             let fresnel = 0.04 + 0.96*pow(clamp(1.0-nv,0.0,1.0),5.0);
             let coat = layer.y*fresnel;
             let direct = pow(nh,mix(360.0,4.0,cr*cr))*(1.0-0.88*cr);
-            let band = exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0));
+            let band = select(exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0)), 0.0, world_sky);
             let coatEnv = sky*(1.0-0.72*cr)+vec3<f32>(band*4.0*(1.0-cr));
             energy = energy*(1.0-coat)+ao*(coat*coatEnv+vec3<f32>(layer.y*direct*sunlight*0.68));
         }
@@ -402,8 +404,9 @@ fn fs_lite(in: LiteFragment) -> @location(0) vec4<f32> {
         rgb += vec3<f32>((dither - 0.5) * (0.014 + weaveNoise));
     }
     if (camera.fog_end.x > camera.fog.w) {
-        let depth = distance(camera.eye.xyz,world);
-        rgb = mix(rgb,camera.fog.rgb,smoothstep(camera.fog.w,camera.fog_end.x,depth)*0.80);
+        let depth = distance(camera.eye.xyz, world);
+        let fog_f = select(smoothstep(camera.fog.w, camera.fog_end.x, depth), 1.0 - exp(-depth * 1.12 / camera.fog_end.x), world_sky);
+        rgb = mix(rgb, camera.fog.rgb, fog_f * 0.80);
     }
     return vec4<f32>(rgb, alpha);
 }

@@ -357,7 +357,15 @@ pub(super) fn create_pipeline(
             depth_write_enabled: Some(!blend),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: Default::default(),
-            bias: Default::default(),
+            bias: if depth {
+                wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.85,
+                    clamp: 0.0,
+                }
+            } else {
+                Default::default()
+            },
         }),
         multisample: wgpu::MultisampleState {
             count: samples,
