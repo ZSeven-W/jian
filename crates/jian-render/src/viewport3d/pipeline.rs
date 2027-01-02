@@ -1,6 +1,72 @@
 use super::skin::PALETTE_BYTES;
-use super::{wgpu, COLOR, DEPTH, INSTANCE_BYTES, VERTEX_BYTES};
+use super::{wgpu, DEPTH, INSTANCE_BYTES, VERTEX_BYTES};
 use std::num::NonZeroU64;
+
+/// Cached WGSL shader modules compiled once per device so creating format/mode
+/// pipeline variants avoids re-parsing the same WGSL source repeatedly.
+pub(super) struct ShaderModules {
+    main: Option<wgpu::ShaderModule>,
+    lite: Option<wgpu::ShaderModule>,
+    clay: Option<wgpu::ShaderModule>,
+    optical: Option<wgpu::ShaderModule>,
+}
+
+impl ShaderModules {
+    pub(super) fn new(_device: &wgpu::Device) -> Self {
+        Self {
+            main: None,
+            lite: None,
+            clay: None,
+            optical: None,
+        }
+    }
+
+    fn ensure_main(&mut self, device: &wgpu::Device) {
+        self.main.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("jian-3d-shader"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/viewport3d.wgsl").into()),
+            })
+        });
+    }
+
+    fn ensure_lite(&mut self, device: &wgpu::Device) {
+        self.lite.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("jian-3d-lite"),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("../shaders/viewport3d_lite.wgsl").into(),
+                ),
+            })
+        });
+    }
+
+    fn ensure_fragment(&mut self, device: &wgpu::Device, mode: FragmentMode) {
+        match mode {
+            FragmentMode::Color => self.ensure_main(device),
+            FragmentMode::Clay => {
+                self.clay.get_or_insert_with(|| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("jian-3d-clay"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            include_str!("../shaders/clay3d.wgsl").into(),
+                        ),
+                    })
+                });
+            }
+            FragmentMode::Optical => {
+                self.optical.get_or_insert_with(|| {
+                    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("jian-3d-optics"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            include_str!("../shaders/optics3d.wgsl").into(),
+                        ),
+                    })
+                });
+            }
+        }
+    }
+}
 
 pub(super) fn shadow_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLayout {
     use wgpu::{BindingType as B, ShaderStages as Stages};
@@ -37,9 +103,15 @@ pub(super) fn shadow_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineL
     })
 }
 
-// The two color pipelines share an explicit layout so switching depth writes
-// off for translucent surfaces never invalidates the camera or material groups.
-pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLayout {
+pub(super) struct ColorLayoutBundle {
+    pub(super) pipeline_layout: wgpu::PipelineLayout,
+    pub(super) view_bgl: wgpu::BindGroupLayout,
+    pub(super) mat_bgl: wgpu::BindGroupLayout,
+}
+
+// Color pipelines share an explicit layout so switching opaque/cutout/blend/
+// lite modes never invalidates camera, instance-data, or material bind groups.
+pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> ColorLayoutBundle {
     use wgpu::{BindingType as B, SamplerBindingType as Sampler, ShaderStages as Stages};
     let slot = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
         binding,
@@ -76,12 +148,18 @@ pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLa
             },
         ));
     }
-    let camera = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    // Non-filterable Rgba32Float instance material table (native on WebGL2 via texelFetch).
+    entries.push(slot(
+        4,
+        Stages::FRAGMENT,
+        tex(wgpu::TextureSampleType::Float { filterable: false }),
+    ));
+    let view_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("jian-3d-view"),
         entries: &entries,
     });
     let rgba = tex(wgpu::TextureSampleType::Float { filterable: true });
-    let images = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let mat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("jian-3d-images"),
         entries: &[
             slot(0, Stages::FRAGMENT, rgba),
@@ -89,11 +167,16 @@ pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLa
             slot(2, Stages::FRAGMENT, rgba),
         ],
     });
-    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("jian-3d-color"),
-        bind_group_layouts: &[Some(&camera), Some(&images)],
+        bind_group_layouts: &[Some(&view_bgl), Some(&mat_bgl)],
         immediate_size: 0,
-    })
+    });
+    ColorLayoutBundle {
+        pipeline_layout,
+        view_bgl,
+        mat_bgl,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -116,19 +199,29 @@ impl FragmentMode {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_pipeline(
     device: &wgpu::Device,
+    shaders: &mut ShaderModules,
+    color_format: wgpu::TextureFormat,
     samples: u32,
     layout: Option<&wgpu::PipelineLayout>,
     depth: bool,
     blend: bool,
     opaque: bool,
     rig: bool,
+    lite: bool,
     mode: FragmentMode,
 ) -> wgpu::RenderPipeline {
     // Pack occlusion with the normal to keep locations 14 and 15 for skinning.
     const VERTEX: &[wgpu::VertexAttribute] =
-        &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x4,13 => Unorm8x4];
-    const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x3];
-    const RIG: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![14=>Uint8x4,15=>Float32x4];
+        &wgpu::vertex_attr_array![0 => Float32x3, 6 => Float32x2, 7 => Float32x4, 13 => Unorm8x4];
+    // 64-byte instance row: affine 3x4 transform + capture params + u32 inst_id (+ 4B pad).
+    const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+        1 => Float32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+        4 => Float32x2,
+        5 => Uint32,
+    ];
+    const RIG: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![14 => Uint8x4, 15 => Float32x4];
     let mut buffers = vec![
         wgpu::VertexBufferLayout {
             array_stride: VERTEX_BYTES,
@@ -141,7 +234,7 @@ pub(super) fn create_pipeline(
             attributes: INSTANCE,
         },
     ];
-    if !depth {
+    if !depth && !lite {
         const FIRST: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![8 => Unorm8x4];
         const SECOND: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![10 => Unorm8x4];
         for attributes in [FIRST, SECOND] {
@@ -159,49 +252,58 @@ pub(super) fn create_pipeline(
             attributes: RIG,
         });
     }
-    let entry = match (depth, rig) {
-        (true, true) => "vs_shadow_skin",
-        (true, false) => "vs_shadow",
-        (false, true) => "vs_skin",
-        (false, false) => "vs_main",
+    let entry = match (depth, rig, lite) {
+        (true, true, _) => "vs_shadow_skin",
+        (true, false, _) => "vs_shadow",
+        (false, true, true) => "vs_skin_lite",
+        (false, true, false) => "vs_skin",
+        (false, false, true) => "vs_lite",
+        (false, false, false) => "vs_main",
     };
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("jian-3d-shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/viewport3d.wgsl").into()),
-    });
-    // Keep shader expression budgets independent. Each surface mode
-    // uses the exact same projection, rig, depth pass and bindings.
-    let fragment = match mode {
-        FragmentMode::Clay => Some(("jian-3d-clay", include_str!("../shaders/clay3d.wgsl"))),
-        FragmentMode::Optical => Some(("jian-3d-optics", include_str!("../shaders/optics3d.wgsl"))),
-        FragmentMode::Color => None,
+    let frag_entry = if lite { "fs_lite" } else { "fs_main" };
+    let use_lite = !depth && lite;
+    if use_lite {
+        shaders.ensure_lite(device);
+    } else {
+        shaders.ensure_main(device);
+        if !depth {
+            shaders.ensure_fragment(device, mode);
+        }
     }
-    .map(|(label, code)| {
-        device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(code.into()),
-        })
-    });
+    let vertex_module = if use_lite {
+        shaders.lite.as_ref().expect("lite shader")
+    } else {
+        shaders.main.as_ref().expect("main shader")
+    };
+    let fragment_module = if use_lite {
+        shaders.lite.as_ref().expect("lite shader")
+    } else {
+        match mode {
+            FragmentMode::Color => shaders.main.as_ref().expect("main shader"),
+            FragmentMode::Clay => shaders.clay.as_ref().expect("clay shader"),
+            FragmentMode::Optical => shaders.optical.as_ref().expect("optical shader"),
+        }
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("jian-3d-pipeline"),
         layout,
         vertex: wgpu::VertexState {
-            module: &shader,
+            module: vertex_module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
             buffers: &buffers,
         },
         fragment: (!depth).then_some(wgpu::FragmentState {
-            module: fragment.as_ref().unwrap_or(&shader),
-            entry_point: Some("fs_main"),
-            // Specialize away discard on opaque draws. Alpha-tested or blended
-            // textures still use the full shader.
+            module: fragment_module,
+            entry_point: Some(frag_entry),
+            // Specialize away discard on opaque draws so TBDR HSR and Early-Z
+            // stay active per material even when other objects in the scene use cutoff.
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: if opaque { &[("alpha_test", 0.0)] } else { &[] },
                 ..Default::default()
             },
             targets: &[Some(wgpu::ColorTargetState {
-                format: COLOR,
+                format: color_format,
                 blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -227,15 +329,55 @@ pub(super) fn create_pipeline(
     })
 }
 
-// Lazy per-mode color pipelines. Both modes use a single depth pipeline
-// so cached shadow bind groups remain compatible between viewport toggles.
+/// Lazy rigid color pipelines indexed by `[lite][blend][cutout]`.
 #[derive(Default)]
 pub(super) struct SurfacePipelines {
     pub(super) optical: OpticalPipelines,
-    pub(super) opaque_pipe: Option<wgpu::RenderPipeline>,
-    pub(super) pipeline: Option<wgpu::RenderPipeline>,
     pub(super) rig: Option<super::skin::Pipelines>,
-    pub(super) blend_pipeline: Option<wgpu::RenderPipeline>,
+    variants: [[[Option<wgpu::RenderPipeline>; 2]; 2]; 2],
+}
+
+impl SurfacePipelines {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_variant(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
+        samples: u32,
+        layout: &wgpu::PipelineLayout,
+        clay: bool,
+        lite: bool,
+        blend: bool,
+        cutout: bool,
+    ) {
+        let use_lite = lite && !clay;
+        let cutout_key = usize::from(blend || cutout);
+        self.variants[usize::from(use_lite)][usize::from(blend)][cutout_key].get_or_insert_with(
+            || {
+                create_pipeline(
+                    device,
+                    shaders,
+                    color_format,
+                    samples,
+                    Some(layout),
+                    false,
+                    blend,
+                    !blend && !cutout,
+                    false,
+                    use_lite,
+                    FragmentMode::for_scene(clay),
+                )
+            },
+        );
+    }
+
+    pub(super) fn get(&self, lite: bool, blend: bool, cutout: bool) -> &wgpu::RenderPipeline {
+        let cutout_key = usize::from(blend || cutout);
+        self.variants[usize::from(lite)][usize::from(blend)][cutout_key]
+            .as_ref()
+            .expect("rigid 3D color pipeline prepared")
+    }
 }
 
 /// Created only when at least one instance selects a specialty finish.
@@ -246,9 +388,12 @@ pub(super) struct OpticalPipelines {
 }
 
 impl OpticalPipelines {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_variant(
         &mut self,
         device: &wgpu::Device,
+        shaders: &mut ShaderModules,
+        color_format: wgpu::TextureFormat,
         samples: u32,
         layout: &wgpu::PipelineLayout,
         rig: Option<&super::skin::Pipelines>,
@@ -263,35 +408,18 @@ impl OpticalPipelines {
             };
             create_pipeline(
                 device,
+                shaders,
+                color_format,
                 samples,
                 Some(active),
                 false,
                 blend,
                 false,
                 skin,
+                false,
                 FragmentMode::Optical,
             )
         });
-    }
-
-    pub(super) fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        samples: u32,
-        layout: &wgpu::PipelineLayout,
-        rig: Option<&super::skin::Pipelines>,
-        batches: &[super::ColorBatch],
-    ) {
-        for batch in batches.iter().filter(|batch| batch.optical) {
-            self.prepare_variant(
-                device,
-                samples,
-                layout,
-                rig,
-                batch.pose.is_some(),
-                batch.blend,
-            );
-        }
     }
 
     pub(super) fn get(&self, skin: bool, blend: bool) -> &wgpu::RenderPipeline {
