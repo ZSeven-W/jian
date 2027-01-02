@@ -43,54 +43,6 @@ fn eval_lights(world: vec3<f32>, n: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
     return acc;
 }
 
-fn gt_curve(x: f32) -> f32 {
-    let P = 1.0;
-    let a = 1.0;
-    let m = 0.22;
-    let l = 0.4;
-    let c = 1.33;
-    let l0 = ((P - m) * l) / a;
-    let S0 = m + l0;
-    let S1 = m + a * l0;
-    let C2 = (a * P) / (P - S1);
-    let CP = -C2 / P;
-    let vx = max(x, 0.0);
-    let w0 = 1.0 - smoothstep(0.0, m, vx);
-    let w2 = step(m + l0, vx);
-    let w1 = 1.0 - w0 - w2;
-    let T = m * pow(vx / m, c);
-    let L = m + a * (vx - m);
-    let S = P - (P - S1) * exp(CP * (vx - S0));
-    return clamp(T * w0 + L * w1 + S * w2, 0.0, 1.0);
-}
-
-fn gt_tonemap(col: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(gt_curve(col.r), gt_curve(col.g), gt_curve(col.b));
-}
-
-fn apply_world_fog(energy: vec3<f32>, world: vec3<f32>, V: vec3<f32>, L: vec3<f32>) -> vec3<f32> {
-    if (camera.fog_end.x <= camera.fog.w) {
-        return energy;
-    }
-    let fog_lin = pow(max(camera.fog.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-    let d_fog = max(0.0, distance(camera.eye.xyz, world) - 14.0);
-    let k_fog = 1.24 / max(camera.fog_end.x, 20.0);
-    var f_fog = (1.0 - exp(-pow(d_fog * k_fog, 1.35))) * 0.82;
-    f_fog *= mix(1.0, 0.55, smoothstep(8.0, 34.0, world.y));
-    let sun_side = pow(max(dot(-V, L), 0.0), 6.0);
-    let fog_final = mix(fog_lin, mix(fog_lin, camera.sky_sun.rgb * 1.12, 0.48), sun_side * 0.52);
-    return mix(energy, fog_final, clamp(f_fog, 0.0, 0.84));
-}
-
-fn grade_world_film(film: vec3<f32>) -> vec3<f32> {
-    let luma = dot(film, vec3<f32>(0.2126, 0.7152, 0.0722));
-    var g = mix(vec3<f32>(luma), film, 1.07);
-    let sh_w = 1.0 - smoothstep(0.0, 0.45, luma);
-    let hi_w = smoothstep(0.45, 1.0, luma);
-    g += vec3<f32>(-0.008, 0.001, 0.015) * sh_w + vec3<f32>(0.012, 0.006, -0.006) * hi_w;
-    return clamp(g, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
 @group(1) @binding(0) var albedo: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
 @group(1) @binding(2) var detail_map: texture_2d<f32>;
@@ -241,6 +193,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         }
         normal = normalize(mix(normal, strand, in.tint.a));
     }
+    let softbox = camera.fog_end.y > 0.5;
+    let world_sky = !softbox && (camera.sky_horizon.w > 0.5);
+    let L_dir = camera.light.xyz;
     let determinant = tx.x*ty.y-tx.y*ty.x;
     let raw_t = (px*ty.y-py*tx.y)*sign(determinant);
     let raw_b = (py*tx.x-px*ty.x)*sign(determinant);
@@ -253,7 +208,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         // independently on the two axes, including on packed strip atlases.
         let extent = vec2<f32>(textureDimensions(detail_map));
         let footprint = max(length(tx * extent), length(ty * extent));
-        if (fabric.z > 0.0 && camera.fog_end.y > 0.5) {
+        if (fabric.z > 0.0 && softbox) {
             // Keep dimples on the bind UVs. Jitter each cell centre and
             // taper to zero inside the cell, before the wrap seam.
             let grid = round(extent * clamp(1056.0/max(extent.x, extent.y), 1.0, 7.0));
@@ -270,11 +225,11 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let strength = finish.w/(1.0+0.12*footprint);
         normal = normalize(normal*max(bump.z,0.15)+(t*bump.x+b*bump.y)*strength);
     }
-    let diffuse = max(0.0, dot(normal, camera.light.xyz));
+    let diffuse = max(0.0, dot(normal, L_dir));
     var light = vec3<f32>(mix(diffuse, 1.0, camera.light.w));
     var sunlight = 1.0;
     if (camera.eye.w > 0.0) {
-        let measured = camera.fog_end.y > 0.5 && in.radiance.a > 0.0;
+        let measured = softbox && in.radiance.a > 0.0;
         let lit = visibility(world, diffuse, shadow_axis, measured);
         // Avoid multiplying the baked fill by the new direct-light shadow.
         let protection = select(0.0, in.radiance.a, measured);
@@ -285,30 +240,9 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let edge = pow(1.0-clamp(dot(view,normal),0.0,1.0),3.0);
         light += vec3<f32>(0.13,0.13,0.17) * edge * max(normal.y,0.0);
     }
-    let world_sky = (camera.fog_end.y <= 0.5) && (camera.sky_horizon.w > 0.5);
     var rgb = surface * texel.rgb * light * occlusion;
-    if (finish.x < 0.0) {
-        if (world_sky) {
-            let base = pow(max(surface * texel.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-            let L = camera.light.xyz;
-            let V = toward;
-            let ibl = max(camera.env_cfg.w, 0.15);
-            let hemi_up = mix(camera.sky_horizon.rgb, camera.sky_top.rgb, clamp(normal.y, 0.0, 1.0));
-            let hemi_dn = mix(camera.sky_horizon.rgb, camera.sky_ground.rgb, clamp(-normal.y, 0.0, 1.0));
-            let hemi = select(hemi_dn, hemi_up, normal.y >= 0.0);
-            let shade_col = hemi * (camera.light.w * ibl * 1.15) * vec3<f32>(0.88, 0.95, 1.14);
-            let sun_k = smoothstep(-0.28, 0.85, dot(normal, L)) * sunlight;
-            var energy = base * mix(shade_col, shade_col * 0.48 + camera.sky_sun.rgb * 1.38, sun_k) * pow(occlusion, 1.4);
-            if (camera.env_cfg.x > 0.0) {
-                energy += eval_lights(world, normal, base) * occlusion;
-            }
-            energy = apply_world_fog(energy, world, V, L);
-            let e = energy * max(camera.env_cfg.y, 0.01);
-            let film = select(energy / (1.0 + max(energy - 0.70, vec3<f32>(0.0)) * 0.74), grade_world_film(gt_tonemap(e)), camera.env_cfg.z > 0.5);
-            rgb = pow(max(film, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-        } else if (camera.env_cfg.x > 0.0) {
-            rgb += eval_lights(world, normal, surface * texel.rgb) * occlusion;
-        }
+    if (finish.x < 0.0 && camera.env_cfg.x > 0.0) {
+        rgb += eval_lights(world, normal, surface * texel.rgb) * occlusion;
     }
     // Opt-in metallic/roughness lighting. The original flat material path
     // stays unchanged for clients that do not provide a surface finish.
@@ -316,7 +250,7 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         let m = finish.x;
         let rough = clamp(finish.y,0.12,1.0);
         let V = toward;
-        let L = camera.light.xyz;
+        let L = L_dir;
         let H = normalize(V+L);
         // The lifted strand normal can coincide with V. Round-off above
         // one would give the softbox fringe a negative base for pow.
@@ -340,53 +274,18 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         var env = (sky+vec3<f32>(2.65*strip*(1.0-rough)))*(f0+(1.0-f0)*rim)*(1.0-rough*0.72);
         var indirect = mix(vec3<f32>(0.36,0.32,0.34),vec3<f32>(0.97,1.03,1.18),normal.y*0.5+0.5)*camera.light.w;
         if (camera.env_cfg.w > 0.0) {
-            let ibl = camera.env_cfg.w;
-            sky = select(
-                mix(camera.sky_horizon.rgb, camera.sky_ground.rgb, clamp(-refl.y, 0.0, 1.0)),
-                mix(camera.sky_horizon.rgb, camera.sky_top.rgb, pow(clamp(refl.y, 0.0, 1.0), 0.62)),
-                refl.y >= 0.0
-            ) * ibl;
-            let sun_r = pow(max(dot(refl, L), 0.0), mix(110.0, 6.0, rough)) * (1.0 - rough * 0.72);
-            env = (sky + camera.sky_sun.rgb * sun_r * ibl * 1.9) * (f0 + (1.0 - f0) * rim) * (1.0 - rough * 0.62);
-            indirect = select(
-                mix(camera.sky_horizon.rgb, camera.sky_ground.rgb, clamp(-normal.y, 0.0, 1.0)),
-                mix(camera.sky_horizon.rgb, camera.sky_top.rgb, clamp(normal.y, 0.0, 1.0)),
-                normal.y >= 0.0
-            ) * (camera.light.w * ibl);
+            sky = mix(camera.sky_ground.rgb, camera.sky_top.rgb, refl.y * 0.5 + 0.5) * camera.env_cfg.w;
+            env = (sky + camera.sky_sun.rgb * pow(max(dot(refl, L), 0.0), 32.0) * camera.env_cfg.w) * (f0 + (1.0 - f0) * rim) * (1.0 - rough * 0.62);
+            indirect = mix(camera.sky_horizon.rgb, camera.sky_top.rgb, max(normal.y, 0.0)) * (camera.light.w * camera.env_cfg.w);
         }
-        var lit = vec3<f32>(0.0);
-        if (world_sky) {
-            let ibl = max(camera.env_cfg.w, 0.15);
-            let ndl = dot(normal, L);
-            let cel_mix = smoothstep(0.66, 0.26, rough) * (1.0 - m);
-            let soft_wrap = smoothstep(-0.28, 0.84, ndl);
-            let cel_wrap = smoothstep(-0.04, 0.12, ndl);
-            let sun_k = mix(soft_wrap, cel_wrap, cel_mix * 0.42) * sunlight;
-            let shade_col = indirect * vec3<f32>(0.88, 0.96, 1.16) * 1.18;
-            let sun_col = camera.sky_sun.rgb * 1.42;
-            let ao_tint = mix(vec3<f32>(0.72, 0.79, 0.95), vec3<f32>(1.0), pow(occlusion, 1.45));
-            lit = base * (1.0 - m) * mix(shade_col, shade_col * 0.46 + sun_col, sun_k) * ao_tint;
-            lit += camera.sky_sun.rgb * diffuse * sunlight * spec * 2.2 * occlusion;
-            lit += env * occlusion;
-            let rim_fres = smoothstep(0.58, 0.88, 1.0 - nv);
-            let back_align = 0.25 + 0.75 * max(dot(-V, L), 0.0);
-            lit += camera.sky_sun.rgb * rim_fres * back_align * (0.26 * (1.0 - rough * 0.65)) * mix(0.32, 1.0, sunlight) * occlusion;
-            if (layer.w > 0.25) {
-                let back = pow(max(dot(V, -normalize(L + normal * 0.35)), 0.0), 3.4);
-                lit += base * camera.sky_sun.rgb * back * (layer.w * 0.78) * mix(0.28, 1.0, sunlight);
-            }
-            if (camera.env_cfg.x > 0.0) {
-                lit += eval_lights(world, normal, base * (1.0 - m) + f0 * 0.35) * occlusion;
-            }
-        } else {
-            let key = vec3<f32>(1.0,0.91,0.80)*diffuse*sunlight;
-            lit = base*(1.0-m)*(indirect+key*0.84)+key*spec*2.4+env;
-            if (camera.env_cfg.x > 0.0) {
-                lit += eval_lights(world, normal, base * (1.0 - m) + f0 * 0.35);
-            }
+        let key_rgb = select(vec3<f32>(1.0, 0.91, 0.80), camera.sky_sun.rgb * 1.4, world_sky);
+        let key = key_rgb * diffuse * sunlight;
+        var lit = base * (1.0 - m) * (indirect + key * 0.88) + key * spec * 2.4 + env;
+        if (camera.env_cfg.x > 0.0) {
+            lit += eval_lights(world, normal, base * (1.0 - m) + f0 * 0.35);
         }
-        var energy = select(lit*pow(occlusion,1.8)+base*finish.z*2.6, lit+base*finish.z*3.4, world_sky);
-        if (camera.fog_end.y > 0.5) {
+        var energy = lit*pow(occlusion,1.65)+base*finish.z*2.8;
+        if (softbox) {
             // Broad source with a continuous terminator and a cool edge bounce.
             // Derive the frame from the view so highlights track a moving pose.
             let ndl = dot(normal,L);
@@ -480,21 +379,15 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
             let fresnel = 0.04 + 0.96*pow(clamp(1.0-nv,0.0,1.0),5.0);
             let coat = layer.y*fresnel;
             let direct = pow(nh,mix(360.0,4.0,cr*cr))*(1.0-0.88*cr);
-            if (world_sky) {
-                let sun_glint = pow(nh, mix(520.0, 24.0, cr)) * (1.0 - 0.85 * cr) * 3.8;
-                let coatEnv = sky * (1.0 - 0.52 * cr);
-                energy = energy * (1.0 - coat * 0.88) + ao * (coat * coatEnv + camera.sky_sun.rgb * layer.y * (direct * 0.85 + sun_glint) * sunlight);
-            } else {
-                let band = exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0));
-                let coatEnv = sky*(1.0-0.72*cr)+vec3<f32>(band*4.0*(1.0-cr));
-                energy = energy*(1.0-coat)+ao*(coat*coatEnv+vec3<f32>(layer.y*direct*sunlight*0.68));
-            }
+            let band = select(exp(-pow(abs(refl.y-0.36)/(0.045+0.34*cr),2.0)), 0.0, world_sky);
+            let coatEnv = sky*(1.0-0.72*cr)+vec3<f32>(band*4.0*(1.0-cr));
+            energy = energy*(1.0-coat)+ao*(coat*coatEnv+vec3<f32>(layer.y*direct*sunlight*0.68));
         }
         // In an orthographic studio the two vertical light cards leave
         // narrow, tinted bands on woven satin. The underside receives only
         // attenuated bounce and the opposite card, not a mirror of the key.
         let satinWeight = smoothstep(0.54,0.86,fabric.y) * smoothstep(0.16,0.38,layer.w) * (1.0-m);
-        if (parallel && camera.fog_end.y > 0.5 && satinWeight > 0.0) {
+        if (parallel && softbox && satinWeight > 0.0) {
             let sideAxis = normalize(vec3<f32>(vp[0].x,vp[1].x,vp[2].x));
             let sx = dot(normal,sideAxis);
             let main = clamp(1.21*dot(L,sideAxis),-0.84,0.84);
@@ -510,17 +403,10 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
                 + sheenTint*glossLevel*(ribbon*1.58 + 0.48*rimCard);
             energy = mix(energy,cloth*select(0.765,1.,faceOut)*ao + base*finish.z, satinWeight);
         }
-        if (world_sky) {
-            energy = apply_world_fog(energy, world, V, L);
-        }
         var film = energy/(1.0+max(energy-0.70,vec3<f32>(0.0))*0.74);
         if (camera.env_cfg.z > 0.5) {
             let e = energy * max(camera.env_cfg.y, 0.01);
-            if (world_sky) {
-                film = grade_world_film(gt_tonemap(e));
-            } else {
-                film = clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-            }
+            film = clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
         }
         rgb = pow(max(film,vec3<f32>(0.0)),vec3<f32>(1.0/2.2));
     }
@@ -529,13 +415,13 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
     // Relative capture only changes exposure. It preserves paint,
     // dynamic lighting, tangent-space detail and the physical silhouette.
     let cast_weight = select(1.0, mix(0.71, 1.0, sunlight),
-                      camera.eye.w > 0.0 && camera.fog_end.y > 0.5);
+                      camera.eye.w > 0.0 && softbox);
     let captured = select(in.radiance.rgb * color.rgb * cast_weight,
                           rgb * in.radiance.rgb * (255. / 128.), fabric.w > 0.5);
     rgb = mix(rgb, captured, in.radiance.a);
     // The woven-cloth grain is unrelated to a strand's material. Keep
     // captured strand radiance intact, even for highly anisotropic hair.
-    if (camera.fog_end.y > 0.5 && in.tint.a == 0.0 && fabric.z <= 0.0) {
+    if (softbox && in.tint.a == 0.0 && fabric.z <= 0.0) {
         // Subtle matte grain. Pixel-locked to avoid noise flicker at rest.
         var seed = vec2<u32>(in.clip.xy);
         seed = ((seed >> vec2<u32>(4u)) ^ seed.yx) * vec2<u32>(2246822519u,3266489917u);
@@ -554,9 +440,10 @@ fn fs_main(in: Fragment) -> @location(0) vec4<f32> {
         rgb += mix(vec3<f32>((dither-0.5)*(0.014+weaveNoise)),
             vec3<f32>(1.,0.66,0.8)*fibers*yarn,in.radiance.a*(1.-fabric.w));
     }
-    if (!world_sky && camera.fog_end.x > camera.fog.w) {
-        let depth = distance(camera.eye.xyz,world);
-        rgb = mix(rgb,camera.fog.rgb,smoothstep(camera.fog.w,camera.fog_end.x,depth)*0.80);
+    if (camera.fog_end.x > camera.fog.w) {
+        let depth = distance(camera.eye.xyz, world);
+        let fog_f = select(smoothstep(camera.fog.w, camera.fog_end.x, depth), 1.0 - exp(-depth * 1.12 / camera.fog_end.x), world_sky);
+        rgb = mix(rgb, camera.fog.rgb, fog_f * 0.80);
     }
     return vec4<f32>(rgb, alpha);
 }

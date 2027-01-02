@@ -33,29 +33,13 @@ fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyOut {
     return SkyOut(vec4<f32>(x, y, 0.99999, 1.0), vec2<f32>(x, y));
 }
 
-fn gt_curve(x: f32) -> f32 {
-    let P = 1.0;
-    let a = 1.0;
-    let m = 0.22;
-    let l = 0.4;
-    let c = 1.33;
-    let l0 = ((P - m) * l) / a;
-    let S0 = m + l0;
-    let S1 = m + a * l0;
-    let C2 = (a * P) / (P - S1);
-    let CP = -C2 / P;
-    let vx = max(x, 0.0);
-    let w0 = 1.0 - smoothstep(0.0, m, vx);
-    let w2 = step(m + l0, vx);
-    let w1 = 1.0 - w0 - w2;
-    let T = m * pow(vx / m, c);
-    let L = m + a * (vx - m);
-    let S = P - (P - S1) * exp(CP * (vx - S0));
-    return clamp(T * w0 + L * w1 + S * w2, 0.0, 1.0);
-}
-
-fn gt_tonemap(x: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(gt_curve(x.r), gt_curve(x.g), gt_curve(x.b));
+fn gt_tonemap(col: vec3<f32>) -> vec3<f32> {
+    let v = max(col, vec3<f32>(0.0));
+    let w0 = 1.0 - smoothstep(vec3<f32>(0.0), vec3<f32>(0.22), v);
+    let w2 = step(vec3<f32>(0.532), v);
+    let t = 0.22 * pow(v / 0.22, vec3<f32>(1.33));
+    let s = 1.0 - 0.468 * exp(-2.136752 * (v - 0.532));
+    return clamp(t * w0 + v * (1.0 - w0 - w2) + s * w2, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
