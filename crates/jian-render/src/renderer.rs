@@ -106,6 +106,8 @@ pub struct GpuRenderer {
     pub(crate) transparent_tex: wgpu::Texture,
     pub(crate) transparent_view: wgpu::TextureView,
     pub(crate) aa_fringe_policy: AaFringePolicy,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
 }
 
 impl GpuRenderer {
@@ -143,6 +145,8 @@ impl GpuRenderer {
             transparent_tex,
             transparent_view,
             aa_fringe_policy: AaFringePolicy::AutoWhenNoMsaa,
+            #[cfg(not(target_arch = "wasm32"))]
+            in_flight: std::collections::VecDeque::new(),
         }
     }
 
@@ -218,7 +222,41 @@ impl GpuRenderer {
         let (tex, view) = create_1x1_transparent(device, queue);
         self.transparent_tex = tex;
         self.transparent_view = view;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.in_flight.clear();
         self.device_epoch = epoch;
+    }
+
+    /// Pre-upload 3D meshes, their referenced textures/materials, and required
+    /// rendering pipelines into GPU caches ahead of rendering (e.g. on level
+    /// load) to eliminate mid-playback upload spikes on camera cuts or spawns.
+    ///
+    /// Uploads are flushed in bounded staging batches on native targets to keep
+    /// peak host `UPLOAD` working set small on DX12 and Vulkan. Cached entries
+    /// stay resident while the caller retains its `Mesh3d` / `Texture3d` handles.
+    pub fn preload_meshes_3d<'a>(
+        &mut self,
+        ctx: &GpuContext,
+        meshes: impl IntoIterator<Item = &'a jian_widgets::scene3d::Mesh3d>,
+    ) -> Result<(), RenderError> {
+        self.sync_epoch(ctx);
+        self.viewports.preload_meshes(ctx, meshes, false, false)
+    }
+
+    /// Pre-upload all 3D meshes, textures, materials, and pipelines referenced
+    /// by `scene` (matching `scene.clay` and `scene.shadow`) ahead of the first frame.
+    pub fn preload_scene_3d(
+        &mut self,
+        ctx: &GpuContext,
+        scene: &jian_widgets::scene3d::Scene3d,
+    ) -> Result<(), RenderError> {
+        self.sync_epoch(ctx);
+        self.viewports.preload_meshes(
+            ctx,
+            scene.objects.iter().map(|o| &o.mesh),
+            scene.clay,
+            scene.shadow.is_some(),
+        )
     }
 
     /// Render `scene` onto a headless [`OffscreenTarget`] and submit to the GPU queue.
@@ -284,10 +322,50 @@ impl GpuRenderer {
             .or_insert_with(|| PipelineSet::new(device, format, sample_count));
 
         let (vw, vh) = (viewport_size.0.max(1), viewport_size.1.max(1));
-        let mut root_is_opaque = scene.clear_color.a >= 0.999;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("jian-render-frame"),
         });
+
+        // Fast path: a lone, unclipped, full-viewport 3D scene over a
+        // transparent clear on a matching Rgba8Unorm target renders directly
+        // into the root attachments, avoiding a duplicate MSAA target and blit.
+        if let [SceneOp::Viewport3d(rect, scene3d)] = scene.ops.as_slice() {
+            let max_dim = device.limits().max_texture_dimension_2d.min(4096);
+            let matching_target = scene.clear_color.a == 0.0
+                && format == wgpu::TextureFormat::Rgba8Unorm
+                && sample_count == ctx.capabilities().msaa_sample_count
+                && rect.x.round() == 0.0
+                && rect.y.round() == 0.0
+                && rect.w.round() == vw as f32
+                && rect.h.round() == vh as f32
+                && vw <= max_dim
+                && vh <= max_dim
+                && !scene3d
+                    .objects
+                    .iter()
+                    .any(|o| o.mesh.has_strands() && o.mesh.opacity() > 0. && o.is_affine());
+            if matching_target
+                && self.viewports.draw_direct(
+                    ctx,
+                    &mut encoder,
+                    *rect,
+                    scene3d,
+                    crate::viewport3d::ColorTargetViews {
+                        render_view: root_render_view,
+                        resolve_target: root_resolve_view,
+                        depth_stencil_view: root_depth_stencil_view,
+                        sample_count,
+                    },
+                )?
+            {
+                let submitted = submit(encoder);
+                self.viewports.end_frame(&mut self.image_cache);
+                self.transient_pool.end_frame();
+                return submitted;
+            }
+        }
+
+        let mut root_is_opaque = scene.clear_color.a >= 0.999;
 
         let mut cur_transform = Affine2D::IDENTITY;
         let mut analytic_clip: Option<(Affine2D, RectF, CornerRadii)> = None;

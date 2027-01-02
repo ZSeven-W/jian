@@ -16,7 +16,7 @@ impl GpuRenderer {
         sample_count: u32,
         scene: &RenderScene,
     ) -> Result<(), RenderError> {
-        self.render_with_submit(
+        let submission = self.render_with_submit(
             ctx,
             root_color_texture,
             root_color_view,
@@ -27,11 +27,27 @@ impl GpuRenderer {
             format,
             sample_count,
             scene,
-            |encoder| {
-                ctx.queue().submit(Some(encoder.finish()));
-                Ok(())
-            },
-        )
+            |encoder| Ok(ctx.queue().submit(Some(encoder.finish()))),
+        )?;
+        // Bound CPU-ahead-of-GPU queue depth when callers render back-to-back
+        // without swapchain back-pressure, preventing staging/ring stalls while
+        // keeping the GPU saturated (3 frames in flight).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            const MAX_IN_FLIGHT_FRAMES: usize = 3;
+            self.in_flight.push_back(submission);
+            if self.in_flight.len() > MAX_IN_FLIGHT_FRAMES {
+                if let Some(oldest) = self.in_flight.pop_front() {
+                    let _ = ctx.device().poll(wgpu::PollType::Wait {
+                        submission_index: Some(oldest),
+                        timeout: None,
+                    });
+                }
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = submission;
+        Ok(())
     }
 
     /// Render and copy to a staging buffer in the same queue submission.
@@ -42,7 +58,7 @@ impl GpuRenderer {
         target: &OffscreenTarget,
         scene: &RenderScene,
     ) -> Result<jian_gpu::offscreen::CaptureFrame, RenderError> {
-        self.render_with_submit(
+        let frame = self.render_with_submit(
             ctx,
             target.color_texture(),
             target.color_view(),
@@ -54,7 +70,10 @@ impl GpuRenderer {
             target.sample_count(),
             scene,
             |encoder| Ok(target.submit_and_readback(ctx, encoder)?),
-        )
+        )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.in_flight.clear();
+        Ok(frame)
     }
     /// One full-frame 3D view without 2D composition. Reuse its resolved color target.
     pub fn render_viewport_rgba8(
@@ -88,6 +107,9 @@ impl GpuRenderer {
         if (frame.width(), frame.height()) != (w, h) {
             return Err(RenderError::GeometryTooLarge);
         }
-        Ok(frame.submit_and_readback(ctx, encoder)?)
+        let captured = frame.submit_and_readback(ctx, encoder)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.in_flight.clear();
+        Ok(captured)
     }
 }

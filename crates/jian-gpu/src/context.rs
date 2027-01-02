@@ -467,19 +467,30 @@ async fn request_device_and_caps(
 ) -> Result<(wgpu::Device, wgpu::Queue, AdapterCapabilities), GpuError> {
     let adapter_limits = adapter.limits();
     let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits.clone());
+    let info = adapter.get_info();
+    let memory_hints = if info.backend == wgpu::Backend::Dx12 {
+        // Start DX12 sub-allocation heaps at 32 MiB device / 16 MiB host
+        // (growing up to 256 / 128 MiB) so small apps and permanent sampler-
+        // index buffers avoid pinning 64-128 MiB host blocks while keeping
+        // large 3D scenes free of mid-flight heap churn.
+        wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: (32 * 1024 * 1024)..(256 * 1024 * 1024),
+        }
+    } else {
+        wgpu::MemoryHints::Performance
+    };
 
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(&config.label),
             required_features: wgpu::Features::empty(),
             required_limits: limits,
-            memory_hints: wgpu::MemoryHints::Performance,
+            memory_hints,
             ..Default::default()
         })
         .await
         .map_err(|e| GpuError::RequestDevice(e.to_string()))?;
 
-    let info = adapter.get_info();
     let msaa_sample_count = select_sample_count(
         adapter,
         wgpu::TextureFormat::Rgba8Unorm,

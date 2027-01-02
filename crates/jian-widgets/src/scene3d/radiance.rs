@@ -20,6 +20,9 @@ impl RadianceViews {
     pub fn blend(&self) -> [f32; 2] {
         [self.fraction, self.weight]
     }
+    pub fn source_handle(&self) -> std::sync::Weak<[u8]> {
+        Arc::downgrade(&self.samples)
+    }
 }
 
 impl Mesh3d {

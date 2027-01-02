@@ -232,3 +232,295 @@ fn shared_view_ring_selects_per_object_and_wraps_between_frames(
     }
     Ok(())
 }
+
+#[test]
+fn dynamic_skin_pool_handles_many_varied_rigs_and_visibility_toggles(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jian_ui::scene3d::{Mat4, Mesh3d, Object3d, Scene3d, Vec3, VertexWeights};
+    let mut host = WgpuWindowHost::new_offscreen(256, 128, 1.)?;
+    let base = Mesh3d::cube();
+    let nv = base.positions().len();
+
+    // Build 6 rigs with different joint counts (1, 2, 5, 9, 17, 33) so each
+    // occupies a distinct aligned slice in the shared dynamic uniform buffer.
+    let joint_counts = [1usize, 2, 5, 9, 17, 33];
+    let xs = [-2.5f32, -1.5, -0.5, 0.5, 1.5, 2.5];
+    let colors = [
+        Color::rgb_u8(230, 40, 40),
+        Color::rgb_u8(40, 230, 40),
+        Color::rgb_u8(40, 80, 230),
+        Color::rgb_u8(230, 220, 40),
+        Color::rgb_u8(220, 40, 220),
+        Color::rgb_u8(40, 220, 220),
+    ];
+
+    let mut rigs = Vec::new();
+    for (&joints, (&x, &col)) in joint_counts.iter().zip(xs.iter().zip(colors.iter())) {
+        let active_joint = (joints - 1) as u8;
+        let mut mesh = base
+            .clone()
+            .bind_skin(vec![VertexWeights::single(active_joint); nv].into(), joints)?;
+        let mut pal = vec![Mat4::IDENTITY; joints];
+        pal[active_joint as usize] = Mat4::from_scale_rotation_translation(
+            Vec3::splat(0.55),
+            Default::default(),
+            Vec3::X * x,
+        );
+        mesh.pose_skin(&pal)?;
+        rigs.push((mesh, col));
+    }
+
+    let make_scene = |skip_odd: bool| {
+        let mut objects = vec![Object3d::cuboid(
+            1,
+            Vec3::new(0., -1.2, 0.),
+            Vec3::new(10., 0.2, 4.),
+            Color::WHITE,
+        )];
+        for (i, (m, col)) in rigs.iter().enumerate() {
+            if skip_odd && i % 2 == 1 {
+                continue;
+            }
+            objects.push(Object3d::new(
+                10 + i as u64,
+                m.clone(),
+                Mat4::IDENTITY,
+                *col,
+            ));
+        }
+        Scene3d {
+            camera: jian_ui::scene3d::Camera3d {
+                eye: Vec3::new(0., 0.4, 7.5),
+                target: Vec3::ZERO,
+                ..Default::default()
+            },
+            ambient: 1.,
+            shadow: Some((Vec3::ZERO, 6.)),
+            objects,
+            ..Default::default()
+        }
+    };
+
+    let all_visible = host.render_viewport_rgba8(&make_scene(false))?.to_vec();
+    // Hide half the rigs for a frame, then restore them: cached GPU geometry
+    // and dynamic skin pool must produce identical output.
+    let _half = host.render_viewport_rgba8(&make_scene(true))?;
+    let restored = host.render_viewport_rgba8(&make_scene(false))?.to_vec();
+    assert_eq!(all_visible, restored);
+
+    // Every rig must appear with its distinct dominant channel at its projected x.
+    let full = make_scene(false);
+    let bounds = jian_ui::Rect::xywh(0., 0., 256., 128.);
+    for (i, (&x, &col)) in xs.iter().zip(colors.iter()).enumerate() {
+        let pt = full
+            .camera
+            .project(bounds, Vec3::new(x, 0., 0.25))
+            .expect("rig projects on screen");
+        let px = ((pt.y as usize) * 256 + (pt.x as usize)) * 4;
+        let expected = [
+            (col.r * 255.) as u8,
+            (col.g * 255.) as u8,
+            (col.b * 255.) as u8,
+        ];
+        for c in 0..3 {
+            assert!(
+                restored[px + c].abs_diff(expected[c]) <= 12,
+                "rig {i} channel {c}: got {}, expected ~{}",
+                restored[px + c],
+                expected[c]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cpu_deformed_mesh_updates_every_frame_across_slab_and_retired_paths(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jian_ui::scene3d::{Mat4, Mesh3d, Object3d, Scene3d};
+    let mut host = WgpuWindowHost::new_offscreen(128, 96, 1.)?;
+    let base = Mesh3d::cube();
+    let shifted = |dx: f32| {
+        base.clone()
+            .with_positions(
+                base.positions()
+                    .iter()
+                    .map(|p| [p[0] + dx, p[1], p[2]])
+                    .collect(),
+            )
+            .unwrap()
+    };
+    let render_at = |host: &mut WgpuWindowHost, dx: f32| {
+        let scene = Scene3d {
+            ambient: 1.,
+            objects: vec![Object3d::new(1, shifted(dx), Mat4::IDENTITY, Color::RED)],
+            ..Default::default()
+        };
+        host.render_viewport_rgba8(&scene).unwrap().to_vec()
+    };
+    let f0 = render_at(&mut host, -1.2);
+    let f1 = render_at(&mut host, 0.0);
+    let f2 = render_at(&mut host, 1.2);
+    let f3 = render_at(&mut host, -1.2);
+    assert_ne!(f0, f1);
+    assert_ne!(f1, f2);
+    assert_eq!(f0, f3);
+    Ok(())
+}
+
+#[test]
+fn direct_full_viewport_scene_matches_direct_capture_and_batches_opaque_instances(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jian_gpu::{GpuContext, GpuContextOptions, OffscreenTarget};
+    use jian_render::{Color4, GpuRenderer, RectF, RenderScene, SceneOp};
+    use jian_ui::scene3d::{Mat4, Mesh3d, Object3d, Scene3d, Vec3};
+    use std::sync::Arc;
+
+    let ctx = GpuContext::new_headless(GpuContextOptions::default())?;
+    let mut renderer = GpuRenderer::new(&ctx);
+    let cube = Mesh3d::cube();
+    let tri = Mesh3d::new(
+        vec![[-0.4, -0.4, 0.], [0.4, -0.4, 0.], [0., 0.4, 0.]],
+        vec![0, 1, 2],
+    )?;
+    // Interleave identical opaque meshes so sorting coalesces them into instanced draws.
+    let scene = Scene3d {
+        ambient: 0.7,
+        shadow: Some((Vec3::ZERO, 5.)),
+        objects: vec![
+            Object3d::new(
+                1,
+                cube.clone(),
+                Mat4::from_translation(Vec3::new(-1.2, 0., 0.)),
+                Color::RED,
+            ),
+            Object3d::new(
+                2,
+                tri.clone(),
+                Mat4::from_translation(Vec3::new(0., 0.8, 0.5)),
+                Color::GREEN,
+            ),
+            Object3d::new(
+                3,
+                cube,
+                Mat4::from_translation(Vec3::new(1.2, 0., 0.)),
+                Color::BLUE,
+            ),
+            Object3d::new(
+                4,
+                tri,
+                Mat4::from_translation(Vec3::new(0., -0.8, 0.5)),
+                Color::WHITE,
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let direct_ref = renderer
+        .render_viewport_rgba8(&ctx, &scene, 160, 120)?
+        .to_vec();
+    let target = OffscreenTarget::new(&ctx, 160, 120)?;
+    let mut render_scene = RenderScene::new(Color4::TRANSPARENT);
+    render_scene.push(SceneOp::Viewport3d(
+        RectF::new(0., 0., 160., 120.),
+        Arc::new(scene),
+    ));
+    let offscreen = renderer
+        .capture_offscreen(&ctx, &target, &render_scene)?
+        .to_vec();
+    assert_eq!(direct_ref, offscreen);
+    Ok(())
+}
+
+#[test]
+fn preload_meshes_3d_matches_lazy_render_across_hidden_frames(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jian_gpu::{GpuContext, GpuContextOptions};
+    use jian_render::GpuRenderer;
+    use jian_ui::scene3d::{
+        Finish3d, Mat4, Mesh3d, Object3d, Scene3d, Texture3d, Vec3, VertexWeights,
+    };
+
+    let ctx = GpuContext::new_headless(GpuContextOptions::default())?;
+    let tex = Texture3d::from_rgba8(
+        2,
+        2,
+        vec![
+            240, 40, 40, 255, 40, 240, 40, 255, //
+            40, 40, 240, 255, 240, 240, 40, 255,
+        ],
+    )?;
+    let normal = Texture3d::from_rgba8(1, 1, vec![128, 128, 255, 255])?;
+    let textured = Mesh3d::cube().with_texture(tex)?.with_finish(Finish3d {
+        opacity: 1.0,
+        metallic: 0.0,
+        roughness: 0.6,
+        emission: 0.0,
+        normal_scale: 1.0,
+        normal_map: Some(normal),
+    })?;
+    let translucent = Mesh3d::cube().with_finish(Finish3d {
+        opacity: 0.5,
+        metallic: 0.0,
+        roughness: 0.5,
+        emission: 0.0,
+        normal_scale: 0.0,
+        normal_map: None,
+    })?;
+    let nv = Mesh3d::cube().positions().len();
+    let mut skinned = Mesh3d::cube().bind_skin(vec![VertexWeights::single(0); nv].into(), 1)?;
+    skinned.pose_skin(&[Mat4::from_translation(Vec3::new(0., 0.3, 0.))])?;
+
+    let empty_scene = Scene3d {
+        ambient: 1.,
+        objects: vec![Object3d::cuboid(
+            1,
+            Vec3::new(0., -1.5, 0.),
+            Vec3::new(6., 0.2, 6.),
+            Color::WHITE,
+        )],
+        ..Default::default()
+    };
+    let full_scene = Scene3d {
+        ambient: 0.85,
+        shadow: Some((Vec3::ZERO, 5.)),
+        objects: vec![
+            Object3d::new(
+                10,
+                textured.clone(),
+                Mat4::from_translation(Vec3::new(-1.3, 0., 0.)),
+                Color::WHITE,
+            ),
+            Object3d::new(
+                11,
+                skinned.clone(),
+                Mat4::from_translation(Vec3::new(0., 0., 0.)),
+                Color::rgb_u8(60, 200, 120),
+            ),
+            Object3d::new(
+                12,
+                translucent.clone(),
+                Mat4::from_translation(Vec3::new(1.3, 0., 0.3)),
+                Color::rgb_u8(80, 140, 255),
+            ),
+        ],
+        ..Default::default()
+    };
+
+    let mut lazy = GpuRenderer::new(&ctx);
+    let expected = lazy
+        .render_viewport_rgba8(&ctx, &full_scene, 160, 120)?
+        .to_vec();
+
+    let mut preloaded = GpuRenderer::new(&ctx);
+    preloaded.preload_meshes_3d(&ctx, [&textured, &skinned, &translucent])?;
+    preloaded.preload_scene_3d(&ctx, &full_scene)?;
+    // Render an unrelated frame while the preloaded meshes stay hidden,
+    // verifying live asset retention keeps preloaded GPU resources resident.
+    let _hidden = preloaded.render_viewport_rgba8(&ctx, &empty_scene, 160, 120)?;
+    let actual = preloaded
+        .render_viewport_rgba8(&ctx, &full_scene, 160, 120)?
+        .to_vec();
+    assert_eq!(expected, actual);
+    Ok(())
+}

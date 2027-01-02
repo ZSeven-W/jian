@@ -1,4 +1,42 @@
+use super::skin::PALETTE_BYTES;
 use super::{wgpu, COLOR, DEPTH, INSTANCE_BYTES, VERTEX_BYTES};
+use std::num::NonZeroU64;
+
+pub(super) fn shadow_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLayout {
+    use wgpu::{BindingType as B, ShaderStages as Stages};
+    let mut entries = vec![wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: Stages::VERTEX,
+        ty: B::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }];
+    if rig {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: Stages::VERTEX,
+            ty: B::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: NonZeroU64::new(PALETTE_BYTES),
+            },
+            count: None,
+        });
+    }
+    let camera = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("jian-3d-shadow-view"),
+        entries: &entries,
+    });
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("jian-3d-shadow"),
+        bind_group_layouts: &[Some(&camera)],
+        immediate_size: 0,
+    })
+}
+
 // The two color pipelines share an explicit layout so switching depth writes
 // off for translucent surfaces never invalidates the camera or material groups.
 pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLayout {
@@ -33,8 +71,8 @@ pub(super) fn color_layout(device: &wgpu::Device, rig: bool) -> wgpu::PipelineLa
             Stages::VERTEX,
             B::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+                has_dynamic_offset: true,
+                min_binding_size: NonZeroU64::new(PALETTE_BYTES),
             },
         ));
     }
@@ -75,10 +113,12 @@ impl FragmentMode {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn create_pipeline(
     device: &wgpu::Device,
     samples: u32,
     layout: Option<&wgpu::PipelineLayout>,
+    depth: bool,
     blend: bool,
     opaque: bool,
     rig: bool,
@@ -89,7 +129,6 @@ pub(super) fn create_pipeline(
         &wgpu::vertex_attr_array![0 => Float32x3,6 => Float32x2,7 => Float32x4,13 => Unorm8x4];
     const INSTANCE: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x3];
     const RIG: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![14=>Uint8x4,15=>Float32x4];
-    let depth = layout.is_none();
     let mut buffers = vec![
         wgpu::VertexBufferLayout {
             array_stride: VERTEX_BYTES,
@@ -207,32 +246,51 @@ pub(super) struct OpticalPipelines {
 }
 
 impl OpticalPipelines {
+    pub(super) fn prepare_variant(
+        &mut self,
+        device: &wgpu::Device,
+        samples: u32,
+        layout: &wgpu::PipelineLayout,
+        rig: Option<&super::skin::Pipelines>,
+        skin: bool,
+        blend: bool,
+    ) {
+        self.variants[usize::from(skin)][usize::from(blend)].get_or_insert_with(|| {
+            let active = if skin {
+                &rig.expect("active rig").layout
+            } else {
+                layout
+            };
+            create_pipeline(
+                device,
+                samples,
+                Some(active),
+                false,
+                blend,
+                false,
+                skin,
+                FragmentMode::Optical,
+            )
+        });
+    }
+
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         samples: u32,
         layout: &wgpu::PipelineLayout,
         rig: Option<&super::skin::Pipelines>,
-        batches: &[super::Batch],
+        batches: &[super::ColorBatch],
     ) {
         for batch in batches.iter().filter(|batch| batch.optical) {
-            let skin = batch.pose.is_some();
-            self.variants[usize::from(skin)][usize::from(batch.blend)].get_or_insert_with(|| {
-                let active = if skin {
-                    &rig.expect("active rig").layout
-                } else {
-                    layout
-                };
-                create_pipeline(
-                    device,
-                    samples,
-                    Some(active),
-                    batch.blend,
-                    false,
-                    skin,
-                    FragmentMode::Optical,
-                )
-            });
+            self.prepare_variant(
+                device,
+                samples,
+                layout,
+                rig,
+                batch.pose.is_some(),
+                batch.blend,
+            );
         }
     }
 

@@ -14,8 +14,10 @@ pub use radiance::RadianceViews;
 mod shadow;
 pub use shadow::stable_shadow_volume;
 mod skin;
+mod source;
 pub use fibers::FiberCoat;
 pub use skin::VertexWeights;
+pub use source::MeshSource;
 use std::sync::{Arc, OnceLock};
 
 /// Perspective or orthographic camera. Angles are in radians. Depth is in WebGPU's 0..1 range.
